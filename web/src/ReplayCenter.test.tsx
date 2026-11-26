@@ -166,12 +166,14 @@ describe('ReplayCenter', () => {
     })
   })
 
-  it('creates a Kafka-mode replay when the event channel is selected', async () => {
+  it('creates an event-queue replay when that delivery method is selected', async () => {
     render(<ReplayCenter />)
-    const channel = await screen.findByRole('combobox', { name: '回放通道' })
+    const channel = await screen.findByRole('combobox', { name: '投递方式' })
     await waitFor(() => expect(channel).toBeEnabled())
+    expect(screen.getByText(/同一模型与规则，三种投递方式逐日结果一致/)).toBeInTheDocument()
     fireEvent.change(channel, { target: { value: 'kafka' } })
-    expect(screen.getByText('Kafka 事件传输 · 非实时行情')).toBeInTheDocument()
+    expect(screen.getByText('事件队列（Kafka） · 非实时行情')).toBeInTheDocument()
+    expect(screen.getByText(/Kafka 按事件日期排队传输，至少一次投递并确认位点。/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '开始回放' }))
     await waitFor(() => {
       const creation = vi.mocked(fetch).mock.calls.find(([path]) => path === '/api/replay/sessions')
@@ -180,17 +182,18 @@ describe('ReplayCenter', () => {
     })
   })
 
-  it('creates a Flink-mode replay when the window channel is selected', async () => {
+  it('creates an event-time-window replay when that delivery method is selected', async () => {
     const originalFetch = vi.mocked(fetch).getMockImplementation()!
     let resolveCreation!: (response: Response) => void
     vi.mocked(fetch).mockImplementation((...args) => String(args[0]) === '/api/replay/sessions'
       ? new Promise<Response>(resolve => { resolveCreation = resolve })
       : originalFetch(...args))
     render(<ReplayCenter />)
-    const channel = await screen.findByRole('combobox', { name: '回放通道' })
+    const channel = await screen.findByRole('combobox', { name: '投递方式' })
     await waitFor(() => expect(channel).toBeEnabled())
     fireEvent.change(channel, { target: { value: 'flink' } })
-    expect(screen.getByText('Flink 事件时间窗口 · 非实时行情')).toBeInTheDocument()
+    expect(screen.getByText('事件时间窗口（Flink） · 非实时行情')).toBeInTheDocument()
+    expect(screen.getByText(/Kafka \+ Flink 按天开窗、精确一次输出，可用 Savepoint 恢复。/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '开始回放' }))
     await waitFor(() => {
       const creation = vi.mocked(fetch).mock.calls.find(([path]) => path === '/api/replay/sessions')
