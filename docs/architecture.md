@@ -258,6 +258,7 @@ LLM 不得直接修改原始行情、特征、状态标签、已触发预警或�
 - 用户 JWT 通过 HttpOnly Cookie 或 Bearer 进入，代理转发原身份；后台启动使用短期服务 JWT。内部预警状态输入仅允许 alert 服务；直接业务服务也强制鉴权。
 - 观察者只读，分析员控制回放，管理员管理账号；market/catalog 两个功能域覆盖 REST 和 GraphQL resolver，回放聚合需两域。WebSocket 连接中复核账号、会话与期限，撤销以 4401 关闭。
 - 前端新增初始化/登录、账号栏、账号管理和范围导航，用户已验收并创建正式管理员。单主机共享身份库与签名信任域不等于独立身份服务、OAuth2/OIDC、行级权限或高可用。配置、权限矩阵、验证和限制见 [认证说明](v0.3.4-authentication.md)。本批共享限流和审计进展见下节。
+- 2026-12-06 增补：可选私有 `AUTH_INITIAL_ADMIN_USERNAME/PASSWORD` 只在空身份库创建管理员，已有账号时忽略且不重置密码；未配置时保留一次性初始化凭据流程。固定预览的持久身份库独立于 E2E 临时身份库，凭据仍不进入源码、文档或 Git。
 
 ### v0.3.4 共享限流与审计（本批已通过用户体验验收）
 
@@ -326,7 +327,7 @@ docs/                  # 架构和后续数据、模型文档
 - 日窗口使用 Java 17、Flink 2.2.1、Kafka Connector 5.0.0 与 Maven 构建，本地为单 JobManager/TaskManager。
 - 前端使用 React、TypeScript、Vite、ECharts 和 Vitest。
 - 模型使用 NumPy、pandas、scikit-learn，按滚动历史窗口执行标准化、PCA 和 KMeans。
-- Conda 用于本地开发，Docker Compose 用于完整系统交付与验收，两者不能相互替代。`v0.3.3` 的默认八个容器和可选 Flink 已真实运行；`v0.3.4` 编排增加独立数据、特征状态与预警服务后为十一个。ClickHouse 使用 25.8.4.13 官方校验包，MinIO 使用固定源码版本。
+- Conda 用于本地开发，Docker Compose 用于完整系统交付与验收，两者不能相互替代。`v0.3.3` 的默认八个容器和可选 Flink 已真实运行；`v0.3.4` 编排增加独立数据、特征状态与预警服务后为十一个。ClickHouse 使用 25.8.4.13 官方校验包，MinIO 使用固定源码版本。当前主编排统一为 `docker-compose.yaml`（原 `compose.yaml`），不重复维护两份主配置；shell 脚本通过 Git 属性固定 LF，避免 Windows 干净检出后容器 shebang 失效。
 - LLM 暂定使用 `deepseek-v4.1flash`，API 基础地址和模型可用性尚未验证，当前未接入核心链路。
 - 私钥可通过本地 `.env` 或后续 `server/config.json` 的忽略配置注入；不得提交真实密钥。
 

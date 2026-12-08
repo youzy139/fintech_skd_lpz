@@ -9,7 +9,7 @@
 - `flink/Dockerfile`：Maven 构建 Java 17 作业，Flink 2.2.1 运行镜像和持久检查点目录。
 - `clickhouse/Dockerfile`：从 ClickHouse 官网固定版本安装包构建，强制 SHA-512 校验；当前容器为 25.8.4.13，已完成全量兼容性验收。
 - `minio/Dockerfile`：官方历史镜像不可拉取，因此按既有本地验收方式，从 `RELEASE.2025-09-07T16-13-09Z` 固定源码构建，非 root 运行。
-- `compose.yaml`：`v0.3.3` 验收时为 MySQL、ClickHouse、Redis、MinIO、Kafka、初始化、后端和前端八个默认服务；`v0.3.4` 增加独立数据、特征状态与预警服务后为十一个。
+- `docker-compose.yaml`（原 `compose.yaml`）：`v0.3.3` 验收时为 MySQL、ClickHouse、Redis、MinIO、Kafka、初始化、后端和前端八个默认服务；`v0.3.4` 增加独立数据、特征状态与预警服务后为十一个。
 - `compose.dev.yaml`：仅基础设施，Python/React 可继续本地热更新；Flink 不是默认开发依赖。
 - `compose.flink.yaml`：可选 JobManager、TaskManager、Kafka 主题初始化和一次性 JAR 上传；自动创建输入、输出和迟到主题并设置 `retention.ms=-1`。后端按回放运行通过 REST 启动独立作业，不再由 Compose 启动一个共享全局水位线作业。
 - `deploy/config/container.json`、`.env.example`：无密钥配置与空模板；真实 `.env` 不进入 Git 或镜像。
@@ -50,18 +50,18 @@ docker compose up --build
 docker compose logs -f bootstrap
 ```
 
-页面为 `http://localhost:5173`，后端为 `http://localhost:8000`。首次全量初始化在当前机器约需十几分钟，后续未变化文件会跳过。命名卷在 `down` 后保留；没有备份前不要执行 `down -v`。
+页面为 `http://localhost:5173`，后端为 `http://localhost:8000`。首次全量初始化在当前机器约需十几分钟，后续未变化文件会跳过。命名卷在 `down` 后保留；没有备份前不要执行 `down -v`。关闭恢复使用普通 `down` 后 `up -d --wait`，不要对包含一次性初始化任务的整套编排直接 `restart`，因为它不会重新按 `depends_on` 排序，可能让主题初始化或 JAR 上传早于依赖就绪。
 
 精简开发：
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml up --build
+docker compose -f docker-compose.yaml -f compose.dev.yaml up --build
 ```
 
 可选 Flink：
 
 ```bash
-docker compose -f compose.yaml -f compose.flink.yaml up --build
+docker compose -f docker-compose.yaml -f compose.flink.yaml up --build
 ```
 
 重建后端时应同时重建前端容器，避免 Nginx 继续缓存旧后端 IP：

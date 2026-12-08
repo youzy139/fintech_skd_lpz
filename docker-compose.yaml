@@ -13,6 +13,8 @@ x-app-environment: &app-environment
   AUDIT_ONLINE_MIN_RECORDS: ${AUDIT_ONLINE_MIN_RECORDS:-10000}
   AUDIT_ARCHIVE_INTERVAL_SECONDS: ${AUDIT_ARCHIVE_INTERVAL_SECONDS:-3600}
   AUTH_DATABASE_PATH: /app/server/data/auth.sqlite3
+  AUTH_INITIAL_ADMIN_USERNAME: ${AUTH_INITIAL_ADMIN_USERNAME:-marketlens-admin}
+  AUTH_INITIAL_ADMIN_PASSWORD: ${AUTH_INITIAL_ADMIN_PASSWORD:-}
   AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
   AUTH_SESSION_SECONDS: ${AUTH_SESSION_SECONDS:-3600}
   MARKETLENS_CONFIG: /run/marketlens/config.json
@@ -47,7 +49,7 @@ x-application: &application
     dockerfile: server/Dockerfile
     args:
       PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
-  image: marketlens-backend:0.6.13
+  image: marketlens-backend:0.6.14
   environment: *app-environment
   volumes:
     - ./deploy/config/container.json:/run/marketlens/config.json:ro
@@ -251,7 +253,7 @@ services:
     build:
       context: .
       dockerfile: web/Dockerfile
-    image: marketlens-frontend:0.6.13
+    image: marketlens-frontend:0.6.14
     ports:
       - "5173:8080"
     depends_on:

@@ -4,6 +4,7 @@ import asyncio
 import json
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import lru_cache
 
@@ -26,6 +27,8 @@ PASSWORD = "test-only-password-123"
 def secured(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setenv("AUTH_DATABASE_PATH", str(tmp_path / "auth.sqlite3"))
+    monkeypatch.delenv("AUTH_INITIAL_ADMIN_USERNAME", raising=False)
+    monkeypatch.delenv("AUTH_INITIAL_ADMIN_PASSWORD", raising=False)
     store = auth_store()
     code = (tmp_path / "auth-bootstrap.txt").read_text()
     with TestClient(create_app(fake_service(), initialize=False)) as client:
@@ -70,6 +73,44 @@ def test_setup_login_cookie_logout_and_single_use_bootstrap(secured):
     assert client.get("/api/assets", headers=bearer(token)).status_code == 401
     assert client.post("/api/auth/login", json={"username": "admin", "password": "bad"}, headers=ORIGIN).status_code == 401
     assert client.post("/api/auth/login", json={"username": "admin", "password": PASSWORD}, headers=ORIGIN).status_code == 200
+
+
+def test_private_initial_admin_is_created_once_and_not_reset(monkeypatch, tmp_path):
+    path = tmp_path / "auth.sqlite3"
+    monkeypatch.setenv("AUTH_INITIAL_ADMIN_USERNAME", "delivery-admin")
+    monkeypatch.setenv("AUTH_INITIAL_ADMIN_PASSWORD", PASSWORD)
+
+    first = AuthStore(path)
+    assert first.status() == {"enabled": True, "setup_required": False}
+    assert not path.with_name("auth-bootstrap.txt").exists()
+    token = first.login("delivery-admin", PASSWORD)
+    assert first.verify(token).role == "admin"
+
+    monkeypatch.setenv("AUTH_INITIAL_ADMIN_PASSWORD", "replacement-password-456")
+    second = AuthStore(path)
+    assert second.login("delivery-admin", PASSWORD)
+    with pytest.raises(HTTPException) as error:
+        second.login("delivery-admin", "replacement-password-456")
+    assert error.value.status_code == 401
+
+
+def test_private_initial_admin_is_idempotent_across_service_starts(monkeypatch, tmp_path):
+    path = tmp_path / "auth.sqlite3"
+    monkeypatch.setenv("AUTH_INITIAL_ADMIN_USERNAME", "delivery-admin")
+    monkeypatch.setenv("AUTH_INITIAL_ADMIN_PASSWORD", PASSWORD)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        stores = list(pool.map(lambda _: AuthStore(path), range(4)))
+    with stores[0].connect() as db:
+        assert db.execute("SELECT count(*) FROM auth_users").fetchone()[0] == 1
+    assert all(store.login("delivery-admin", PASSWORD) for store in stores)
+
+
+def test_private_initial_admin_rejects_invalid_password(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUTH_INITIAL_ADMIN_USERNAME", "delivery-admin")
+    monkeypatch.setenv("AUTH_INITIAL_ADMIN_PASSWORD", "short")
+    with pytest.raises(HTTPException) as error:
+        AuthStore(tmp_path / "auth.sqlite3")
+    assert error.value.status_code == 422
 
 
 def test_csrf_and_login_throttle(secured):

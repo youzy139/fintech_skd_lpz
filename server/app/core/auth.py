@@ -100,6 +100,22 @@ class AuthStore:
                 bootstrap_file.write_text(code, encoding="utf-8")
                 bootstrap_file.chmod(0o600)
         path.chmod(0o600)
+        self._seed_initial_admin()
+
+    def _seed_initial_admin(self):
+        password = os.getenv("AUTH_INITIAL_ADMIN_PASSWORD")
+        if not password:
+            return
+        username = os.getenv("AUTH_INITIAL_ADMIN_USERNAME", "marketlens-admin")
+        with self.connect() as db:
+            if db.execute("SELECT count(*) FROM auth_users").fetchone()[0]:
+                return
+            code = db.execute("SELECT value FROM auth_meta WHERE name='bootstrap'").fetchone()[0]
+        try:
+            self.bootstrap(code, username, password)
+        except HTTPException as error:
+            if error.status_code != 403 or self.status()["setup_required"]:
+                raise
 
     @contextmanager
     def connect(self):

@@ -138,7 +138,7 @@ JWT 登录、观察者/分析员/管理员角色、market/catalog 功能域权�
 
 ## 8. 部署、交付与路线
 
-仓库包含 Dockerfile、compose.yaml、可选 compose.flink.yaml、依赖锁定、README、OpenAPI、测试和 CI。首次部署准备只读赛题数据、私有环境配置和 Windows 长文件名的容器副本，再执行 Docker Compose 构建启动；详细步骤见 README 与 docs/stage-e-deployment.md。
+仓库包含 Dockerfile、docker-compose.yaml、可选 compose.flink.yaml、依赖锁定、README、OpenAPI、测试和 CI。首次部署准备只读赛题数据、私有环境配置和 Windows 长文件名的容器副本，再执行 Docker Compose 构建启动；详细步骤见 README 与 docs/stage-e-deployment.md。
 
 新终端预览地址为 localhost:5175。已有账号及数据卷保留；用户已授权本地提交，版本保持 `0.3.4`，本次未推送、未创建新标签。
 

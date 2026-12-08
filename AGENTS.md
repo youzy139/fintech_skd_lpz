@@ -1,6 +1,8 @@
 # AGENTS.md
 
-2026-11-19 当前版本为 `v0.6.13` 测试版，修复 Testing Library 测试参数导致的干净 TypeScript 构建失败，不改变运行时代码、API、模型、规则或回放结果。本批后端 302 项、覆盖率 80.81%，前端 76 项、强制 TypeScript 重建、生产构建与固定端口扩展 Chrome E2E 通过；准确提交 `5e4f441cb7f10fe3254543f9f42294b4498078e3` 的工作流 `44335294740` 第三次运行中 backend、frontend、browser-e2e、flink、containers 五项均成功，详见 `docs/releases/v0.6.13.md`。此前 v0.6.12 准确提交 `5f4d438a8197a50edd200534a6d95523c9d262fa` 的 backend、browser-e2e、flink 成功，frontend 构建失败、containers 跳过，运行 `43881001347`，不能宣称五项通过。
+2026-12-08 当前版本为 `v0.6.14` 测试版，用户明确要求“提交当前版本并更新版本号”，据此本地升版、提交并创建新标签，未授权推送。主编排统一为 `docker-compose.yaml`，shell 脚本固定 LF，修复 Excel datetime 规范化摘要导致的空卷导入失败；新增 `AUTH_INITIAL_ADMIN_USERNAME/PASSWORD` 私有预置管理员，只在空身份库生效且不重置已有账号。完整空卷 `up --build`、1,046 文件与 1,556,492 条记录导入发布、十一个默认服务和 Nginx 已在预置管理员追加前通过；另一全新卷完成三通道、普通 `down` 后恢复和 Redis 故障恢复。预置管理员追加后完成固定预览登录/重启及独立 Docker 身份卷专项，没有重跑完整空卷。后端 306 项、覆盖率 80.92%，前端 76 项、固定端口 Chrome E2E 1 项及 Node 22 Docker 生产构建通过。宿主机 Node 24 的 esbuild 清理失败与 npm 测试依赖链 3 个无修复高危通告仍是工具链/远端 CI 风险；本版未推送、无准确提交远端 CI，性能、金融效果和竞赛终稿仍未关闭，详见 `docs/releases/v0.6.14.md` 与 `docs/clean-compose-acceptance-2026-12-06.md`。
+
+2026-11-19 此前版本为 `v0.6.13` 测试版，修复 Testing Library 测试参数导致的干净 TypeScript 构建失败，不改变运行时代码、API、模型、规则或回放结果。本批后端 302 项、覆盖率 80.81%，前端 76 项、强制 TypeScript 重建、生产构建与固定端口扩展 Chrome E2E 通过；准确提交 `5e4f441cb7f10fe3254543f9f42294b4498078e3` 的工作流 `44335294740` 第三次运行中 backend、frontend、browser-e2e、flink、containers 五项均成功，详见 `docs/releases/v0.6.13.md`。此前 v0.6.12 准确提交 `5f4d438a8197a50edd200534a6d95523c9d262fa` 的 backend、browser-e2e、flink 成功，frontend 构建失败、containers 跳过，运行 `43881001347`，不能宣称五项通过。
 
 2026-11-25 **协作方式与效能平台已定（全项目范围）**：全队从未使用国元证券发放的赛事流量包，未登录亦未消耗其额度；按国元证券 2026-11-25 答复，只使用自己的模型且未使用流量包可以不绑定效能平台，对评分无影响。因此本项目 **从始至终不接入 TRAE、不绑定效能平台、不安装效能采集 Skill、不采集或上传对话、不提交效能报告**，该事项已从 `v0.9.0`/`v1.0.0` 缺口清单移除，不得再作为待办、阻塞项或验收项。AI 协作透明度以 Git 提交历史、`docs/releases/*` 发布记录和 CI 运行记录为准，不得生成虚假协作或使用凭据。若团队首次使用该流量包，本决定立即失效，须立即绑定并按平台要求采集、上传与提交报告。
 
@@ -36,7 +38,7 @@
 
 项目用于市场监控和研究决策支持，不直接给出买卖指令，不以自动交易或收益率为目标。数值特征和状态必须由数学模型计算，预警必须由确定性规则产生。规划中的 LLM 只负责文本理解、证据整合与解释，不能决定状态、预警等级、回放结果或自动交易，也不能成为核心链路的单点依赖。
 
-当前源码/API、前端包/页面、Compose 镜像声明及 Flink 工件统一为 **`v0.6.13` 测试版**，用户已初步验收并授权提交推送，**不是 `v1.0.0` 正式版**。镜像声明不代表本地已经重建。前序版本验收数字不代表本批复验结果。当前真实基线：
+当前源码/API、前端包/页面、Compose 镜像声明及 Flink 工件统一为 **`v0.6.14` 测试版**，用户已授权本地提交和升版，未授权推送，**不是 `v1.0.0` 正式版**。镜像声明不代表本地已经重建。前序版本验收数字不代表本批复验结果。当前真实基线：
 
 - 已接入 1,046 个赛题输入文件，共 1,556,492 条逻辑记录；资产目录 40 项，39 个资产有有效行情，共 314,318 条有效行情，“全球高收益债”缺少行情文件。文件数、逻辑记录数和有效行情数不得混用。
 - 已实现行情特征、walk-forward 状态识别、可配置确定性预警规则、规则版本恢复、统计证据和最近 120 日特征热力图。
@@ -50,7 +52,7 @@
 
 2026-11-11 当前工作区终端化重构已复验：后端 162 项、前端 39 项测试通过，Python 分支统计总体覆盖率 77.31%；一条扩展 Chrome E2E 通过，覆盖全部主要页面、管理路由、真实两日回放和移动退出登录。生产构建、前端 Docker 镜像、Flink Maven 构建及 npm 官方审计通过。最大图表共享包约 480.07kB，不再有 500kB 体积提示。真实后端预览为 `http://localhost:5175`，此前代理 readiness 200。用户随后明确要求提交当前本地状态、版本保持 `0.3.4`，本批据此授权本地提交；不补记用户页面体验结果，未推送、不移动既有标签。Docker、Maven 和审计结果为本批先前记录，提交前重新执行的检查见 `docs/releases/v0.3.4.md`。
 
-**当前不是实时行情、高可用或完整生产安全系统。** Kafka/Flink 是单节点验证环境，兼容代理不是独立通用 API Gateway；OAuth2/OIDC、逐条/行级规则、全市场共享分析下的细粒度状态重算、LLM 助手尚未实现。正式性能目标、空卷启动、完整模型效果与故障报告、竞赛终稿和演示视频仍有缺口。不要把历史回放称为实时流，不要把局部查询耗时当成端到端性能。
+**当前不是实时行情、高可用或完整生产安全系统。** Kafka/Flink 是单节点验证环境，兼容代理不是独立通用 API Gateway；OAuth2/OIDC、逐条/行级规则、全市场共享分析下的细粒度状态重算、LLM 助手尚未实现。正式性能目标、最终源码完整空卷复验、完整模型效果与故障报告、竞赛终稿和演示视频仍有缺口。不要把历史回放称为实时流，不要把局部查询耗时当成端到端性能。
 
 `v0.3.5` 状态身份专项已获用户初步验收及提交/推送授权，软件/工件声明同步为 `0.3.5`。新状态采用 `centroid-alignment-v1`：原始特征单位的中心经前次训练尺度归一化后作全局一对一匹配；`cluster` 是局部编号，`regime_id` 是匹配身份，标签后缀使用后者。旧回放快照缺少 `model_identity` 时沿用 `local-cluster-v1`，不得重写已保存逐日结果。最终后端 177 项、前端 39 项、生产构建、Chrome 和四日真实三通道对照通过，分支统计总体覆盖率 77.44%。工程证据、历史差异及限制见 `docs/v0.3.5-regime-identity.md`，事件标注尚未完成。用户要求整理推送本版后继续开发；镜像重建、评估协议团队确认和人工标注继续列为缺口，不能补造验收。
 
@@ -59,10 +61,10 @@
 `v0.4.0` 已实现特征定义/回放契约、Redis 当前快照热读、来源类型和逐文件治理。缓存只读已计算当前快照，历史回放仍读持久化结果；损坏/TTL/熔断回同一权威快照。既有真实 Redis 8.0.5 合成验证含命中、TTL、损坏修复、拒绝连接、熔断恢复及 20 次认证 API，不是正式性能验收。目录证据不扫描原始大文件，字段空缺不是必填缺失，重复/语义异常未评估，无生命周期执行器。详细验证与保留缺口见 `docs/releases/v0.4.0.md` 及三份 v0.4.0 专项报告。
 
 - `README.md`：项目定位、完整启动方式、实测结果和已知限制。
-- `docs/releases/v0.6.13.md`：当前发布批次范围与验证；`docs/v0.6.13-test-build-fix.md` 记录干净构建修复；远端 CI 按准确提交核验，更早记录保留历史状态。
+- `docs/releases/v0.6.14.md`：当前本地发布批次范围与验证；`docs/clean-compose-acceptance-2026-12-06.md` 记录空卷和管理员专项；本版未推送，远端 CI 须在后续推送后按准确提交核验。
 - `docs/handoff-keywords.md`：供其他模型接手的可复制提示词、当前性能基线、红线、强制缺口与复核命令。
 - `docs/release-readiness.md`：最新验收记录和 `v1.0.0` 未完成门槛。
-- `docs/roadmap.md`：后续任务、目标版本与版本出口；当前开发版 v0.6.13，后续性能补丁、v0.9.0 候选、v1.0.0 正式交付。规划不等于实现。
+- `docs/roadmap.md`：后续任务、目标版本与版本出口；当前开发版 v0.6.14，后续性能补丁、v0.9.0 候选、v1.0.0 正式交付。规划不等于实现。
 - `docs/data-quality-report.md`：数据计数、缺失、时间和字段口径。
 - `docs/data-model.md`：当前实装实体、存储与数据流。
 - `docs/architecture.md`：同时包含早期目标架构和历史演进，阅读时必须区分目标、历史状态与当前实现。
@@ -88,7 +90,7 @@
 | `flink/pom.xml` | Java 17/Flink 依赖和可执行 Shade JAR |
 | `server/config.example.json` | 本地无密钥默认配置 |
 | `deploy/config/container.json` | Compose 的分布式无密钥配置 |
-| `compose.yaml`、`compose.dev.yaml`、`compose.flink.yaml` | 完整、精简开发、可选 Flink 编排 |
+| `docker-compose.yaml`、`compose.dev.yaml`、`compose.flink.yaml` | 完整、精简开发、可选 Flink 编排 |
 | `.github/workflows/ci.yml` | 后端、前端、浏览器、Flink 和容器 CI |
 
 不要假设未声明的库或工具已经存在。当前没有配置 Ruff、Black、mypy、ESLint 或 Prettier，也没有前端覆盖率脚本；不要声称这些检查已存在或已通过。
@@ -146,7 +148,7 @@ docs/                      # 架构、质量、部署、专项验收、发布和
 2. 被 Git 忽略的 `server/config.json`；
 3. `server/config.example.json`。
 
-相对路径基于所选配置文件目录。`DATA_ROOT`、`DATABASE_PATH`、`CORS_ORIGINS`、存储/服务地址和组件开关可由环境变量覆盖；密码优先从环境变量注入。认证、限流、连接和审计保留策略的部分设置由对应模块直接读取环境变量，详见 `server/app/core/`、`compose.yaml` 和专项文档。
+相对路径基于所选配置文件目录。`DATA_ROOT`、`DATABASE_PATH`、`CORS_ORIGINS`、存储/服务地址和组件开关可由环境变量覆盖；密码优先从环境变量注入。认证、限流、连接和审计保留策略的部分设置由对应模块直接读取环境变量，详见 `server/app/core/`、`docker-compose.yaml` 和专项文档。
 
 关键模式：
 
@@ -222,7 +224,7 @@ docs/                      # 架构、质量、部署、专项验收、发布和
 - `AUTH_ENABLED` 本地默认 `false`，Compose 固定 `true`。不要在不同进程间混用认证开关、身份库或签名信任域。
 - 角色为 `observer`、`analyst`、`admin`；功能域为 `market`、`catalog`。观察者只读，分析员可控制回放，管理员管理账号、规则和系统功能。首页聚合和回放需要两个功能域，功能域不是行级或资产级数据权限。
 - 用户 JWT 通过 HttpOnly、SameSite=Strict Cookie 或 Bearer 进入；密码使用随机盐 scrypt。直接业务服务也必须鉴权，内部预警状态接口只允许 alert 服务身份。
-- 首次启用认证时没有默认账号密码。运行时生成一次性初始化凭据 `auth-bootstrap.txt`，创建首位管理员后失效；不得提交、截图、记录或在回复中复述其内容。
+- 未配置预置管理员时，首次启用认证没有默认账号密码。运行时生成一次性初始化凭据 `auth-bootstrap.txt`，创建首位管理员后失效；不得提交、截图、记录或在回复中复述其内容。若通过私有环境设置 `AUTH_INITIAL_ADMIN_USERNAME` 和 `AUTH_INITIAL_ADMIN_PASSWORD`，只在空身份库直接创建管理员；已有账号时忽略这些变量，不重置密码。
 - WebSocket 连接中持续复核账号、会话和期限；未认证/撤销、权限不足、会话不存在、限流等使用既定关闭码，修改代理时不得破坏这些契约。
 - 当前已是 Redis 共享限流和连接/计算租约，不再只是旧的单进程 IP 限制；但它仍不是完整身份平台、资源硬隔离或高可用。OAuth2/OIDC、MFA、行级权限、TLS 部署和密钥轮换工具尚未完成。
 - HTTPS 部署应设置 `AUTH_COOKIE_SECURE=true`。当前系统不得描述为可安全暴露公网的生产系统。
@@ -301,16 +303,16 @@ docker compose config
 docker compose up --build
 ```
 
-`bootstrap` 完成导入和发布后才启动 Web；首次全量初始化可能需要十几分钟。默认页面为 `http://localhost:5173`，后端为 `http://localhost:8000`。原始目录只读挂载，命名卷在普通 `down` 后保留；**没有备份不要执行 `docker compose down -v`**。
+`bootstrap` 完成导入和发布后才启动 Web；首次全量初始化可能需要十几分钟。默认页面为 `http://localhost:5173`，后端为 `http://localhost:8000`。原始目录只读挂载，命名卷在普通 `down` 后保留；**没有备份不要执行 `docker compose down -v`**。关闭恢复使用普通 `down` 后 `up -d --wait`，不要对包含一次性初始化任务的整套编排直接 `restart`，因为它不会重新按 `depends_on` 排序，可能让主题初始化或 JAR 上传早于依赖就绪。
 
 其他编排和构建：
 
 ```bash
 # 仅基础设施，业务应用继续本地运行
-docker compose -f compose.yaml -f compose.dev.yaml up --build
+docker compose -f docker-compose.yaml -f compose.dev.yaml up --build
 
 # 默认系统加可选 Flink
-docker compose -f compose.yaml -f compose.flink.yaml up --build
+docker compose -f docker-compose.yaml -f compose.flink.yaml up --build
 
 # 在仓库根目录构建 Flink JAR
 mvn -B -ntp -f flink/pom.xml package

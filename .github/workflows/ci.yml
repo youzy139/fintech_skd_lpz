@@ -91,7 +91,7 @@ jobs:
     needs: [backend, frontend]
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose -f compose.yaml -f compose.flink.yaml config -q
+      - run: docker compose -f docker-compose.yaml -f compose.flink.yaml config -q
         env:
           MYSQL_PASSWORD: ci-only-password
           MYSQL_ROOT_PASSWORD: ci-only-root-password
@@ -99,7 +99,7 @@ jobs:
           MINIO_SECRET_KEY: ci-only-secret
           CLICKHOUSE_PASSWORD: ci-only-password
           REDIS_PASSWORD: ci-only-password
-      - run: docker compose -f compose.yaml -f compose.flink.yaml build backend frontend
+      - run: docker compose -f docker-compose.yaml -f compose.flink.yaml build backend frontend
         env:
           MYSQL_PASSWORD: ci-only-password
           MYSQL_ROOT_PASSWORD: ci-only-root-password

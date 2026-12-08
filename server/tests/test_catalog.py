@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import csv
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 import pytest
+from openpyxl import Workbook
 
 from app.services.catalog import CatalogStore
 from market_core.domain.sources import SourceFile
@@ -31,6 +33,25 @@ def test_import_query_and_incremental_skip(tmp_path: Path):
     records = store.list_records(item.id, "第二", "2024-01-02", 0, 10)
     assert records["total"] == 1
     assert records["items"][0]["payload"]["text"] == "第二条"
+    store.close()
+
+
+def test_excel_datetime_cells_import_with_canonical_content_digest(tmp_path: Path):
+    path = tmp_path / "公众号.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["日期", "文章标题", "原文时间"])
+    sheet.append([datetime(2024, 1, 2), "含日期的文章", datetime(2024, 1, 2, 3, 4, 5)])
+    workbook.save(path)
+    item = SourceFile.create(tmp_path, path, "publication")
+    store = CatalogStore(tmp_path / "catalog.db")
+
+    assert store.import_file(item)["record_count"] == 1
+    records = store.list_records(item.id, None, None, 0, 10)
+    assert records["items"][0]["event_date"] == "2024-01-02"
+    assert records["items"][0]["payload"]["原文时间"] == "2024-01-02 03:04:05"
+    version = store.connection.execute("SELECT content_sha256, algorithm FROM source_content_versions WHERE source_id = ?", (item.id,)).fetchone()
+    assert len(version[0]) == 64 and version[1] == "canonical-record-v1"
     store.close()
 
 

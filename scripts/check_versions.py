@@ -29,7 +29,7 @@ def main() -> int:
     pom = ET.parse(ROOT / "flink/pom.xml").getroot()
     declarations["flink/pom.xml"] = pom.findtext("{http://maven.apache.org/POM/4.0.0}version")
     for filename, images in {
-        "compose.yaml": ("backend", "frontend"), "compose.flink.yaml": ("flink",),
+        "docker-compose.yaml": ("backend", "frontend"), "compose.flink.yaml": ("flink",),
     }.items():
         content = (ROOT / filename).read_text(encoding="utf-8")
         for image in images:

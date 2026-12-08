@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 import math
@@ -15,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "server"))
 
 
-def prepare(root: Path):
+def prepare(root: Path, auth_database: Path | None = None):
     data_root = root / "data"
     assets = data_root / "目标资产价格变量"
     assets.mkdir(parents=True)
@@ -41,7 +42,7 @@ def prepare(root: Path):
         "MARKETLENS_CONFIG": str(config_path),
         "DATA_ROOT": str(data_root),
         "DATABASE_PATH": str(root / "market.db"),
-        "AUTH_DATABASE_PATH": str(root / "auth.db"),
+        "AUTH_DATABASE_PATH": str(auth_database.resolve() if auth_database else root / "auth.db"),
         "AUTH_ENABLED": "true",
         "AUTH_SERVICE_NAME": "backend",
         "AUTH_SESSION_SECONDS": "3600",
@@ -81,10 +82,18 @@ def prepare(root: Path):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--auth-database", type=Path)
+    parser.add_argument("--admin-credentials", type=Path)
+    args = parser.parse_args()
+    if args.admin_credentials:
+        credentials = json.loads(args.admin_credentials.read_text(encoding="utf-8"))
+        os.environ["AUTH_INITIAL_ADMIN_USERNAME"] = credentials["username"]
+        os.environ["AUTH_INITIAL_ADMIN_PASSWORD"] = credentials["password"]
     import uvicorn
 
     with tempfile.TemporaryDirectory(prefix="marketlens-e2e-") as directory:
-        prepare(Path(directory))
+        prepare(Path(directory), args.auth_database)
         from app.core.auth import auth_store
 
         store = auth_store()
