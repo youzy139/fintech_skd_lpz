@@ -1,6 +1,8 @@
 # AGENTS.md
 
-2026-12-08 当前版本为 `v0.6.14` 测试版，用户明确要求“提交当前版本并更新版本号”，据此本地升版、提交并创建新标签，未授权推送。主编排统一为 `docker-compose.yaml`，shell 脚本固定 LF，修复 Excel datetime 规范化摘要导致的空卷导入失败；新增 `AUTH_INITIAL_ADMIN_USERNAME/PASSWORD` 私有预置管理员，只在空身份库生效且不重置已有账号。完整空卷 `up --build`、1,046 文件与 1,556,492 条记录导入发布、十一个默认服务和 Nginx 已在预置管理员追加前通过；另一全新卷完成三通道、普通 `down` 后恢复和 Redis 故障恢复。预置管理员追加后完成固定预览登录/重启及独立 Docker 身份卷专项，没有重跑完整空卷。后端 306 项、覆盖率 80.92%，前端 76 项、固定端口 Chrome E2E 1 项及 Node 22 Docker 生产构建通过。宿主机 Node 24 的 esbuild 清理失败与 npm 测试依赖链 3 个无修复高危通告仍是工具链/远端 CI 风险；本版未推送、无准确提交远端 CI，性能、金融效果和竞赛终稿仍未关闭，详见 `docs/releases/v0.6.14.md` 与 `docs/clean-compose-acceptance-2026-12-06.md`。
+2026-12-08 此前版本为 `v0.6.14` 测试版，用户明确要求“提交当前版本并更新版本号”，据此本地升版、提交并创建新标签，发布时未授权推送。主编排统一为 `docker-compose.yaml`，shell 脚本固定 LF，修复 Excel datetime 规范化摘要导致的空卷导入失败；新增 `AUTH_INITIAL_ADMIN_USERNAME/PASSWORD` 私有预置管理员，只在空身份库生效且不重置已有账号。完整空卷 `up --build`、1,046 文件与 1,556,492 条记录导入发布、十一个默认服务和 Nginx 已在预置管理员追加前通过；另一全新卷完成三通道、普通 `down` 后恢复和 Redis 故障恢复。预置管理员追加后完成固定预览登录/重启及独立 Docker 身份卷专项，没有重跑完整空卷。后端 306 项、覆盖率 80.92%，前端 76 项、固定端口 Chrome E2E 1 项及 Node 22 Docker 生产构建通过。宿主机 Node 24 的 esbuild 清理失败与 npm 测试依赖链 3 个无修复高危通告仍是工具链风险；后续远端 main 与 `v0.6.14` 标签均已指向 `fac6a07c683462bed3014d2f7d6ebcae7675607e`，工作流 `48054303109` 的 backend、browser-e2e、flink 成功，frontend 因完整 npm 审计失败，containers 跳过，不能宣称五项通过。性能、金融效果和竞赛终稿仍未关闭，详见 `docs/releases/v0.6.14.md`、`docs/clean-compose-acceptance-2026-12-06.md` 与 `docs/v0.9.0-candidate-acceptance-checklist.md`。
+
+2026-12-08 **v0.6.15 前端审计与开发预览修复已获初步验收并整理发布**：锁文件仅将 `ws 8.22.0` 升为 `8.23.1`，未改 Vitest、jsdom 或业务代码；`npm run dev` 联动合成后端 `18000` 与前端 `5174`，`npm run dev:frontend` 保留真实后端 `8000` 的前端开发路径，CLI 主机和端口参数可覆盖。Node 22.14.0 干净安装、完整审计 0 漏洞、19 文件/76 项测试和 651 模块生产构建通过，固定端口 Chrome E2E 1 项及内置浏览器页面复核通过，临时服务已停止。旧提交工作流 `48054303109` 不被本批改写，本版准确提交五项 CI 必须在推送后核验，详见 `docs/releases/v0.6.15.md`、`docs/frontend-ws-audit-fix-2026-12-08.md` 与 `docs/frontend-dev-preview-2026-12-08.md`。
 
 2026-11-19 此前版本为 `v0.6.13` 测试版，修复 Testing Library 测试参数导致的干净 TypeScript 构建失败，不改变运行时代码、API、模型、规则或回放结果。本批后端 302 项、覆盖率 80.81%，前端 76 项、强制 TypeScript 重建、生产构建与固定端口扩展 Chrome E2E 通过；准确提交 `5e4f441cb7f10fe3254543f9f42294b4498078e3` 的工作流 `44335294740` 第三次运行中 backend、frontend、browser-e2e、flink、containers 五项均成功，详见 `docs/releases/v0.6.13.md`。此前 v0.6.12 准确提交 `5f4d438a8197a50edd200534a6d95523c9d262fa` 的 backend、browser-e2e、flink 成功，frontend 构建失败、containers 跳过，运行 `43881001347`，不能宣称五项通过。
 
@@ -38,7 +40,7 @@
 
 项目用于市场监控和研究决策支持，不直接给出买卖指令，不以自动交易或收益率为目标。数值特征和状态必须由数学模型计算，预警必须由确定性规则产生。规划中的 LLM 只负责文本理解、证据整合与解释，不能决定状态、预警等级、回放结果或自动交易，也不能成为核心链路的单点依赖。
 
-当前源码/API、前端包/页面、Compose 镜像声明及 Flink 工件统一为 **`v0.6.14` 测试版**，用户已授权本地提交和升版，未授权推送，**不是 `v1.0.0` 正式版**。镜像声明不代表本地已经重建。前序版本验收数字不代表本批复验结果。当前真实基线：
+当前源码/API、前端包/页面、Compose 镜像声明及 Flink 工件统一为 **`v0.6.15` 测试版**，用户通过“继续开发”初步验收并授权升版、提交和推送，**不是 `v1.0.0` 正式版**。镜像声明不代表本地已经重建。前序版本验收数字不代表本批复验结果。当前真实基线：
 
 - 已接入 1,046 个赛题输入文件，共 1,556,492 条逻辑记录；资产目录 40 项，39 个资产有有效行情，共 314,318 条有效行情，“全球高收益债”缺少行情文件。文件数、逻辑记录数和有效行情数不得混用。
 - 已实现行情特征、walk-forward 状态识别、可配置确定性预警规则、规则版本恢复、统计证据和最近 120 日特征热力图。
@@ -61,10 +63,10 @@
 `v0.4.0` 已实现特征定义/回放契约、Redis 当前快照热读、来源类型和逐文件治理。缓存只读已计算当前快照，历史回放仍读持久化结果；损坏/TTL/熔断回同一权威快照。既有真实 Redis 8.0.5 合成验证含命中、TTL、损坏修复、拒绝连接、熔断恢复及 20 次认证 API，不是正式性能验收。目录证据不扫描原始大文件，字段空缺不是必填缺失，重复/语义异常未评估，无生命周期执行器。详细验证与保留缺口见 `docs/releases/v0.4.0.md` 及三份 v0.4.0 专项报告。
 
 - `README.md`：项目定位、完整启动方式、实测结果和已知限制。
-- `docs/releases/v0.6.14.md`：当前本地发布批次范围与验证；`docs/clean-compose-acceptance-2026-12-06.md` 记录空卷和管理员专项；本版未推送，远端 CI 须在后续推送后按准确提交核验。
+- `docs/releases/v0.6.15.md`：当前发布批次范围与验证；`docs/frontend-ws-audit-fix-2026-12-08.md` 和 `docs/frontend-dev-preview-2026-12-08.md` 记录专项证据；`docs/clean-compose-acceptance-2026-12-06.md` 记录此前空卷和管理员专项；`docs/v0.9.0-candidate-acceptance-checklist.md` 记录候选执行清单。
 - `docs/handoff-keywords.md`：供其他模型接手的可复制提示词、当前性能基线、红线、强制缺口与复核命令。
 - `docs/release-readiness.md`：最新验收记录和 `v1.0.0` 未完成门槛。
-- `docs/roadmap.md`：后续任务、目标版本与版本出口；当前开发版 v0.6.14，后续性能补丁、v0.9.0 候选、v1.0.0 正式交付。规划不等于实现。
+- `docs/roadmap.md`：后续任务、目标版本与版本出口；当前开发版 v0.6.15，后续候选修复、v0.9.0 候选、v1.0.0 正式交付。规划不等于实现。
 - `docs/data-quality-report.md`：数据计数、缺失、时间和字段口径。
 - `docs/data-model.md`：当前实装实体、存储与数据流。
 - `docs/architecture.md`：同时包含早期目标架构和历史演进，阅读时必须区分目标、历史状态与当前实现。
@@ -217,7 +219,7 @@ docs/                      # 架构、质量、部署、专项验收、发布和
 - HTTP 响应带 `X-Request-ID`；错误保留 `detail` 并增加 `error.code/message/request_id`。请求日志只记录路由模板、状态、耗时、请求 ID 等，不记录查询正文、敏感配置或密钥；内部异常和上游地址不得泄露给客户端。
 - 首页使用轻量摘要，主要页面和图表按需加载；数据中心不得一次加载整库，文件目录、长文本和原始字段按需查询。
 - 新闻、帖子、研究文本和原始字段均是不可信输入。React 按文本渲染，不使用 `dangerouslySetInnerHTML` 展示原始 HTML；缺失值显示为缺失，不填零。
-- 前端使用自实现哈希路由和权限导航。Vite 开发服务器将 `/api`、`/graphql`、`/ws` 代理到 `VITE_API_TARGET`（默认 `http://localhost:8000`）；生产由 Nginx 同源代理。
+- 前端使用自实现哈希路由和权限导航。`npm run dev` 是固定 `5174/18000` 的合成前后端联动测试入口；`npm run dev:frontend` 才只启动 Vite，并将 `/api`、`/graphql`、`/ws` 代理到 `VITE_API_TARGET`（默认 `http://localhost:8000`）。生产由 Nginx 同源代理，测试端口约定不改变容器入口。
 
 ### 认证、授权和限流
 
@@ -266,14 +268,14 @@ PYTHONPATH=. PYTHONUTF8=1 conda run -n fintech uvicorn app.main:app --app-dir se
 PYTHONPATH=".;server" PYTHONUTF8=1 conda run -n fintech python -m app.services.import_data --rebuild-stats
 ```
 
-另开终端启动前端：
+另开终端启动连接真实后端的前端：
 
 ```bash
 cd web
-npm run dev
+npm run dev:frontend
 ```
 
-访问 `http://localhost:5173`；OpenAPI 为 `http://localhost:8000/docs`，GraphQL 为 `http://localhost:8000/graphql`。首次后端初始化会计算真实历史特征。
+访问 `http://127.0.0.1:5174`；OpenAPI 为 `http://localhost:8000/docs`，GraphQL 为 `http://localhost:8000/graphql`。首次后端初始化会计算真实历史特征。无需真实数据的完整合成预览在仓库根目录运行 `npm --prefix web run dev`，自动联动 `18000` 测试后端与 `5174` 前端；两种开发方式不得同时占用固定端口。
 
 本地多服务模式按依赖顺序启动：
 
@@ -290,7 +292,7 @@ DATA_SERVICE_URL=http://127.0.0.1:8001 FEATURE_SERVICE_URL=http://127.0.0.1:8002
   PYTHONPATH=. PYTHONUTF8=1 conda run -n fintech uvicorn app.main:app --app-dir server --host 127.0.0.1 --port 8000
 ```
 
-三个业务服务文档端口分别为 8001、8002、8003，前端仍只访问 8000/5173。启用认证时还需保持一致的身份配置，具体见 `docs/v0.3.4-authentication.md`。
+三个业务服务文档端口分别为 8001、8002、8003，前端开发仍只访问 8000/5174。启用认证时还需保持一致的身份配置，具体见 `docs/v0.3.4-authentication.md`。
 
 容器部署：
 
@@ -368,6 +370,6 @@ CI 不使用真实赛题数据，也不替代 Kafka/Flink 实机、真实卷恢�
 - 修改模块边界、启动命令、配置、接口或数据口径时，同步更新 `README.md`、`docs/architecture.md`、相关专项文档和本文件；修改发布状态或验收数字时更新对应发布记录，不能靠旧文档推断新结果。
 - 项目未采用 OpenSpec；培训材料中的流程不代表仓库现状。
 - 版本号为 `v主版本.次版本.修订号`。每批已获初步验收、准备提交推送的可运行功能或修复须同步递增软件版本及标签，同系列按 v0.4.1、v0.4.2 递进，不能为等待整阶段完成而长期停在旧版；新大阶段升次版本。纯文档提交不单独升版。提交前运行 `python scripts/check_versions.py`，后端从 `app.version`、页面从前端包取版本；包/锁文件/镜像/Flink 一致性纳入 CI。v1.0.0 仍须满足全部正式门槛。
-- **每批功能完成编译和检查后，必须复用固定网址打开网站供用户验收。当前合成预览固定前端 `5174`、后端 `18000`，不得为每次验收新增端口；先确认进程归属，E2E 与手动预览不得同时占用。用户已授权停止经命令行核实属于本项目、由我们启动的预览进程以完成检查，随后同端口重启；前端优先直接启动 Vite 的 node 入口并显式传入 `web` 根目录，避免 npm 子进程残留和站点根目录错误。用户明确验收后，下一次“继续开发”才表示该批可升版、提交和推送。**
+- **每批功能完成编译和检查后，必须复用固定网址打开网站供用户验收。当前合成预览固定前端 `5174`、后端 `18000`，统一运行 `npm --prefix web run dev`，不得为每次验收新增端口；先确认进程归属，E2E 与手动预览不得同时占用。用户已授权停止经命令行核实属于本项目、由我们启动的预览进程以完成检查，随后同端口重启。启动脚本直接调用 Vite 的 Node 入口并透传 `--host`、`--port` 等参数，退出时清理自身前后端子进程；不要结束归属不明的 Kimi 预览进程。用户明确验收后，下一次“继续开发”才表示该批可升版、提交和推送。**
 - **每批功能修改须经用户初步验收后提交/推送。用户明确约定：要求“继续开发”即表示前面已完成并汇报的批次已初步验收，可整理提交和推送；不重复索要确认。此授权不代表后续尚未完成的新批次自动验收，也不等于竞赛正式提交或生产部署授权。**
 - 正式交付包括 40 页以内产品技术方案 PDF、含 Dockerfile/Compose/README 和覆盖率大于 30% 测试的 Git 仓库，以及 5 分钟以内 1080p MP4。方案草稿生成器和演示脚本已经存在，不等于终稿或视频已完成。

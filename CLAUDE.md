@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概览
 
-MarketLens 是 2026 年上海科技大学金融科技竞赛项目：多资产行情 → 特征 → walk-forward 市场状态 → 确定性规则预警 → Web 展示/历史回放的监控与研究平台。当前源码与工件声明为 **v0.6.14 测试版**，不是 v1.0.0，也不是实时行情、高可用或可暴露公网的生产系统。项目约束、数据口径和验收规则的完整版本见 `AGENTS.md`，本文件是面向编码的补充摘要；两者冲突时以 `AGENTS.md` 为准。
+MarketLens 是 2026 年上海科技大学金融科技竞赛项目：多资产行情 → 特征 → walk-forward 市场状态 → 确定性规则预警 → Web 展示/历史回放的监控与研究平台。当前源码与工件声明为 **v0.6.15 测试版**，不是 v1.0.0，也不是实时行情、高可用或可暴露公网的生产系统。项目约束、数据口径和验收规则的完整版本见 `AGENTS.md`，本文件是面向编码的补充摘要；两者冲突时以 `AGENTS.md` 为准。
 
 核心红线：
 
@@ -13,7 +13,7 @@ MarketLens 是 2026 年上海科技大学金融科技竞赛项目：多资产行
 - 不得把历史回放描述为实时流，不得把局部基准外推为正式性能/金融效果，不得编造验收结果或用户反馈。未实际运行的检查必须明确说未运行。
 - 文档与提交说明使用中文，提交沿用 Conventional Commits 风格。
 - **不接入 TRAE、不绑定效能平台、不安装效能采集 Skill**：全队从未使用赛事流量包，国元证券 2026-11-25 答复未使用流量包可不绑定、对评分无影响；AI 协作证据以 Git 历史与 `docs/releases/` 为准（细节见 `AGENTS.md` 顶部决定）。
-- 每批编译和检查后必须复用固定验收网址并打开网站，当前合成预览固定为前端 `5174`、后端 `18000`，不得新增预览端口；先检查进程归属，E2E 与手动预览不得同时占用这组端口。用户已授权停止经命令行核实属于本项目、由我们启动的预览进程以完成检查，随后同端口重启；前端优先直接启动 Vite 的 node 入口并显式传入 `web` 根目录，避免 npm 子进程残留和站点根目录错误。
+- 每批编译和检查后必须复用固定验收网址并打开网站，当前合成预览固定为前端 `5174`、后端 `18000`，统一运行 `npm --prefix web run dev`，不得新增预览端口；先检查进程归属，E2E 与手动预览不得同时占用这组端口。用户已授权停止经命令行核实属于本项目、由我们启动的预览进程以完成检查，随后同端口重启；启动脚本直接调用 Vite 的 Node 入口、透传主机和端口参数并清理自身子进程，不要结束归属不明的 Kimi 预览进程。
 - 每批已汇报并获初步验收的功能/修复才提交推送，并同步递增版本与标签；纯文档不升版。用户说“继续开发”即视为前一批已初步验收，不重复索要确认。
 - 升版须同步 `web/package.json`、`web/package-lock.json`、`server/app/version.py`、`flink/pom.xml` 及 `docker-compose.yaml` / `compose.flink.yaml` 中的镜像标签；`scripts/check_versions.py` 以 Web 包版本为基准核对。
 
@@ -31,9 +31,12 @@ cd web && npm ci --cache .npm-cache && cd ..
 # 导入原始数据（首次或增量；旧库统计回填加 --rebuild-stats）
 PYTHONPATH=".;server" PYTHONUTF8=1 conda run -n fintech python -m app.services.import_data
 
-# 本地单体后端 / 前端
+# 本地单体后端 / 连接真实后端的前端（另开终端）
 PYTHONPATH=. PYTHONUTF8=1 conda run -n fintech uvicorn app.main:app --app-dir server --host 127.0.0.1 --port 8000
-cd web && npm run dev        # http://localhost:5173，代理 /api /graphql /ws 到 8000
+cd web && npm run dev:frontend  # http://127.0.0.1:5174，代理 /api /graphql /ws 到 8000
+
+# 独立合成前后端预览（不读取正式数据或账号）
+npm --prefix web run dev        # 前端 5174，合成后端 18000
 
 # 本地多服务（分四个终端按依赖顺序启动；主后端仍是前端唯一入口）
 PYTHONPATH=. PYTHONUTF8=1 conda run -n fintech uvicorn app.data_service:app --app-dir server --host 127.0.0.1 --port 8001
