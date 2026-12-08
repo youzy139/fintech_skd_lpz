@@ -2,7 +2,7 @@
 
 2026 年上海科技大学第一届金融科技竞赛参赛项目，产品名 MarketLens。
 
-当前版本：**v0.6.15 测试版**，修复前端 `ws` 高危审计阻断，并将 `npm run dev` 统一为合成后端 `18000` 与前端 `5174` 的联动预览；`npm run dev:frontend` 保留真实后端开发路径。Node 22 完整审计 0 漏洞，前端 19 文件/76 项测试、651 模块生产构建及固定端口 Chrome E2E 1 项通过。本批未重跑后端完整回归、空卷或全量数据验收，准确提交的五项远端 CI 须在推送后核验。范围与限制见 [v0.6.15 说明](docs/releases/v0.6.15.md)，后续按 [v0.9.0 候选验收清单](docs/v0.9.0-candidate-acceptance-checklist.md)执行。
+当前版本：**v0.6.15 测试版**，修复前端 `ws` 高危审计阻断，并将 `npm run dev` 统一为合成后端 `18000` 与前端 `5174` 的联动预览；`npm run dev:frontend` 保留真实后端开发路径。Node 22 完整审计 0 漏洞，前端 19 文件/76 项测试、651 模块生产构建及固定端口 Chrome E2E 1 项通过。本批未重跑后端完整回归、空卷或全量数据验收；准确提交 `3a903948342f91d96d1903a3751dadff2c7c528a` 的工作流 `48077010796` 五项远端 CI 均已核验成功。范围与限制见 [v0.6.15 说明](docs/releases/v0.6.15.md)，后续按 [v0.9.0 候选验收清单](docs/v0.9.0-candidate-acceptance-checklist.md)执行。
 
 固定预览可复用同一管理员，不再需要逐版本注册；凭据只存于被忽略的 `server/data/preview-admin.json`，持久身份库为 `server/data/preview-auth/auth.db`。预览与自动化 E2E 使用隔离合成数据，完整赛题数据需通过完整数据服务或 Compose 部署查看。
 

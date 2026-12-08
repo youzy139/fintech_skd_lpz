@@ -2,14 +2,14 @@
 
 更新日期：2026-12-08。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-08 当前为 v0.6.15 测试版：前端 `ws` 高危审计已修复，Node 22 完整审计 0 漏洞，19 文件/76 项测试、651 模块生产构建和固定端口 Chrome E2E 1 项通过。`npm run dev` 联动合成后端 `18000` 与前端 `5174`，`npm run dev:frontend` 保留真实后端 `8000` 的开发路径。本批未重跑后端完整回归、空卷或全量数据验收；准确提交的五项远端 CI 必须在推送后核验。先读 `docs/releases/v0.6.15.md`、`docs/frontend-ws-audit-fix-2026-12-08.md`、`docs/frontend-dev-preview-2026-12-08.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`，不能把本批当作正式版结论。
+2026-12-08 当前为 v0.6.15 测试版：前端 `ws` 高危审计已修复，Node 22 完整审计 0 漏洞，19 文件/76 项测试、651 模块生产构建和固定端口 Chrome E2E 1 项通过。`npm run dev` 联动合成后端 `18000` 与前端 `5174`，`npm run dev:frontend` 保留真实后端 `8000` 的开发路径。本批未重跑后端完整回归、空卷或全量数据验收；准确提交 `3a903948342f91d96d1903a3751dadff2c7c528a` 的工作流 `48077010796` 五项远端 CI 均已核验成功。先读 `docs/releases/v0.6.15.md`、`docs/frontend-ws-audit-fix-2026-12-08.md`、`docs/frontend-dev-preview-2026-12-08.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`，不能把本批当作正式版结论。
 
 ## 1. 可直接复制给接手模型
 
 ```text
 你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.15.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前基线是 v0.6.15 测试版；前端 ws 高危审计已修复，Node 22 完整审计 0 漏洞，19 文件/76 项测试、651 模块生产构建和固定端口 E2E 1 项通过。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。本批未重跑后端完整回归、空卷或全量数据验收；准确提交的五项远端 CI 必须在推送后核验。先读 docs/releases/v0.6.15.md、docs/frontend-ws-audit-fix-2026-12-08.md 和 docs/frontend-dev-preview-2026-12-08.md。
+当前基线是 v0.6.15 测试版；前端 ws 高危审计已修复，Node 22 完整审计 0 漏洞，19 文件/76 项测试、651 模块生产构建和固定端口 E2E 1 项通过。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。本批未重跑后端完整回归、空卷或全量数据验收；准确提交 `3a903948342f91d96d1903a3751dadff2c7c528a` 的工作流 `48077010796` 五项远端 CI 均已核验成功。先读 docs/releases/v0.6.15.md、docs/frontend-ws-audit-fix-2026-12-08.md 和 docs/frontend-dev-preview-2026-12-08.md。
 
 此前 v0.6.13 干净构建修复已发布，准确提交 `5e4f441cb7f10fe3254543f9f42294b4498078e3` 的工作流 `44335294740` 第三次运行五项 CI 均成功；该历史结果不能替代 v0.6.14 远端核验。
 
@@ -42,7 +42,7 @@
 
 ### 当前性能基线
 
-- **当前 v0.6.15 前端审计与联动预览 / Node 22 审计 0 漏洞 / 76 项测试与 E2E 通过 / 准确提交远端 CI 待核验**
+- **当前 v0.6.15 前端审计与联动预览 / Node 22 审计 0 漏洞 / 76 项测试与 E2E 通过 / 工作流 48077010796 五项 CI 均成功**
 - **此前 v0.6.12 已验收发布 / 远端 frontend 构建失败 / containers 跳过 / 历史结果不改写**
 - **目录 data_version 精确 SHA-256 / PRAGMA data_version / 自身导入主动失效 / 外部连接触发重算**
 - **非阻塞本地快速路径 / 目录锁竞争回退 / 缓存锁竞争回退 / 未命中回退 / 远程目录回退**

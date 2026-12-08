@@ -22,7 +22,7 @@ Node 22 验证使用被 Git 忽略的 `server/data/node22-frontend-verify.Docker
 
 ## 保留边界
 
-- 本批作为 `v0.6.15` 推送后仍须核验准确提交的远端 CI；工作流 `48054303109` 只属于旧提交 `fac6a07c683462bed3014d2f7d6ebcae7675607e`，其 frontend 审计失败和 containers 跳过不被本次结果改写。
+- 本批准确提交 `3a903948342f91d96d1903a3751dadff2c7c528a` 的工作流 `48077010796` 五项 CI 均已核验成功；工作流 `48054303109` 只属于旧提交 `fac6a07c683462bed3014d2f7d6ebcae7675607e`，其 frontend 审计失败和 containers 跳过不被本次结果改写。
 - 只有后续准确提交的五项远端 CI 全部成功，才能把 `P0-04` 标为通过。
 - 本批没有升级 `actions/checkout` 或 `actions/setup-node`，Node.js 20 Actions 弃用警告仍由 `P0-05` 单独评估。
 - 这次修复只关闭当前已知 ws 审计阻断，不替代候选版完整回归、空卷、升级回退、性能、模型效果和竞赛材料验收。
