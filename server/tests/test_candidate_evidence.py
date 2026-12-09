@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -16,6 +17,14 @@ from scripts.candidate_evidence import (
     read_runs,
     run_command,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolate_subprocess_coverage(monkeypatch):
+    """只关闭测试子进程采集；父 pytest 的分支覆盖率继续正常记录。"""
+    for name in tuple(os.environ):
+        if name.startswith("COV_CORE_") or name == "COVERAGE_PROCESS_START":
+            monkeypatch.delenv(name, raising=False)
 
 
 def metadata(evidence: Path, labels: list[str]) -> None:

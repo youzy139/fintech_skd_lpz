@@ -2,16 +2,16 @@
 
 更新日期：2026-12-09。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-09 当前为 v0.6.19 测试版：新增候选验收证据工具，保存命令、UTC 开始/结束时间、退出码、原始日志、准确源码提交和文件 SHA-256；失败重试不覆盖历史，缺失、失败或受跟踪工作区不干净均使索引不通过。本地 P1 预演后端 325 项通过、1 项跳过，覆盖率 81.19%；前端 78 项、651 模块构建、在线审计 0 漏洞、Flink 6 项及两套 Compose 通过，8 项证据索引完整。本地未并行重跑浏览器，准确提交五项远端 CI 必须另验。本批只执行 P1 开发基线预演，不是 v0.9.0 候选出口，不改变业务 API、模型、规则、回放或前端页面。先读 `docs/releases/v0.6.19.md`、`docs/v0.6.19-candidate-evidence.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`。此前 v0.6.18 准确提交 `95dd213558cacb5ea263c874ef0ddf7605f857f4` 的工作流 `48283182352` 第一次运行五项远端 CI 均成功，该历史结果不能替代本批复验。
+2026-12-09 当前为 v0.6.20 测试版：修复证据工具测试子进程覆盖率与父 pytest 分支覆盖率合并导致的远端 backend 失败，父测试采集与 30% 门槛保留，不改变业务运行代码。专项 5 项通过、1 项跳过，专项分支覆盖率 72.22%；完整后端和准确提交五项远端 CI 必须另验。先读 `docs/releases/v0.6.20.md`、`docs/v0.6.20-coverage-subprocess-ci.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`。此前 v0.6.19 本地 P1 预演完成，但工作流 `48290914142` 中 backend 在 326 项测试通过后发生覆盖率合并 `DataError`，containers 跳过，frontend、browser-e2e、flink 成功；旧失败历史不改写，v0.6.19 标签不移动。
 
 此前 v0.6.15 已修复前端 `ws` 高危审计并统一 `5174/18000` 联动预览，准确提交 `3a903948342f91d96d1903a3751dadff2c7c528a` 的工作流 `48077010796` 五项远端 CI 均成功；该历史结果不能替代 v0.6.16 核验。
 
 ## 1. 可直接复制给接手模型
 
 ```text
-你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.19.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
+你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.20.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前基线是 v0.6.19 测试版；新增 scripts/candidate_evidence.py 候选证据工具，记录命令、UTC 时间、退出码、原始日志、准确提交与 SHA-256，失败重试不覆盖历史，缺失、失败或受跟踪工作区不干净均不通过。本地 P1 预演后端 325 项通过、1 项跳过，覆盖率 81.19%；前端 78 项、651 模块构建、在线审计 0 漏洞、Flink 6 项及两套 Compose 通过，8 项证据索引完整。固定 18000 被既有预览占用，本地未并行重跑浏览器；准确提交 e7ac70a0438069826197f8022e5bf7639c4253cb 的五项远端 CI 必须另验。P1 开发基线预演不是 v0.9.0 候选出口，业务 API、模型、规则、回放和前端页面不变。此前 v0.6.18 的五项远端 CI 是历史结果，不能冒充本批复验。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
+当前基线是 v0.6.20 测试版；证据工具测试新增自动 fixture，清除子进程继承的 COV_CORE_* 与 COVERAGE_PROCESS_START，避免语句覆盖率与父 pytest 分支覆盖率混合；父测试采集和 30% 门槛保留，不改变运行时代码。专项 5 项通过、1 项跳过，专项分支覆盖率 72.22%；完整后端和准确提交五项远端 CI 必须另验。此前 v0.6.19 工作流 48290914142 为 backend 失败、containers 跳过，其他三项成功，不能把 326 项测试通过误写为 backend 成功。P1 开发基线预演不是 v0.9.0 候选出口，业务 API、模型、规则、回放和前端页面不变。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
 
 此前 v0.6.13 干净构建修复已发布，准确提交 `5e4f441cb7f10fe3254543f9f42294b4498078e3` 的工作流 `44335294740` 第三次运行五项 CI 均成功；该历史结果不能替代 v0.6.14 远端核验。
 
@@ -44,7 +44,7 @@
 
 ### 当前性能基线
 
-- **当前 v0.6.19 候选证据索引 / 本地 P1 预演完成 / 后端 325 通过 1 跳过 81.19% / 前端 78 项 / Flink 6 项 / 准确提交远端 CI 另验 / 不是 v0.9.0 候选出口**
+- **当前 v0.6.20 子进程覆盖率隔离 / 专项 5 通过 1 跳过 72.22% / 父 pytest 分支采集保留 / 完整后端与准确提交远端 CI 另验 / v0.6.19 远端失败历史不改写**
 - **此前 v0.6.12 已验收发布 / 远端 frontend 构建失败 / containers 跳过 / 历史结果不改写**
 - **目录 data_version 精确 SHA-256 / PRAGMA data_version / 自身导入主动失效 / 外部连接触发重算**
 - **非阻塞本地快速路径 / 目录锁竞争回退 / 缓存锁竞争回退 / 未命中回退 / 远程目录回退**
