@@ -2,7 +2,7 @@
 
 2026 年上海科技大学第一届金融科技竞赛参赛项目，产品名 MarketLens。
 
-当前版本：**v0.6.16 测试版**，仅升级 GitHub Actions 到 Node.js 24 原生版本，项目构建环境仍为 Node 22、Python 3.12、Java 17，业务代码和命令不变。前一版已修复前端 `ws` 高危审计并统一 `5174/18000` 联动预览；本批 Node 22 完整审计 0 漏洞、19 文件/76 项测试、651 模块生产构建、固定端口 E2E 1 项、版本和 Compose 配置均通过。准确提交的五项远端 CI 与旧 Node.js 20 弃用警告须单独核验，不能沿用历史结果。范围与限制见 [v0.6.16 说明](docs/releases/v0.6.16.md)，后续按 [v0.9.0 候选验收清单](docs/v0.9.0-candidate-acceptance-checklist.md)执行。
+当前版本：**v0.6.16 测试版**，仅升级 GitHub Actions 到 Node.js 24 原生版本，项目构建环境仍为 Node 22、Python 3.12、Java 17，业务代码和命令不变。前一版已修复前端 `ws` 高危审计并统一 `5174/18000` 联动预览；本批 Node 22 完整审计 0 漏洞、19 文件/76 项测试、651 模块生产构建、固定端口 E2E 1 项、版本和 Compose 配置均通过。准确提交 `86490f9ed5353c0ffb4c19ff79ad28957fd3887d` 的工作流 `48227157755` 五项远端 CI 均成功，五个任务标注均为 0，旧 Node.js 20 弃用警告已消失。范围与限制见 [v0.6.16 说明](docs/releases/v0.6.16.md)，后续按 [v0.9.0 候选验收清单](docs/v0.9.0-candidate-acceptance-checklist.md)执行。
 
 固定预览可复用同一管理员，不再需要逐版本注册；凭据只存于被忽略的 `server/data/preview-admin.json`，持久身份库为 `server/data/preview-auth/auth.db`。预览与自动化 E2E 使用隔离合成数据，完整赛题数据需通过完整数据服务或 Compose 部署查看。
 
