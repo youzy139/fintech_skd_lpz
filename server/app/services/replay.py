@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import asdict
-from datetime import date
+from datetime import date, timedelta
+from threading import Lock
 from time import monotonic
 from typing import Any
 from uuid import uuid4
@@ -50,15 +52,46 @@ class LocalReplayPipeline:
 
 
 class ReplayDataCatalog:
-    def __init__(self, series):
+    def __init__(self, series, prewarm_cache_capacity: int = 4):
+        if prewarm_cache_capacity < 1:
+            raise ValueError("回放预热缓存容量必须为正数")
         self.series = series
         self.dates = tuple(sorted({day.date() for item in series for day in item.frame["date"]}))
         self.input_versions: dict[date, str] = {}
+        self.prewarm_cache_capacity = prewarm_cache_capacity
+        self.prewarm_cache: OrderedDict[str, HistoricalMarketReplay] = OrderedDict()
+        self.prewarm_cache_lock = Lock()
 
     def input_version(self, through: date) -> str:
         if through not in self.input_versions:
             self.input_versions[through] = market_input_version(self.series, through)
         return self.input_versions[through]
+
+    def build_engine(self, settings: dict[str, Any], alert_settings: dict[str, Any], start: date) -> HistoricalMarketReplay:
+        # Only immutable history before the replay start enters a cached prototype.
+        # The pinned session contract still validates the full selected input range.
+        payload = {
+            "schema_version": 1,
+            "start": start.isoformat(),
+            "history_input_version": self.input_version(start - timedelta(days=1)),
+            "model": model_parameters(settings),
+            "alerts": {name: float(alert_settings[name]) for name in ("volatility_quantile", "correlation_quantile")},
+        }
+        cache_key = content_version("replay-prewarm-v1-", payload)
+        with self.prewarm_cache_lock:
+            prototype = self.prewarm_cache.get(cache_key)
+            if prototype is not None:
+                self.prewarm_cache.move_to_end(cache_key)
+        if prototype is None:
+            candidate = HistoricalMarketReplay(self.series, settings, alert_settings, start)
+            with self.prewarm_cache_lock:
+                prototype = self.prewarm_cache.setdefault(cache_key, candidate)
+                self.prewarm_cache.move_to_end(cache_key)
+                while len(self.prewarm_cache) > self.prewarm_cache_capacity:
+                    self.prewarm_cache.popitem(last=False)
+        # A prototype is never advanced or returned directly. Every session owns
+        # its frames, fitted estimators, states and event cursor independently.
+        return deepcopy(prototype)
 
     def calendar(self) -> dict[str, Any]:
         if not self.dates:
@@ -436,7 +469,7 @@ class ReplaySession:
         else:
             settings = {**self.config.model, "regime_identity": self.model_identity}
             alerts = self.config.alerts
-        engine = HistoricalMarketReplay(self.catalog.series, settings, alerts, self.clock.dates[0])
+        engine = self.catalog.build_engine(settings, alerts, self.clock.dates[0])
         for event_date in self.clock.dates[:self.clock.position]:
             engine.advance(self.catalog.read(event_date))
         return engine

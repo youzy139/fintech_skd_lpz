@@ -132,6 +132,84 @@ def test_extending_future_records_does_not_change_replayed_day():
     assert full == short
 
 
+def test_prewarm_cache_reuses_history_but_clones_all_session_state(monkeypatch):
+    series = sample_series()
+    catalog = ReplayDataCatalog(series)
+    day = catalog.dates[45]
+    expected_engine = HistoricalMarketReplay(series, MODEL_SETTINGS, ALERT_SETTINGS, day)
+    expected = asdict(expected_engine.advance(catalog.read(day)))
+    expected.pop("replay_time")
+    calls = 0
+    original_init = HistoricalMarketReplay.__init__
+
+    def counted_init(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(HistoricalMarketReplay, "__init__", counted_init)
+    first = catalog.build_engine(MODEL_SETTINGS, ALERT_SETTINGS, day)
+    second = catalog.build_engine(dict(reversed(list(MODEL_SETTINGS.items()))), ALERT_SETTINGS, day)
+    assert calls == 1
+    assert first is not second
+    assert first.history[0] is not second.history[0]
+    assert first.history[0].frame is not second.history[0].frame
+    assert first.features is not second.features
+    assert first._close is not second._close and first._returns is not second._returns
+    assert first.states is not second.states
+    assert first.model_session is not second.model_session
+    assert first.model_session.fitted is not second.model_session.fitted
+    assert first.model_session.fitted[0] is not second.model_session.fitted[0]
+    feature_days = len(first.features)
+    state_days = len(first.states)
+
+    for engine in (first, second):
+        actual = asdict(engine.advance(catalog.read(day)))
+        actual.pop("replay_time")
+        assert actual == expected
+
+    third = catalog.build_engine(MODEL_SETTINGS, ALERT_SETTINGS, day)
+    assert calls == 1
+    assert third.last_event_date is None
+    assert len(third.features) == feature_days
+    assert len(third.states) == state_days
+    assert len(catalog.prewarm_cache) == 1
+
+
+def test_prewarm_cache_key_excludes_future_but_tracks_history_and_parameters():
+    series = sample_series()
+    catalog = ReplayDataCatalog(series, prewarm_cache_capacity=8)
+    day = catalog.dates[45]
+    catalog.build_engine(MODEL_SETTINGS, ALERT_SETTINGS, day)
+    catalog.build_engine(MODEL_SETTINGS, ALERT_SETTINGS, day)
+    assert len(catalog.prewarm_cache) == 1
+
+    catalog.build_engine({**MODEL_SETTINGS, "random_seed": 43}, ALERT_SETTINGS, day)
+    catalog.build_engine(MODEL_SETTINGS, {**ALERT_SETTINGS, "volatility_quantile": 0.8}, day)
+    catalog.build_engine(MODEL_SETTINGS, ALERT_SETTINGS, catalog.dates[46])
+    assert len(catalog.prewarm_cache) == 4
+
+    series[0].frame.loc[60, "value"] += 100
+    catalog.build_engine(MODEL_SETTINGS, ALERT_SETTINGS, day)
+    assert len(catalog.prewarm_cache) == 4
+
+    series[0].frame.loc[20, "value"] += 1
+    catalog.input_versions.clear()
+    catalog.build_engine(MODEL_SETTINGS, ALERT_SETTINGS, day)
+    assert len(catalog.prewarm_cache) == 5
+
+
+def test_prewarm_cache_is_bounded_and_requires_positive_capacity():
+    with pytest.raises(ValueError, match="缓存容量"):
+        ReplayDataCatalog(sample_series(), prewarm_cache_capacity=0)
+    catalog = ReplayDataCatalog(sample_series(), prewarm_cache_capacity=1)
+    catalog.build_engine(MODEL_SETTINGS, ALERT_SETTINGS, catalog.dates[45])
+    first_key = next(iter(catalog.prewarm_cache))
+    catalog.build_engine(MODEL_SETTINGS, ALERT_SETTINGS, catalog.dates[46])
+    assert len(catalog.prewarm_cache) == 1
+    assert first_key not in catalog.prewarm_cache
+
+
 def test_replay_rest_websocket_pause_resume_and_reconnect():
     series = sample_series()
     catalog = ReplayDataCatalog(series)

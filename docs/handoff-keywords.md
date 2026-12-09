@@ -1,8 +1,10 @@
 # MarketLens 项目接手关键词
 
-更新日期：2026-12-09。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
+更新日期：2026-12-10。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-09 当前为 v0.6.22 测试版：`server/benchmarks/replay_e2e_latency.py` 以 start POST 发出前到收到 `replay_day` WebSocket 推送为主指标，推送后读取持久化结果复核，不做 HTTP 轮询。专项 7 项、完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产 local 合成冒烟 20 轮完整，p50/p95 1,094/1,156ms，严格 `<100ms` 未通过。首次第 11 轮 429 已保留，最终按现有限流轮间等待 6.5 秒；未覆盖真实数据、Nginx、Kafka/Flink 或多节点，P4-02 不勾选。先读 `docs/releases/v0.6.22.md`、`docs/v0.6.22-replay-e2e-latency.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`；准确提交 07160335643bffad57556a34f499d32ac26946db 的工作流 48340876295 第一次运行整体为 completed/success，backend、frontend、browser-e2e、flink、containers 五项均 completed/success。
+2026-12-10 当前为 v0.6.23 测试版：`ReplayDataCatalog` 新增容量 4 的进程内 LRU 预热原型缓存，键绑定开始日、历史输入、规范化模型与预警参数，每个会话深拷贝独立副本，完整输入和模型契约不变。完整后端 340 项通过、1 项跳过，覆盖率 81.26%；同一工具三资产 local 合成 20 轮完整，输入到结果可见 p50/p95 从 1,094/1,156ms 降为 250/313ms，20/20 推送与持久化一致，严格 `<100ms` 未通过，P4-02 不勾选。首轮冷缓存 1,485ms，当日模型处理 p95 250ms；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。先读 `docs/releases/v0.6.23.md`、`docs/v0.6.23-replay-prewarm-cache.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`；准确提交的五项远端 CI 待推送后核验。
+
+此前 v0.6.22 新增端到端结果可见延迟工具，完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产合成 p50/p95 为 1,094/1,156ms，严格 `<100ms` 未通过。准确提交 `07160335643bffad57556a34f499d32ac26946db` 的工作流 `48340876295` 第一次运行五项远端 CI 均成功，该历史结果不替代本版核验。
 
 此前 v0.6.21 持续吞吐基准的完整后端 330 项通过、1 项跳过，覆盖率 81.19%；三资产合成冒烟持续 14.370 条/秒，目标未通过，P4-03 不勾选。准确提交 `49e4906e2ab0b85ec9f6911d83fc503dd4a58283` 的工作流 `48309770225` 第一次运行五项远端 CI 均成功，该历史结果不替代本版核验。
 
@@ -13,9 +15,11 @@
 ## 1. 可直接复制给接手模型
 
 ```text
-你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.22.md、docs/v0.6.22-replay-e2e-latency.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
+你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.23.md、docs/v0.6.23-replay-prewarm-cache.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前基线是 v0.6.22 测试版；新增 replay_e2e_latency.py，以 start POST 发出前到 replay_day WebSocket 推送的 monotonic 差值为主指标，并复核持久化结果；不使用 HTTP 轮询，不把服务端 total_ms 当端到端。专项 7 项、完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产 local 合成 20 轮完整，p50/p95 1,094/1,156ms，严格 <100ms 未通过，P4-02 不勾选。轮间等待 6.5 秒用于遵守现有限流，未关闭限流；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。业务 API、模型、规则、回放和前端页面不变。准确提交 07160335643bffad57556a34f499d32ac26946db 的工作流 48340876295 第一次运行整体为 completed/success，backend、frontend、browser-e2e、flink、containers 五项均 completed/success。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
+当前基线是 v0.6.23 测试版；ReplayDataCatalog 新增容量 4 的进程内 LRU 预热原型缓存，键绑定开始日、历史输入、规范化模型与预警参数，每个会话深拷贝独立副本，完整输入和模型契约不变。完整后端 340 项通过、1 项跳过，覆盖率 81.26%；同一工具三资产 local 合成 20 轮完整，输入到结果可见 p50/p95 从 1,094/1,156ms 降为 250/313ms，20/20 推送与持久化一致，严格 <100ms 未通过，P4-02 不勾选。首轮冷缓存 1,485ms，当日模型处理 p95 250ms；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。业务 API、模型、规则、回放和前端页面不变。准确提交的五项远端 CI 待推送后核验。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
+
+此前 v0.6.22 新增端到端结果可见延迟工具，完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产合成 p50/p95 1,094/1,156ms，严格 <100ms 未通过。准确提交 07160335643bffad57556a34f499d32ac26946db 的工作流 48340876295 第一次运行五项 CI 均成功，该历史结果不替代本版核验。
 
 此前 v0.6.21 持续吞吐基准的完整后端 330 项通过、1 项跳过，覆盖率 81.19%；合成冒烟持续 14.370 条/秒，完整性通过但性能目标未通过，P4-03 不勾选。准确提交 49e4906e2ab0b85ec9f6911d83fc503dd4a58283 的工作流 48309770225 第一次运行五项 CI 均成功，该历史结果不替代本版核验。
 
@@ -50,7 +54,8 @@
 
 ### 当前性能基线
 
-- **当前 v0.6.22 端到端可见延迟基准 / 后端 337 通过 1 跳过 81.19% / 合成 20 轮 p95 1,156ms / 完整性通过但严格 <100ms 未通过 / P4-02 未关闭**
+- **当前 v0.6.23 预热原型缓存 / 后端 340 通过 1 跳过 81.26% / 合成端到端 p95 1,156→313ms / 首轮冷缓存 1,485ms / 当日模型 p95 250ms / 严格 <100ms 未通过 / P4-02 未关闭**
+- **此前 v0.6.22 端到端可见延迟基准 / 后端 337 通过 1 跳过 81.19% / 合成 20 轮 p95 1,156ms / 完整性通过但严格 <100ms 未通过 / P4-02 未关闭**
 - **此前 v0.6.21 持续回放吞吐基准 / 后端 330 通过 1 跳过 81.19% / 合成冒烟整体 13.955、持续 14.370 条每秒 / 完整性通过但性能目标未通过 / P4-03 未关闭**
 - **此前 v0.6.12 已验收发布 / 远端 frontend 构建失败 / containers 跳过 / 历史结果不改写**
 - **目录 data_version 精确 SHA-256 / PRAGMA data_version / 自身导入主动失效 / 外部连接触发重算**
