@@ -2,7 +2,7 @@
 
 2026 年上海科技大学第一届金融科技竞赛参赛项目，产品名 MarketLens。
 
-当前版本：**v0.6.18 测试版**，新增 `alert-episode-v1` 预警 episode 合并与事件一对一关联算法，保留冲突、未匹配、不适用明细和输入 SHA-256。14 项合成专项测试、后端完整 320 项及 81.19% 覆盖率通过；Node 22 离线干净安装、前端 19 文件/78 项、651 模块构建和单独在线审计 0 漏洞通过；只关闭 P5-04 算法实现，不生成真实金融标注或效果，业务 API、规则、回放和前端页面不变。范围与限制见 [v0.6.18 说明](docs/releases/v0.6.18.md)和 [专项](docs/v0.6.18-alert-episode-evaluation.md)，后续按 [v0.9.0 候选验收清单](docs/v0.9.0-candidate-acceptance-checklist.md)执行；准确提交的五项远端 CI 须在推送后核验。
+当前版本：**v0.6.18 测试版**，新增 `alert-episode-v1` 预警 episode 合并与事件一对一关联算法，保留冲突、未匹配、不适用明细和输入 SHA-256。14 项合成专项测试、后端完整 320 项及 81.19% 覆盖率通过；Node 22 离线干净安装、前端 19 文件/78 项、651 模块构建和单独在线审计 0 漏洞通过；只关闭 P5-04 算法实现，不生成真实金融标注或效果，业务 API、规则、回放和前端页面不变。范围与限制见 [v0.6.18 说明](docs/releases/v0.6.18.md)和 [专项](docs/v0.6.18-alert-episode-evaluation.md)，后续按 [v0.9.0 候选验收清单](docs/v0.9.0-candidate-acceptance-checklist.md)执行；准确提交 `95dd213558cacb5ea263c874ef0ddf7605f857f4` 的工作流 `48283182352` 第一次运行五项远端 CI 均成功。
 
 固定预览可复用同一管理员，不再需要逐版本注册；私有随机凭据只存于被忽略的 `server/data/dev-preview/admin.json`，持久身份库为 `server/data/dev-preview/auth.db`。预览与自动化 E2E 使用隔离合成数据，完整赛题数据需通过完整数据服务或 Compose 部署查看。
 
