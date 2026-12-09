@@ -2,7 +2,7 @@
 
 更新日期：2026-12-09。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-09 当前为 v0.6.22 测试版：`server/benchmarks/replay_e2e_latency.py` 以 start POST 发出前到收到 `replay_day` WebSocket 推送为主指标，推送后读取持久化结果复核，不做 HTTP 轮询。专项 7 项、完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产 local 合成冒烟 20 轮完整，p50/p95 1,094/1,156ms，严格 `<100ms` 未通过。首次第 11 轮 429 已保留，最终按现有限流轮间等待 6.5 秒；未覆盖真实数据、Nginx、Kafka/Flink 或多节点，P4-02 不勾选。先读 `docs/releases/v0.6.22.md`、`docs/v0.6.22-replay-e2e-latency.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`；准确提交的五项远端 CI 在推送后核验。
+2026-12-09 当前为 v0.6.22 测试版：`server/benchmarks/replay_e2e_latency.py` 以 start POST 发出前到收到 `replay_day` WebSocket 推送为主指标，推送后读取持久化结果复核，不做 HTTP 轮询。专项 7 项、完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产 local 合成冒烟 20 轮完整，p50/p95 1,094/1,156ms，严格 `<100ms` 未通过。首次第 11 轮 429 已保留，最终按现有限流轮间等待 6.5 秒；未覆盖真实数据、Nginx、Kafka/Flink 或多节点，P4-02 不勾选。先读 `docs/releases/v0.6.22.md`、`docs/v0.6.22-replay-e2e-latency.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`；准确提交 07160335643bffad57556a34f499d32ac26946db 的工作流 48340876295 第一次运行整体为 completed/success，backend、frontend、browser-e2e、flink、containers 五项均 completed/success。
 
 此前 v0.6.21 持续吞吐基准的完整后端 330 项通过、1 项跳过，覆盖率 81.19%；三资产合成冒烟持续 14.370 条/秒，目标未通过，P4-03 不勾选。准确提交 `49e4906e2ab0b85ec9f6911d83fc503dd4a58283` 的工作流 `48309770225` 第一次运行五项远端 CI 均成功，该历史结果不替代本版核验。
 
@@ -15,7 +15,7 @@
 ```text
 你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.22.md、docs/v0.6.22-replay-e2e-latency.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前基线是 v0.6.22 测试版；新增 replay_e2e_latency.py，以 start POST 发出前到 replay_day WebSocket 推送的 monotonic 差值为主指标，并复核持久化结果；不使用 HTTP 轮询，不把服务端 total_ms 当端到端。专项 7 项、完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产 local 合成 20 轮完整，p50/p95 1,094/1,156ms，严格 <100ms 未通过，P4-02 不勾选。轮间等待 6.5 秒用于遵守现有限流，未关闭限流；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。业务 API、模型、规则、回放和前端页面不变。准确提交的五项远端 CI 在推送后核验。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
+当前基线是 v0.6.22 测试版；新增 replay_e2e_latency.py，以 start POST 发出前到 replay_day WebSocket 推送的 monotonic 差值为主指标，并复核持久化结果；不使用 HTTP 轮询，不把服务端 total_ms 当端到端。专项 7 项、完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产 local 合成 20 轮完整，p50/p95 1,094/1,156ms，严格 <100ms 未通过，P4-02 不勾选。轮间等待 6.5 秒用于遵守现有限流，未关闭限流；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。业务 API、模型、规则、回放和前端页面不变。准确提交 07160335643bffad57556a34f499d32ac26946db 的工作流 48340876295 第一次运行整体为 completed/success，backend、frontend、browser-e2e、flink、containers 五项均 completed/success。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
 
 此前 v0.6.21 持续吞吐基准的完整后端 330 项通过、1 项跳过，覆盖率 81.19%；合成冒烟持续 14.370 条/秒，完整性通过但性能目标未通过，P4-03 不勾选。准确提交 49e4906e2ab0b85ec9f6911d83fc503dd4a58283 的工作流 48309770225 第一次运行五项 CI 均成功，该历史结果不替代本版核验。
 
