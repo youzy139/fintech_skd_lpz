@@ -2,16 +2,16 @@
 
 更新日期：2026-12-09。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-09 当前为 v0.6.18 测试版：新增 `alert-episode-v1` 预警 episode 合并与事件一对一关联算法，保留冲突、未匹配、不适用明细和输入 SHA-256，只关闭 P5-04 算法实现，不生成真实标注或金融效果。14 项专项、后端完整 320 项及覆盖率 81.19% 通过；Node 22 离线干净安装、前端 19 文件/78 项、651 模块构建和单独在线审计 0 漏洞通过，八处版本声明和两套 Compose 配置一致。先读 `docs/releases/v0.6.18.md`、`docs/v0.6.18-alert-episode-evaluation.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`；业务 API、规则、回放和前端页面不变；准确提交 `95dd213558cacb5ea263c874ef0ddf7605f857f4` 的工作流 `48283182352` 第一次运行五项远端 CI 均成功。
+2026-12-09 当前为 v0.6.19 测试版：新增候选验收证据工具，保存命令、UTC 开始/结束时间、退出码、原始日志、准确源码提交和文件 SHA-256；失败重试不覆盖历史，缺失、失败或受跟踪工作区不干净均使索引不通过。专项 5 项通过、1 项 Windows 符号链接权限相关跳过；完整 P1、浏览器结果及准确提交远端 CI 必须另验。本批只执行 P1 开发基线预演，不是 v0.9.0 候选出口，不改变业务 API、模型、规则、回放或前端页面。先读 `docs/releases/v0.6.19.md`、`docs/v0.6.19-candidate-evidence.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`。此前 v0.6.18 准确提交 `95dd213558cacb5ea263c874ef0ddf7605f857f4` 的工作流 `48283182352` 第一次运行五项远端 CI 均成功，该历史结果不能替代本批复验。
 
 此前 v0.6.15 已修复前端 `ws` 高危审计并统一 `5174/18000` 联动预览，准确提交 `3a903948342f91d96d1903a3751dadff2c7c528a` 的工作流 `48077010796` 五项远端 CI 均成功；该历史结果不能替代 v0.6.16 核验。
 
 ## 1. 可直接复制给接手模型
 
 ```text
-你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.18.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
+你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.19.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前基线是 v0.6.18 测试版；新增 alert-episode-v1 纯 Python 算法，同规则连续状态日预警合并，事件按适用范围和窗口一对一关联，保留冲突、未匹配、不适用明细及输入 SHA-256。14 项专项、后端完整 320 项及覆盖率 81.19% 通过；Node 22 离线干净安装、前端 19 文件/78 项、651 模块构建和单独在线审计 0 漏洞通过。只关闭 P5-04 算法实现，不生成真实标注或金融效果，业务 API、规则、回放和前端页面不变；准确提交工作流 48283182352 第一次运行五项远端 CI 均成功。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
+当前基线是 v0.6.19 测试版；新增 scripts/candidate_evidence.py 候选证据工具，记录命令、UTC 时间、退出码、原始日志、准确提交与 SHA-256，失败重试不覆盖历史，缺失、失败或受跟踪工作区不干净均不通过。专项 5 项通过、1 项 Windows 符号链接权限相关跳过；完整 P1 与准确提交远端 CI 必须另验，P1 开发基线预演不是 v0.9.0 候选出口。业务 API、模型、规则、回放和前端页面不变。此前 v0.6.18 的 320 项后端、81.19% 覆盖率及五项远端 CI 均是历史结果，不能冒充本批复验。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
 
 此前 v0.6.13 干净构建修复已发布，准确提交 `5e4f441cb7f10fe3254543f9f42294b4498078e3` 的工作流 `44335294740` 第三次运行五项 CI 均成功；该历史结果不能替代 v0.6.14 远端核验。
 
@@ -44,7 +44,7 @@
 
 ### 当前性能基线
 
-- **当前 v0.6.18 alert-episode-v1 / 14 项专项 / 后端 320 项 81.19% / 前端 78 项 / 真实标注与金融效果仍未完成**
+- **当前 v0.6.19 候选证据索引 / P1 开发基线预演 / 专项 5 通过 1 跳过 / 完整 P1 与准确提交远端 CI 另验 / 不是 v0.9.0 候选出口**
 - **此前 v0.6.12 已验收发布 / 远端 frontend 构建失败 / containers 跳过 / 历史结果不改写**
 - **目录 data_version 精确 SHA-256 / PRAGMA data_version / 自身导入主动失效 / 外部连接触发重算**
 - **非阻塞本地快速路径 / 目录锁竞争回退 / 缓存锁竞争回退 / 未命中回退 / 远程目录回退**
