@@ -2,7 +2,9 @@
 
 更新日期：2026-12-09。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-09 当前为 v0.6.21 测试版：`server/benchmarks/sustained_replay_performance.py` 逐页审计全部持久化结果并报告整体/持续吞吐、积压、重复/丢失和请求指标。专项 9 项、完整后端 330 项通过、1 项跳过，覆盖率 81.19%；三资产本地合成冒烟 120 天/360 条完整，整体 13.955、持续 14.370 条/秒，目标未通过，且不覆盖 60 秒窗口、真实数据、Nginx、Kafka/Flink 或资源矩阵。P4-03 不得勾选，准确提交 `49e4906e2ab0b85ec9f6911d83fc503dd4a58283` 的工作流 `48309770225` 第一次运行五项远端 CI 均成功。先读 `docs/releases/v0.6.21.md`、`docs/v0.6.21-sustained-replay-performance.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`。
+2026-12-09 当前为 v0.6.22 测试版：`server/benchmarks/replay_e2e_latency.py` 以 start POST 发出前到收到 `replay_day` WebSocket 推送为主指标，推送后读取持久化结果复核，不做 HTTP 轮询。专项 7 项、完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产 local 合成冒烟 20 轮完整，p50/p95 1,094/1,156ms，严格 `<100ms` 未通过。首次第 11 轮 429 已保留，最终按现有限流轮间等待 6.5 秒；未覆盖真实数据、Nginx、Kafka/Flink 或多节点，P4-02 不勾选。先读 `docs/releases/v0.6.22.md`、`docs/v0.6.22-replay-e2e-latency.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`；准确提交的五项远端 CI 在推送后核验。
+
+此前 v0.6.21 持续吞吐基准的完整后端 330 项通过、1 项跳过，覆盖率 81.19%；三资产合成冒烟持续 14.370 条/秒，目标未通过，P4-03 不勾选。准确提交 `49e4906e2ab0b85ec9f6911d83fc503dd4a58283` 的工作流 `48309770225` 第一次运行五项远端 CI 均成功，该历史结果不替代本版核验。
 
 此前 v0.6.20 修复证据工具测试子进程覆盖率与父 pytest 分支覆盖率合并导致的远端 backend 失败，准确提交 `272c4b54d04464b82740f39b1a0f1f2d5e74d2c6` 的工作流 `48294049511` 第一次运行五项远端 CI 均成功，五个任务标注均为 0；该历史结果不替代本版核验。
 
@@ -11,9 +13,11 @@
 ## 1. 可直接复制给接手模型
 
 ```text
-你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.21.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
+你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.22.md、docs/v0.6.22-replay-e2e-latency.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前基线是 v0.6.21 测试版；新增 sustained_replay_performance.py，逐页读取全部持久化回放结果，审计序列、日期、重复/缺失、输入记录数和最终快照，分别报告整体/持续吞吐、业务积压、结果摘要和请求指标。默认 300ms 轮询、最短持续区间 60 秒、目标严格大于 100,000 条/秒。专项 9 项、完整后端 330 项通过、1 项跳过，覆盖率 81.19%；三资产本地合成冒烟 120 天/360 条完整，整体 13.955、持续 14.370 条/秒，完整性通过但性能目标未通过。冒烟最短窗口显式为 0，未覆盖真实数据、Nginx、Kafka/Flink、资源矩阵或多节点，P4-03 不得勾选。业务 API、模型、规则、回放和前端页面不变。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
+当前基线是 v0.6.22 测试版；新增 replay_e2e_latency.py，以 start POST 发出前到 replay_day WebSocket 推送的 monotonic 差值为主指标，并复核持久化结果；不使用 HTTP 轮询，不把服务端 total_ms 当端到端。专项 7 项、完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产 local 合成 20 轮完整，p50/p95 1,094/1,156ms，严格 <100ms 未通过，P4-02 不勾选。轮间等待 6.5 秒用于遵守现有限流，未关闭限流；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。业务 API、模型、规则、回放和前端页面不变。准确提交的五项远端 CI 在推送后核验。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
+
+此前 v0.6.21 持续吞吐基准的完整后端 330 项通过、1 项跳过，覆盖率 81.19%；合成冒烟持续 14.370 条/秒，完整性通过但性能目标未通过，P4-03 不勾选。准确提交 49e4906e2ab0b85ec9f6911d83fc503dd4a58283 的工作流 48309770225 第一次运行五项 CI 均成功，该历史结果不替代本版核验。
 
 此前 v0.6.13 干净构建修复已发布，准确提交 `5e4f441cb7f10fe3254543f9f42294b4498078e3` 的工作流 `44335294740` 第三次运行五项 CI 均成功；该历史结果不能替代 v0.6.14 远端核验。
 
@@ -46,7 +50,8 @@
 
 ### 当前性能基线
 
-- **当前 v0.6.21 持续回放吞吐基准 / 后端 330 通过 1 跳过 81.19% / 合成冒烟整体 13.955、持续 14.370 条每秒 / 完整性通过但性能目标未通过 / P4-03 未关闭**
+- **当前 v0.6.22 端到端可见延迟基准 / 后端 337 通过 1 跳过 81.19% / 合成 20 轮 p95 1,156ms / 完整性通过但严格 <100ms 未通过 / P4-02 未关闭**
+- **此前 v0.6.21 持续回放吞吐基准 / 后端 330 通过 1 跳过 81.19% / 合成冒烟整体 13.955、持续 14.370 条每秒 / 完整性通过但性能目标未通过 / P4-03 未关闭**
 - **此前 v0.6.12 已验收发布 / 远端 frontend 构建失败 / containers 跳过 / 历史结果不改写**
 - **目录 data_version 精确 SHA-256 / PRAGMA data_version / 自身导入主动失效 / 外部连接触发重算**
 - **非阻塞本地快速路径 / 目录锁竞争回退 / 缓存锁竞争回退 / 未命中回退 / 远程目录回退**
@@ -119,6 +124,9 @@ PYTHONUTF8=1 conda run -n fintech python server/benchmarks/feature_cache_perform
 
 # 真实 Chrome 页面性能（先停止所属 5174/18000 预览）
 PYTHONUTF8=1 conda run -n fintech python server/benchmarks/page_performance.py --output server/data/benchmarks/page-performance.json
+
+# 回放输入到结果可见延迟（日期必须是可回放交易日）
+PYTHONUTF8=1 conda run -n fintech python server/benchmarks/replay_e2e_latency.py --base-url http://127.0.0.1:18000 --mode local --date 2026-04-30 --runs 20 --inter-run-delay 6.5 --output server/data/benchmarks/replay-e2e-latency.json
 
 # 候选证据：基线准备后逐项执行，最后生成索引
 python scripts/candidate_evidence.py run --label versions -- python scripts/check_versions.py
