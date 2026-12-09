@@ -2,7 +2,7 @@
 
 更新日期：2026-12-09。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-09 当前为 v0.6.21 测试版：`server/benchmarks/sustained_replay_performance.py` 逐页审计全部持久化结果并报告整体/持续吞吐、积压、重复/丢失和请求指标。专项 9 项、完整后端 330 项通过、1 项跳过，覆盖率 81.19%；三资产本地合成冒烟 120 天/360 条完整，整体 13.955、持续 14.370 条/秒，目标未通过，且不覆盖 60 秒窗口、真实数据、Nginx、Kafka/Flink 或资源矩阵。P4-03 不得勾选，准确提交的五项远端 CI 须在推送后核验。先读 `docs/releases/v0.6.21.md`、`docs/v0.6.21-sustained-replay-performance.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`。
+2026-12-09 当前为 v0.6.21 测试版：`server/benchmarks/sustained_replay_performance.py` 逐页审计全部持久化结果并报告整体/持续吞吐、积压、重复/丢失和请求指标。专项 9 项、完整后端 330 项通过、1 项跳过，覆盖率 81.19%；三资产本地合成冒烟 120 天/360 条完整，整体 13.955、持续 14.370 条/秒，目标未通过，且不覆盖 60 秒窗口、真实数据、Nginx、Kafka/Flink 或资源矩阵。P4-03 不得勾选，准确提交 `49e4906e2ab0b85ec9f6911d83fc503dd4a58283` 的工作流 `48309770225` 第一次运行五项远端 CI 均成功。先读 `docs/releases/v0.6.21.md`、`docs/v0.6.21-sustained-replay-performance.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`。
 
 此前 v0.6.20 修复证据工具测试子进程覆盖率与父 pytest 分支覆盖率合并导致的远端 backend 失败，准确提交 `272c4b54d04464b82740f39b1a0f1f2d5e74d2c6` 的工作流 `48294049511` 第一次运行五项远端 CI 均成功，五个任务标注均为 0；该历史结果不替代本版核验。
 
