@@ -2,16 +2,16 @@
 
 更新日期：2026-12-09。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-09 当前为 v0.6.16 测试版：仅升级 CI 官方 Actions 到 Node.js 24 原生版本，项目构建仍为 Node 22、Python 3.12、Java 17，业务代码和命令不变。本批 Node 22 完整审计 0 漏洞、19 文件/76 项测试、651 模块生产构建、固定 `5174/18000` E2E 1 项、版本和 Compose 配置均通过；准确提交 `86490f9ed5353c0ffb4c19ff79ad28957fd3887d` 的工作流 `48227157755` 五项远端 CI 均成功，五个任务标注均为 0，旧 Node.js 20 弃用警告已消失。先读 `docs/releases/v0.6.16.md`、`docs/actions-node24-2026-12-08.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`，不能把本批当作正式版结论。
+2026-12-09 当前为 v0.6.17 测试版：合成预览使用被 Git 忽略的持久身份库和私有随机凭据自动登录，跨重启复用账号，显式退出后不立即自动重新登录；来源校验随实际前端端口配置，默认仍为 `5174/18000`，正式部署不注入预览凭据。后端 306 项、覆盖率 80.92%，Node 22 完整审计 0 漏洞、19 文件/78 项测试、651 模块生产构建、真实 Chrome 冷启动与重启复验、八处版本声明和两套 Compose 配置均通过。先读 `docs/releases/v0.6.17.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`；本批未接入真实赛题数据，不改变业务 API、模型、规则或回放，准确提交的远端 CI 须在推送后核验。
 
 此前 v0.6.15 已修复前端 `ws` 高危审计并统一 `5174/18000` 联动预览，准确提交 `3a903948342f91d96d1903a3751dadff2c7c528a` 的工作流 `48077010796` 五项远端 CI 均成功；该历史结果不能替代 v0.6.16 核验。
 
 ## 1. 可直接复制给接手模型
 
 ```text
-你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.16.md、docs/actions-node24-2026-12-08.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
+你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.17.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前基线是 v0.6.16 测试版；仅升级 CI 官方 Actions 到 Node.js 24 原生版本，项目构建仍为 Node 22、Python 3.12、Java 17，业务代码和命令不变。本批 Node 22 完整审计 0 漏洞、19 文件/76 项测试、651 模块生产构建、固定 5174/18000 E2E 1 项、版本和 Compose 配置均通过，但未重跑后端完整回归、空卷或全量数据验收。准确提交 86490f9ed5353c0ffb4c19ff79ad28957fd3887d 的工作流 48227157755 五项远端 CI 均成功，五个任务标注均为 0，旧 Node.js 20 弃用警告已消失，P0-05 已关闭。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
+当前基线是 v0.6.17 测试版；合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。后端 306 项、覆盖率 80.92%，Node 22 完整审计 0 漏洞、19 文件/78 项测试、651 模块生产构建、真实 Chrome 冷启动与重启复验、版本和 Compose 配置均通过；本批未接入真实赛题数据，不改变业务 API、模型、规则或回放，准确提交远端 CI 须在推送后核验。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
 
 此前 v0.6.13 干净构建修复已发布，准确提交 `5e4f441cb7f10fe3254543f9f42294b4498078e3` 的工作流 `44335294740` 第三次运行五项 CI 均成功；该历史结果不能替代 v0.6.14 远端核验。
 

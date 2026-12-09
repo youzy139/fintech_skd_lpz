@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "server"))
 
 
-def prepare(root: Path, auth_database: Path | None = None):
+def prepare(root: Path, auth_database: Path | None = None, frontend_port: int = 5174):
     data_root = root / "data"
     assets = data_root / "目标资产价格变量"
     assets.mkdir(parents=True)
@@ -47,7 +47,7 @@ def prepare(root: Path, auth_database: Path | None = None):
         "AUTH_SERVICE_NAME": "backend",
         "AUTH_SESSION_SECONDS": "3600",
         "AUTH_COOKIE_SECURE": "false",
-        "CORS_ORIGINS": "http://localhost:5174,http://127.0.0.1:5174",
+        "CORS_ORIGINS": f"http://localhost:{frontend_port},http://127.0.0.1:{frontend_port}",
         "RATE_LIMIT_MODE": "local",
         "STORAGE_MODE": "local",
         "FEATURE_SERVICE_URL": "",
@@ -85,6 +85,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--auth-database", type=Path)
     parser.add_argument("--admin-credentials", type=Path)
+    parser.add_argument("--port", type=int, default=18000)
+    parser.add_argument("--frontend-port", type=int, default=5174)
     args = parser.parse_args()
     if args.admin_credentials:
         credentials = json.loads(args.admin_credentials.read_text(encoding="utf-8"))
@@ -93,13 +95,13 @@ def main():
     import uvicorn
 
     with tempfile.TemporaryDirectory(prefix="marketlens-e2e-") as directory:
-        prepare(Path(directory), args.auth_database)
+        prepare(Path(directory), args.auth_database, args.frontend_port)
         from app.core.auth import auth_store
 
         store = auth_store()
         with store.connect() as db:
             db.execute("UPDATE auth_meta SET value='e2e-only-setup-code' WHERE name='bootstrap'")
-        uvicorn.run("app.main:app", app_dir=str(ROOT / "server"), host="127.0.0.1", port=18000, log_level="warning")
+        uvicorn.run("app.main:app", app_dir=str(ROOT / "server"), host="127.0.0.1", port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

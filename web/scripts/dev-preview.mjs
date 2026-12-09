@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -7,9 +8,44 @@ const root = fileURLToPath(new URL('../../', import.meta.url))
 const webRoot = path.join(root, 'web')
 const serverScript = path.join(root, 'server', 'benchmarks', 'e2e_server.py')
 const viteScript = path.join(webRoot, 'node_modules', 'vite', 'bin', 'vite.js')
+const previewRoot = path.join(root, 'server', 'data', 'dev-preview')
+const authDatabase = path.join(previewRoot, 'auth.db')
+const adminCredentials = path.join(previewRoot, 'admin.json')
 const forwardedArgs = process.argv.slice(2)
 const isWindows = process.platform === 'win32'
 const pythonName = isWindows ? 'python.exe' : 'python'
+const backendPort = process.env.MARKETLENS_PREVIEW_BACKEND_PORT || '18000'
+const apiTarget = `http://127.0.0.1:${backendPort}`
+
+function forwardedOption(name, fallback) {
+  for (let index = forwardedArgs.length - 1; index >= 0; index -= 1) {
+    const argument = forwardedArgs[index]
+    if (argument === name) return forwardedArgs[index + 1] || fallback
+    if (argument.startsWith(`${name}=`)) return argument.slice(name.length + 1)
+  }
+  return fallback
+}
+
+const frontendPort = forwardedOption('--port', '5174')
+if (!/^\d+$/.test(frontendPort) || Number(frontendPort) < 1 || Number(frontendPort) > 65535) {
+  throw new Error(`无效的预览前端端口：${frontendPort}`)
+}
+
+function preparePreviewIdentity() {
+  mkdirSync(previewRoot, { recursive: true })
+  if (!existsSync(adminCredentials) && existsSync(authDatabase)) {
+    throw new Error('合成预览身份文件不完整；请仅检查 server/data/dev-preview，不要覆盖正式身份库')
+  }
+  if (!existsSync(adminCredentials)) {
+    const credentials = { username: 'preview-admin', password: randomBytes(24).toString('base64url') }
+    writeFileSync(adminCredentials, JSON.stringify(credentials), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+  }
+  const credentials = JSON.parse(readFileSync(adminCredentials, 'utf8'))
+  if (credentials.username !== 'preview-admin' || typeof credentials.password !== 'string' || credentials.password.length < 12) {
+    throw new Error('合成预览凭据格式无效；不会重置已有账号')
+  }
+  return credentials
+}
 
 function pythonLaunch() {
   const candidates = [
@@ -70,14 +106,14 @@ async function waitForBackend() {
   while (Date.now() < deadline) {
     if (backend.exitCode !== null || backend.signalCode) throw new Error('合成后端在就绪前退出')
     try {
-      const response = await fetch('http://127.0.0.1:18000/api/health/ready', { signal: AbortSignal.timeout(1500) })
+      const response = await fetch(`${apiTarget}/api/health/ready`, { signal: AbortSignal.timeout(1500) })
       if (response.ok) return
     } catch {
       // 后端初始化期间继续等待，最终由明确超时失败。
     }
     await new Promise((resolve) => setTimeout(resolve, 500))
   }
-  throw new Error('等待合成后端 18000 就绪超时')
+  throw new Error(`等待合成后端 ${backendPort} 就绪超时`)
 }
 
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
@@ -85,8 +121,13 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 }
 
 try {
+  const credentials = preparePreviewIdentity()
   const launch = pythonLaunch()
-  backend = spawn(launch.command, launch.args, { cwd: root, stdio: 'inherit', windowsHide: true })
+  backend = spawn(
+    launch.command,
+    [...launch.args, '--auth-database', authDatabase, '--admin-credentials', adminCredentials, '--port', backendPort, '--frontend-port', frontendPort],
+    { cwd: root, stdio: 'inherit', windowsHide: true },
+  )
   observe(backend, '合成后端')
   await waitForBackend()
   frontend = spawn(
@@ -94,7 +135,13 @@ try {
     [viteScript, '.', '--host', '127.0.0.1', '--port', '5174', '--strictPort', ...forwardedArgs],
     {
       cwd: webRoot,
-      env: { ...process.env, VITE_API_TARGET: 'http://127.0.0.1:18000' },
+      env: {
+        ...process.env,
+        VITE_API_TARGET: apiTarget,
+        VITE_DEV_PREVIEW_AUTO_LOGIN: 'true',
+        VITE_DEV_PREVIEW_USERNAME: credentials.username,
+        VITE_DEV_PREVIEW_PASSWORD: credentials.password,
+      },
       stdio: 'inherit',
       windowsHide: true,
     },
