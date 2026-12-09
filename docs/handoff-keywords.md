@@ -2,7 +2,7 @@
 
 更新日期：2026-12-10。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-10 当前为 v0.6.23 测试版：`ReplayDataCatalog` 新增容量 4 的进程内 LRU 预热原型缓存，键绑定开始日、历史输入、规范化模型与预警参数，每个会话深拷贝独立副本，完整输入和模型契约不变。完整后端 340 项通过、1 项跳过，覆盖率 81.26%；同一工具三资产 local 合成 20 轮完整，输入到结果可见 p50/p95 从 1,094/1,156ms 降为 250/313ms，20/20 推送与持久化一致，严格 `<100ms` 未通过，P4-02 不勾选。首轮冷缓存 1,485ms，当日模型处理 p95 250ms；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。先读 `docs/releases/v0.6.23.md`、`docs/v0.6.23-replay-prewarm-cache.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`；准确提交的五项远端 CI 待推送后核验。
+2026-12-10 当前为 v0.6.23 测试版：`ReplayDataCatalog` 新增容量 4 的进程内 LRU 预热原型缓存，键绑定开始日、历史输入、规范化模型与预警参数，每个会话深拷贝独立副本，完整输入和模型契约不变。完整后端 340 项通过、1 项跳过，覆盖率 81.26%；同一工具三资产 local 合成 20 轮完整，输入到结果可见 p50/p95 从 1,094/1,156ms 降为 250/313ms，20/20 推送与持久化一致，严格 `<100ms` 未通过，P4-02 不勾选。首轮冷缓存 1,485ms，当日模型处理 p95 250ms；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。先读 `docs/releases/v0.6.23.md`、`docs/v0.6.23-replay-prewarm-cache.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`；准确代码提交与 `v0.6.23` 标签均为 `31ebf5cb35f7ae0e11d67d8471b25feec84f400d`；工作流 `48355134703` 第一次运行整体为 `completed/success`，backend、frontend、browser-e2e、flink、containers 五项均 `completed/success`。
 
 此前 v0.6.22 新增端到端结果可见延迟工具，完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产合成 p50/p95 为 1,094/1,156ms，严格 `<100ms` 未通过。准确提交 `07160335643bffad57556a34f499d32ac26946db` 的工作流 `48340876295` 第一次运行五项远端 CI 均成功，该历史结果不替代本版核验。
 
@@ -17,7 +17,7 @@
 ```text
 你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.23.md、docs/v0.6.23-replay-prewarm-cache.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前基线是 v0.6.23 测试版；ReplayDataCatalog 新增容量 4 的进程内 LRU 预热原型缓存，键绑定开始日、历史输入、规范化模型与预警参数，每个会话深拷贝独立副本，完整输入和模型契约不变。完整后端 340 项通过、1 项跳过，覆盖率 81.26%；同一工具三资产 local 合成 20 轮完整，输入到结果可见 p50/p95 从 1,094/1,156ms 降为 250/313ms，20/20 推送与持久化一致，严格 <100ms 未通过，P4-02 不勾选。首轮冷缓存 1,485ms，当日模型处理 p95 250ms；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。业务 API、模型、规则、回放和前端页面不变。准确提交的五项远端 CI 待推送后核验。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
+当前基线是 v0.6.23 测试版；ReplayDataCatalog 新增容量 4 的进程内 LRU 预热原型缓存，键绑定开始日、历史输入、规范化模型与预警参数，每个会话深拷贝独立副本，完整输入和模型契约不变。完整后端 340 项通过、1 项跳过，覆盖率 81.26%；同一工具三资产 local 合成 20 轮完整，输入到结果可见 p50/p95 从 1,094/1,156ms 降为 250/313ms，20/20 推送与持久化一致，严格 <100ms 未通过，P4-02 不勾选。首轮冷缓存 1,485ms，当日模型处理 p95 250ms；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。业务 API、模型、规则、回放和前端页面不变。准确代码提交与 `v0.6.23` 标签均为 `31ebf5cb35f7ae0e11d67d8471b25feec84f400d`；工作流 `48355134703` 第一次运行整体为 `completed/success`，backend、frontend、browser-e2e、flink、containers 五项均 `completed/success`。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
 
 此前 v0.6.22 新增端到端结果可见延迟工具，完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产合成 p50/p95 1,094/1,156ms，严格 <100ms 未通过。准确提交 07160335643bffad57556a34f499d32ac26946db 的工作流 48340876295 第一次运行五项 CI 均成功，该历史结果不替代本版核验。
 
