@@ -2,7 +2,9 @@
 
 更新日期：2026-12-10。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-10 当前发布基线为 v0.6.26 测试版：受限资产账号前端只加载授权资产和序列，隐藏全市场入口，服务端权限策略不变。独立候选后端 363 项通过、1 项跳过、分支覆盖率 81.52%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建和官方审计 0 漏洞通过。准确业务镜像七组 API／存储检查及真实 Chrome 导出通过，500 行 CSV 与授权 API 序列逐行一致，P6-01／P6-02 已勾选。准确代码提交与标签均为 `36171898af0e66c18e03ede6ce5ec06b55bb2b77`；工作流 `48554130306` 第二次重跑后五项均成功。先读 `docs/releases/v0.6.26.md` 与 `docs/p6-security-acceptance-2026-12-10.md`。
+2026-12-10 当前发布基线为 v0.6.27 测试版：完成 P6-03 全量来源质量，真实 1,046 文件、1,556,492 条记录在 SQLite 与 ClickHouse active 中逐文件内容一致，问题 0。文件内精确重复、非法日期、资产重复日期均为 0；40 条无日期是资产目录，WTI 原油一条非正 close 保留原值并由收益计算排除。独立候选后端 373 项通过、0 项跳过、分支覆盖率 81.66%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建、干净安装审计 0 漏洞和两套 Compose 配置通过。先读 `docs/releases/v0.6.27.md` 与 `docs/p6-source-quality-acceptance-2026-12-10.md`。准确提交和远端 CI 以发布补记为准；下一步 P6-04 生命周期。
+
+2026-12-10 此前发布基线为 v0.6.26 测试版：受限资产账号前端只加载授权资产和序列，隐藏全市场入口，服务端权限策略不变。独立候选后端 363 项通过、1 项跳过、分支覆盖率 81.52%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建和官方审计 0 漏洞通过。准确业务镜像七组 API／存储检查及真实 Chrome 导出通过，500 行 CSV 与授权 API 序列逐行一致，P6-01／P6-02 已勾选。准确代码提交与标签均为 `36171898af0e66c18e03ede6ce5ec06b55bb2b77`；工作流 `48554130306` 第二次重跑后五项均成功。先读 `docs/releases/v0.6.26.md` 与 `docs/p6-security-acceptance-2026-12-10.md`。
 
 2026-12-10 此前发布基线为 v0.6.25 测试版：修复 Kafka 事务控制记录或中止批次造成的不可见 offset 空洞导致提交停滞的问题，只让尚未处理的更早业务消息形成屏障，乱序业务日期屏障保留，并新增两项回归。独立候选源码完整后端 **356 项通过、1 项跳过，分支覆盖率 81.52%**；当前整个工作区此前的 359 项/81.57% 包含其他未提交改动，不属于本版。P3-04～P3-07 故障、存储、业务服务和背压矩阵均通过，四份背压报告均为 `passed=true`、`failure=null`。Flink 输出业务数据 LAG 最终为 0，原始 broker LAG 保留为 1，因为末端仅为 `COMMIT` 控制记录。分布式升级、备份与回退已在发布后补验通过。先读 `AGENTS.md`、`docs/releases/v0.6.25.md`、`docs/releases/v0.6.24.md` 与 `docs/v0.9.0-candidate-acceptance-checklist.md`；准确提交和远端 CI 以发布说明补记为准。
 
@@ -17,9 +19,11 @@
 ## 1. 可直接复制给接手模型
 
 ```text
-你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.26.md、docs/releases/v0.6.25.md、docs/p6-security-acceptance-2026-12-10.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
+你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.27.md、docs/releases/v0.6.26.md、docs/p6-source-quality-acceptance-2026-12-10.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前发布基线是 v0.6.26 测试版：受限资产账号前端只加载授权资产和序列，隐藏全市场入口，服务端权限策略不变。独立候选后端 363 项通过、1 项跳过、分支覆盖率 81.52%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建和官方审计 0 漏洞通过。准确业务镜像七组 API／存储检查及真实 Chrome 导出通过，500 行 CSV 与授权 API 序列逐行一致，P6-01／P6-02 已勾选。准确代码提交与标签均为 36171898af0e66c18e03ede6ce5ec06b55bb2b77；工作流 48554130306 第二次运行五项 CI 均成功。下一步 P6-03 全量来源质量，不混入其他未提交改动。
+当前发布基线是 v0.6.27 测试版：真实 1,046 文件、1,556,492 条记录的 SQLite 暂存与 ClickHouse active 逐文件内容一致，问题 0；文件内精确重复、非法事件日期和资产重复日期均为 0。40 条无日期记录全部是代码目录，WTI 原油 2020-04-20 的非正 close -13.1 保留原值且由收益计算排除。独立候选后端 373 项通过、0 项跳过、分支覆盖率 81.66%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建、干净安装审计 0 漏洞和两套 Compose 配置通过。全量报告在 server/data/candidate-v0.9.0/evidence/source-quality-acceptance-p6-03-transactional.json，详见 docs/releases/v0.6.27.md 和 docs/p6-source-quality-acceptance-2026-12-10.md。准确提交和远端 CI 以发布补记为准。下一步 P6-04 生命周期，不混入其他未提交改动。
+
+此前发布基线是 v0.6.26 测试版：受限资产账号前端只加载授权资产和序列，隐藏全市场入口，服务端权限策略不变。独立候选后端 363 项通过、1 项跳过、分支覆盖率 81.52%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建和官方审计 0 漏洞通过。准确业务镜像七组 API／存储检查及真实 Chrome 导出通过，500 行 CSV 与授权 API 序列逐行一致，P6-01／P6-02 已勾选。准确代码提交与标签均为 36171898af0e66c18e03ede6ce5ec06b55bb2b77；工作流 48554130306 第二次运行五项 CI 均成功。
 
 此前发布基线是 v0.6.25 测试版；修复 Kafka 事务控制记录或中止批次造成的不可见 offset 空洞导致提交停滞的问题，只让尚未处理的更早业务消息形成屏障，乱序业务日期屏障保留，并新增两项回归。独立候选源码完整后端 356 项通过、1 项跳过，分支覆盖率 81.52%；当前整个工作区此前的 359 项/81.57% 包含其他未提交改动，不属于本版。P3-04～P3-07 故障、存储、业务服务和背压矩阵均通过；P3-07 四份证据为 backpressure-slow.json、backpressure-lease.json、backpressure-capacity.json、backpressure-backlog.json；Flink 输出业务数据 LAG 最终为 0，原始 broker LAG 为 1，末端仅为 COMMIT 控制记录。分布式升级、备份与回退已在发布后补验通过。准确提交和远端 CI 以 v0.6.25 发布说明补记为准。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
 

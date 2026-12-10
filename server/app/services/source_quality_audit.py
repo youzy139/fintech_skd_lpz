@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import tempfile
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,13 @@ from app.services.source_content_version import SourceContentDigest
 
 class SourceAuditError(ValueError):
     pass
+
+
+def _add_anomaly(anomalies: dict[str, dict[str, Any]], name: str, record_index: int) -> None:
+    item = anomalies.setdefault(name, {"count": 0, "record_indices_sample": []})
+    item["count"] += 1
+    if len(item["record_indices_sample"]) < 20:
+        item["record_indices_sample"].append(record_index)
 
 
 def audit_source(database_path: Path, source_id: str) -> dict[str, Any]:
@@ -54,6 +63,9 @@ def audit_source(database_path: Path, source_id: str) -> dict[str, Any]:
         dated = 0
         start_date: str | None = None
         end_date: str | None = None
+        invalid_event_dates: dict[str, dict[str, Any]] = {}
+        asset_anomalies: dict[str, dict[str, Any]] = {}
+        asset_date_occurrences: dict[str, dict[str, Any]] = {}
         with (
             tempfile.TemporaryDirectory(prefix="marketlens-quality-audit-") as scratch,
             closing(sqlite3.connect(Path(scratch) / "signatures.sqlite")) as signatures,
@@ -116,10 +128,51 @@ def audit_source(database_path: Path, source_id: str) -> dict[str, Any]:
                         else:
                             counts[4] += 1
                     scanned += 1
+                    valid_event_date = False
                     if event_date:
-                        dated += 1
-                        start_date = min(start_date, event_date) if start_date else event_date
-                        end_date = max(end_date, event_date) if end_date else event_date
+                        try:
+                            parsed_date = date.fromisoformat(event_date)
+                            valid_event_date = parsed_date.isoformat() == event_date
+                        except (TypeError, ValueError):
+                            valid_event_date = False
+                        if valid_event_date:
+                            dated += 1
+                            start_date = min(start_date, event_date) if start_date else event_date
+                            end_date = max(end_date, event_date) if end_date else event_date
+                        else:
+                            _add_anomaly(invalid_event_dates, "invalid_event_date", record_index)
+
+                    if kind == "asset":
+                        if valid_event_date:
+                            occurrence = asset_date_occurrences.setdefault(
+                                event_date, {"count": 0, "first_record_index": record_index, "additional_record_indices": []}
+                            )
+                            occurrence["count"] += 1
+                            if occurrence["count"] > 1 and len(occurrence["additional_record_indices"]) < 5:
+                                occurrence["additional_record_indices"].append(record_index)
+
+                        present_value_fields = [name for name in ("close", "yield") if name in payload]
+                        if not present_value_fields:
+                            _add_anomaly(asset_anomalies, "missing_value_field", record_index)
+                        else:
+                            if len(present_value_fields) > 1:
+                                _add_anomaly(asset_anomalies, "multiple_value_fields", record_index)
+                            value_field = present_value_fields[0]
+                            value = payload[value_field]
+                            if value is None or (isinstance(value, str) and not value.strip()):
+                                _add_anomaly(asset_anomalies, "empty_value", record_index)
+                            else:
+                                try:
+                                    if isinstance(value, bool):
+                                        raise ValueError("boolean is not a market observation")
+                                    numeric_value = float(value)
+                                except (TypeError, ValueError, OverflowError):
+                                    _add_anomaly(asset_anomalies, "invalid_numeric_value", record_index)
+                                else:
+                                    if not math.isfinite(numeric_value):
+                                        _add_anomaly(asset_anomalies, "non_finite_value", record_index)
+                                    elif value_field == "close" and numeric_value <= 0:
+                                        _add_anomaly(asset_anomalies, "nonpositive_close", record_index)
 
             signature_samples = signatures.execute(
                 "SELECT first_record_index, occurrence_count, duplicate_indices FROM signatures "
@@ -143,6 +196,11 @@ def audit_source(database_path: Path, source_id: str) -> dict[str, Any]:
             if stored_fields.get(name) != audited_non_null.get(name)
         )
         complete = status == "imported" and declared_count == actual_count == scanned
+        invalid_event_date_count = invalid_event_dates.get("invalid_event_date", {}).get("count", 0)
+        asset_duplicate_groups = [
+            occurrence for occurrence in asset_date_occurrences.values() if occurrence["count"] > 1
+        ]
+        asset_duplicate_groups.sort(key=lambda item: item["first_record_index"])
         return {
             "schema": "source-record-audit-v1",
             "audit_version": "canonical-record-v1",
@@ -163,8 +221,25 @@ def audit_source(database_path: Path, source_id: str) -> dict[str, Any]:
             },
             "record_counts_match": declared_count == actual_count == scanned,
             "dates": {
-                "dated_records": dated, "undated_records": scanned - dated,
-                "start_date": start_date, "end_date": end_date,
+                "dated_records": dated,
+                "undated_records": scanned - dated - invalid_event_date_count,
+                "invalid_event_date_count": invalid_event_date_count,
+                "start_date": start_date,
+                "end_date": end_date,
+            },
+            "semantics": {
+                "scope": "asset-numeric-v1" if kind == "asset" else "structural-only-v1",
+                "invalid_event_date": invalid_event_dates.get(
+                    "invalid_event_date", {"count": 0, "record_indices_sample": []}
+                ),
+                "asset": {
+                    "value_anomalies": asset_anomalies,
+                    "duplicate_event_date_excess_count": sum(
+                        occurrence["count"] - 1 for occurrence in asset_duplicate_groups
+                    ),
+                    "duplicate_event_date_group_count": len(asset_duplicate_groups),
+                    "duplicate_event_date_groups_sample": asset_duplicate_groups[:20],
+                } if kind == "asset" else None,
             },
             "unique_fingerprints": scanned - duplicate_excess,
             "duplicate_excess_count": duplicate_excess,
@@ -189,9 +264,9 @@ def audit_source(database_path: Path, source_id: str) -> dict[str, Any]:
             "limitations": [
                 "Audits parsed records in this SQLite snapshot, not original source bytes or an active ClickHouse generation.",
                 "Duplicate identity is event date, title, and the complete parsed payload with object keys sorted; row index is excluded. SHA-256 indexes candidates and full canonical bytes confirm equality.",
-                "Semantic validity, required-field rules, cross-file duplicates, and source-specific meaning are not evaluated.",
-                "Field absence, null, and empty strings are counted separately; whitespace strings and zero values are non-null.",
-                "Dates retain the existing parser's event-date interpretation; publication-time semantics are not independently verified.",
+                "Event dates must be canonical ISO calendar dates. Asset checks cover close/yield presence, numeric conversion, finite values, positive close prices, and repeated valid event dates; cross-file duplicates are not evaluated.",
+                "Non-asset sources receive structural and event-date checks only; text meaning, anonymized indicator semantics, required-field rules, and publication-time semantics are not independently verified.",
+                "Field absence, null, and empty strings are counted separately; whitespace strings and zero values are non-null. Asset numeric checks trim whitespace before conversion.",
             ],
         }
     except sqlite3.Error as error:

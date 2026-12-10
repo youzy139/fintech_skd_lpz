@@ -134,7 +134,7 @@ def test_audit_detects_duplicates_across_batches_and_limits_samples(tmp_path: Pa
     assert report["duplicate_groups_sample"][0]["occurrence_count"] == 1001
     assert report["duplicate_groups_sample"][0]["additional_record_indices"] == [1, 2, 3, 4, 5]
     assert report["dates"] == {
-        "dated_records": 1001, "undated_records": 0,
+        "dated_records": 1001, "undated_records": 0, "invalid_event_date_count": 0,
         "start_date": "2024-01-01", "end_date": "2024-01-01",
     }
     store.close()
@@ -170,6 +170,84 @@ def test_audit_keeps_one_snapshot_while_another_connection_changes_records(tmp_p
     assert report["file"]["scanned_record_count"] == 3
     assert report["catalog_data_version"] == version
     assert store.summary()["total_records"] == 0
+    store.close()
+
+
+def test_asset_audit_reports_numeric_and_event_date_anomalies_without_payloads(tmp_path: Path, monkeypatch):
+    from market_core.domain.sources import SourceRecord
+
+    database = tmp_path / "catalog.db"
+    store = CatalogStore(database)
+    from dataclasses import replace
+
+    source = replace(make_duplicate_source(tmp_path), kind="asset")
+    rows = [
+        SourceRecord(source.id, 0, "2024-01-01", "valid", {"close": 100}),
+        SourceRecord(source.id, 1, "2024-01-01", "zero", {"close": 0}),
+        SourceRecord(source.id, 2, "2024-01-02", "negative", {"close": -1}),
+        SourceRecord(source.id, 3, "2024-01-03", "nan", {"close": "NaN"}),
+        SourceRecord(source.id, 4, "2024-01-04", "infinity", {"close": "Infinity"}),
+        SourceRecord(source.id, 5, "2024-01-05", "text", {"close": "not-a-number"}),
+        SourceRecord(source.id, 6, "2024-01-06", "empty", {"close": ""}),
+        SourceRecord(source.id, 7, "2024-01-07", "null yield", {"yield": None}),
+        SourceRecord(source.id, 8, "2024-01-08", "missing", {"other": 1}),
+        SourceRecord(source.id, 9, "2024-01-09", "multiple", {"close": 1, "yield": 2}),
+        SourceRecord(source.id, 10, "20240110", "boolean", {"close": True}),
+        SourceRecord(source.id, 11, "2024-02-30", "bad date", {"close": 1}),
+    ]
+    monkeypatch.setattr("app.services.catalog.iter_records", lambda _: iter(rows))
+    store.import_file(source)
+
+    report = audit_source(database, source.id)
+
+    assert report["audit_status"] == "complete"
+    assert report["dates"]["invalid_event_date_count"] == 2
+    assert report["semantics"]["scope"] == "asset-numeric-v1"
+    anomalies = report["semantics"]["asset"]["value_anomalies"]
+    assert anomalies["nonpositive_close"]["record_indices_sample"] == [1, 2]
+    assert anomalies["non_finite_value"]["record_indices_sample"] == [3, 4]
+    assert anomalies["invalid_numeric_value"]["record_indices_sample"] == [5, 10]
+    assert anomalies["empty_value"]["record_indices_sample"] == [6, 7]
+    assert anomalies["missing_value_field"]["record_indices_sample"] == [8]
+    assert anomalies["multiple_value_fields"]["record_indices_sample"] == [9]
+    asset_dates = report["semantics"]["asset"]
+    assert asset_dates["duplicate_event_date_excess_count"] == 1
+    assert asset_dates["duplicate_event_date_group_count"] == 1
+    assert asset_dates["duplicate_event_date_groups_sample"] == [{
+        "count": 2, "first_record_index": 0, "additional_record_indices": [1],
+    }]
+    assert report["duplicate_excess_count"] == 0
+    assert "not-a-number" not in json.dumps(report)
+    store.close()
+
+
+def test_non_asset_audit_is_structural_only_and_separates_invalid_from_undated(tmp_path: Path, monkeypatch):
+    from market_core.domain.sources import SourceRecord
+
+    database = tmp_path / "catalog.db"
+    store = CatalogStore(database)
+    source = make_duplicate_source(tmp_path)
+    rows = [
+        SourceRecord(source.id, 0, "2024-02-30", "private body", {"close": -100}),
+        SourceRecord(source.id, 1, "20240101", "private body", {"close": "NaN"}),
+        SourceRecord(source.id, 2, None, "private body", {}),
+        SourceRecord(source.id, 3, "2024-01-04", "private body", {}),
+    ]
+    monkeypatch.setattr("app.services.catalog.iter_records", lambda _: iter(rows))
+    store.import_file(source)
+
+    report = audit_source(database, source.id)
+
+    assert report["semantics"]["scope"] == "structural-only-v1"
+    assert report["semantics"]["asset"] is None
+    assert report["semantics"]["invalid_event_date"] == {
+        "count": 2, "record_indices_sample": [0, 1],
+    }
+    assert report["dates"] == {
+        "dated_records": 1, "undated_records": 1, "invalid_event_date_count": 2,
+        "start_date": "2024-01-04", "end_date": "2024-01-04",
+    }
+    assert "private body" not in json.dumps(report)
     store.close()
 
 
