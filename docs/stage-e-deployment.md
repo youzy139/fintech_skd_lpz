@@ -70,7 +70,13 @@ docker compose -f docker-compose.yaml -f compose.flink.yaml up --build
 docker compose up -d --no-deps --force-recreate --wait backend frontend
 ```
 
-## 3. 主读、发布与回退
+## 3. HTTPS 与公网安全边界
+
+本机 HTTP 验收使用 `AUTH_COOKIE_SECURE=false`；经 HTTPS 部署时，由受信反向代理终止 TLS，并设置 `AUTH_COOKIE_SECURE=true`。`CORS_ORIGINS` 必须填写浏览器实际使用的完整 HTTPS Origin，协议、主机和非默认端口均须一致；它同时约束 Cookie 写操作和 WebSocket Origin，不能用不匹配的 HTTP 地址代替。
+
+公网只暴露受信 HTTPS 入口，不直接发布主后端、data/feature/alert 三个业务服务及 Redis、ClickHouse、MySQL、MinIO、Kafka、Flink 端口。私有 `.env` 和身份库不得进入镜像、日志或 Git。当前为单节点验证编排，OAuth2/OIDC、MFA、密钥轮换和高可用尚未完成，不能将“容器已启动”或“应用使用非 root 用户”外推为完整公网生产安全。
+
+## 4. 主读、发布与回退
 
 `STORAGE_MODE=local` 默认读取 SQLite；`STORAGE_MODE=distributed` 必须同时显式启用 ClickHouse，否则拒绝启动。distributed 目录主读为 ClickHouse，Redis 故障只回到同一主存储。SQLite 仍承担原始导入暂存、模型快照和迁移基线，不能描述为已完全移除。
 
@@ -93,7 +99,7 @@ python -m app.services.online_publish --verify-only
 
 回退时停止增量写入，按原本地命令以 `STORAGE_MODE=local` 重启，不删除任何新存储。不要让两套 API 同时接受管理写操作。
 
-## 4. 已真实验收
+## 5. 已真实验收
 
 ### 全量数据与容器
 
@@ -119,7 +125,7 @@ python -m app.services.online_publish --verify-only
 - 后端 57 项测试通过，总体分支覆盖率 73.27%；前端 10 项测试和生产构建通过；默认、开发、Flink Compose 均通过真实 `config` 检查。
 - `git diff --check` 通过，真实密钥未写入仓库。
 
-## 5. 干净环境复验与剩余事项
+## 6. 干净环境复验与剩余事项
 
 - 已从干净源码导出目录 `server/data/stage-e-clean-checkout/` 和全新 Compose 项目 `marketlens-clean-e` 的空数据卷执行 `docker compose up --build -d --wait`，八个默认服务全部健康，未复用工作目录数据库或运行卷。
 - 干净环境 `/api/health` 返回 `distributed`、39 个资产和 3,340 个状态日；`/api/data/summary` 返回 1,046 个文件、1,556,492 条记录、0 个错误。`online_publish --verify-only` 再次核对全部 1,046 个对象通过，本地直连与 Kafka 的 2026-04-27 回放结果一致。

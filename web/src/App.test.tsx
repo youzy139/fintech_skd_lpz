@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import * as Auth from './Auth'
 
 vi.mock('./Chart', () => ({ default: ({ option }: { option: unknown }) => <div data-testid="chart" data-option={JSON.stringify(option)} /> }))
 vi.mock('./RegimeChart', () => ({ default: ({ option }: { option: unknown }) => <div data-testid="chart" data-option={JSON.stringify(option)} /> }))
@@ -176,6 +177,27 @@ describe('App', () => {
       expect(missing[2]).toBeNull()
       expect(missing[3]).toBeNull()
     } finally { responses['/api/regimes?limit=2000'] = original }
+  })
+
+  it('loads only authorized assets and series for an asset-scoped account', async () => {
+    vi.spyOn(Auth, 'useAuth').mockReturnValue({
+      enabled: true,
+      user: { username: 'scoped', role: 'observer', domains: ['market', 'catalog'], assets: ['SPX.GI'], sources: ['*'], expires_at: null, can_control_replay: false },
+    })
+    window.history.replaceState(null, '', '/#/overview')
+    responses['/api/assets/SPX.GI/series?limit=500'] = { code: 'SPX.GI', name: '标普500', field: 'close', unit: '点', points: [{ date: '2026-04-30', value: 100 }] }
+    render(<App />)
+    await screen.findByText('当前账号仅显示已授权资产。')
+    await waitFor(() => expect(screen.getByRole('button', { name: '导出 CSV' })).toBeEnabled())
+    const paths = vi.mocked(fetch).mock.calls.map(call => call[0])
+    expect(paths).toContain('/api/assets')
+    expect(paths).toContain('/api/assets/SPX.GI/series?limit=500')
+    expect(paths).not.toContain('/api/home/summary')
+    expect(paths).not.toContain('/api/regimes/latest')
+    expect(paths).not.toContain('/api/regimes?limit=2000')
+    expect(paths).not.toContain('/api/alerts?limit=100')
+    expect(screen.queryByRole('button', { name: '状态分析' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /数据中心/ })).toBeInTheDocument()
   })
 
   it('animates scrolling and finishes at exact scrollTop zero', () => {

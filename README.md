@@ -291,6 +291,8 @@ docker compose up --build
 
 如需首次启动直接交付管理员，可在私有 `.env` 设置 `AUTH_INITIAL_ADMIN_USERNAME` 和 `AUTH_INITIAL_ADMIN_PASSWORD`。它们只在空身份库创建管理员，已有账号时忽略且不重置密码；留空则保留一次性注册流程。密码不得写入源码、文档、日志或 Git。
 
+本机 HTTP 验收保留 `AUTH_COOKIE_SECURE=false`。经 HTTPS 部署时，必须由受信反向代理终止 TLS，设置 `AUTH_COOKIE_SECURE=true`，并把 `CORS_ORIGINS` 配置为浏览器实际使用的完整 HTTPS Origin（协议、主机和非默认端口必须一致）；该白名单同时约束 Cookie 写操作和 WebSocket Origin。公网只暴露受信 HTTPS 入口，不直接发布主后端、三个业务服务或 Redis、ClickHouse、MySQL、MinIO、Kafka、Flink 端口。当前单节点 Compose 尚未提供 OAuth2/OIDC、MFA、密钥轮换和高可用，不得据此宣称可安全暴露公网的生产系统。
+
 固定合成预览可用被忽略的 `server/data/preview-admin.json` 和持久身份库复用同一管理员：`python server/benchmarks/e2e_server.py --auth-database server/data/preview-auth/auth.db --admin-credentials server/data/preview-admin.json`。凭据文件由交付侧一次性生成，不进入 Git；默认 E2E 仍使用独立临时身份库。
 
 ## 可选：启动本地 Kafka 事件通道
@@ -406,6 +408,8 @@ cd web && npm run test:e2e:install && npm run test:e2e
 - [阶段 C ClickHouse 运行与验收](docs/stage-c-clickhouse.md)：WSL 2 启动、分层 schema、全量影子迁移与真实双读结果。
 - [阶段 D Redis 运行与验收](docs/stage-d-redis.md)：热点缓存、内容版本失效、故障回源与真实 API 验证。
 - [阶段 E 部署与验收](docs/stage-e-deployment.md)：Docker/Compose、在线增量发布、主读切换、回退、干净空卷复验和后续事项。
+- [P6 权限、安全与部署验收](docs/p6-security-acceptance-2026-12-10.md)：真实权限矩阵、受限账号导出修复、敏感信息与 HTTPS 部署边界。
+- [v0.6.26 发布说明](docs/releases/v0.6.26.md)：准确源码、完整 Docker 构建、权限矩阵与真实 Chrome 导出复验。
 - [v0.3.4 发布说明](docs/releases/v0.3.4.md)：测试版范围、验证结果、升级与正式版缺口。
 - [v0.3.4 任务书](docs/v0.3.4-plan.md)：原始目标、分批记录与测试版范围收口；未完成项转入后续开发。
 - [v0.3.4 首批观测与基准](docs/v0.3.4-observability.md)：请求契约、路由指标、回放计时、三通道实测和连续 Flink 水位线修复。

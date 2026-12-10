@@ -16,17 +16,19 @@ export const pages = [
 export type Page = typeof pages[number][0]
 export type Role = 'observer' | 'analyst' | 'admin'
 
-export function allowedPages(domains: string[], role: Role = 'observer'): Page[] {
+export function allowedPages(domains: string[], role: Role = 'observer', assets: string[] = ['*']): Page[] {
+  const fullMarket = assets.includes('*')
   return pages.filter(([id, , , , group]) => {
     if (group === 'system') return role === 'admin'
     if (id === 'data') return domains.includes('catalog')
-    if (id === 'home' || id === 'replay') return domains.includes('market') && domains.includes('catalog')
-    return domains.includes('market')
+    if (id === 'overview') return domains.includes('market')
+    if (id === 'home' || id === 'replay') return fullMarket && domains.includes('market') && domains.includes('catalog')
+    return fullMarket && domains.includes('market')
   }).map(([id]) => id)
 }
 
-export function resolvePage(hash: string, domains: string[], role: Role = 'observer'): Page {
-  const allowed = allowedPages(domains, role)
+export function resolvePage(hash: string, domains: string[], role: Role = 'observer', assets: string[] = ['*']): Page {
+  const allowed = allowedPages(domains, role, assets)
   const requested = hash.replace(/^#\/?/, '').split('?')[0] as Page
   return allowed.includes(requested) ? requested : allowed[0] ?? 'data'
 }

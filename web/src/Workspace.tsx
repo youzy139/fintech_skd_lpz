@@ -22,12 +22,12 @@ const descriptions: Partial<Record<Page, string>> = {
   system: '检查依赖连接、缓存分工与熔断状态。',
 }
 
-export default function Workspace({ page, onNavigate, latest, alertCount, children }: { page: Page; onNavigate: (page: Page) => void; latest?: Regime; alertCount: number; children: React.ReactNode }) {
+export default function Workspace({ page, onNavigate, latest, alertCount, children }: { page: Page; onNavigate: (page: Page) => void; latest?: Regime | null; alertCount: number; children: React.ReactNode }) {
   const { user } = useAuth()
   const [menu, setMenu] = useState(false)
   const [showBackToTop, setShowBackToTop] = useState(false)
   const current = pages.find(item => item[0] === page)!
-  const allowed = allowedPages(user.domains, user.role)
+  const allowed = allowedPages(user.domains, user.role, user.assets)
   useEffect(() => {
     const onScroll = () => setShowBackToTop(window.scrollY > 420)
     window.addEventListener('scroll', onScroll, { passive: true }); onScroll()

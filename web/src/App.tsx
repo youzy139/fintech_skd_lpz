@@ -19,12 +19,13 @@ const AlertCenter = lazy(() => import('./AlertCenter'))
 const Accounts = lazy(() => import('./Accounts'))
 const Audit = lazy(() => import('./Audit').then(module => ({ default: module.Audit })))
 const SystemStatus = lazy(() => import('./SystemStatus').then(module => ({ default: module.SystemStatus })))
-type DashboardData = { assets: Asset[]; latest: Regime; states: Regime[]; alerts: Alert[] }
+type DashboardData = { assets: Asset[]; latest: Regime | null; states: Regime[]; alerts: Alert[] }
 const marketPages: Page[] = ['overview', 'regimes', 'features', 'alerts']
 
 export default function App() {
   const { user } = useAuth()
-  const [page, setPage] = useState<Page>(() => resolvePage(window.location.hash, user.domains, user.role))
+  const fullMarketAccess = user.assets.includes('*')
+  const [page, setPage] = useState<Page>(() => resolvePage(window.location.hash, user.domains, user.role, user.assets))
   const [homeData, setHomeData] = useState<HomeSummary | null>(null)
   const [homeError, setHomeError] = useState('')
   const [data, setData] = useState<DashboardData | null>(null)
@@ -40,24 +41,30 @@ export default function App() {
     if (loadingRef.current) return
     loadingRef.current = true; setLoading(true); setError('')
     try {
+      const assetRequest = api<Asset[]>('/api/assets')
+      if (!fullMarketAccess) {
+        const assets = await assetRequest
+        setData({ assets, latest: null, states: [], alerts: [] })
+        return
+      }
       const [assets, latest, states, alerts] = await Promise.all([
-        api<Asset[]>('/api/assets'), api<Regime>('/api/regimes/latest'), api<Regime[]>('/api/regimes?limit=2000'), api<Alert[]>('/api/alerts?limit=100'),
+        assetRequest, api<Regime>('/api/regimes/latest'), api<Regime[]>('/api/regimes?limit=2000'), api<Alert[]>('/api/alerts?limit=100'),
       ])
       setData({ assets, latest, states, alerts })
     } catch (reason) { setError(reason instanceof Error ? reason.message : '无法连接数据服务') }
     finally { loadingRef.current = false; setLoading(false) }
-  }, [])
+  }, [fullMarketAccess])
   const navigate = useCallback((next: Page) => { window.location.hash = `/${next}`; setPage(next) }, [])
   useEffect(() => {
-    const sync = () => setPage(resolvePage(window.location.hash, user.domains, user.role))
+    const sync = () => setPage(resolvePage(window.location.hash, user.domains, user.role, user.assets))
     sync()
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
-  }, [user.domains, user.role])
-  useEffect(() => { if (user.domains.includes('market') && user.domains.includes('catalog')) void loadHome() }, [loadHome, user.domains])
+  }, [user.domains, user.role, user.assets])
+  useEffect(() => { if (fullMarketAccess && user.domains.includes('market') && user.domains.includes('catalog')) void loadHome() }, [fullMarketAccess, loadHome, user.domains])
   useEffect(() => { if (user.domains.includes('market') && marketPages.includes(page) && !data && !error) void loadMarket() }, [page, data, error, loadMarket, user.domains])
   useEffect(() => { window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior }); document.title = `${pages.find(item => item[0] === page)?.[1]} · MarketLens` }, [page])
-  if (!allowedPages(user.domains, user.role).length) return <main className="connection-state"><Icon name="alerts" /><h1>暂无可访问的数据范围</h1><p>请联系管理员授予市场分析或数据目录权限。</p></main>
+  if (!allowedPages(user.domains, user.role, user.assets).length) return <main className="connection-state"><Icon name="alerts" /><h1>暂无可访问的数据范围</h1><p>请联系管理员授予市场分析或数据目录权限。</p></main>
   const latest = data?.latest ?? homeData?.latest
   const alertCount = data?.alerts.length ?? homeData?.alert_count ?? 0
   let content: React.ReactNode
@@ -75,8 +82,8 @@ export default function App() {
     content = <>
       {error && <ErrorMessage message={error} onRetry={refresh} />}
       {page === 'overview' && <MarketOverview assets={data.assets} latest={data.latest} alerts={data.alerts} loading={loading} onRefresh={refresh} onNavigate={navigate} />}
-      {page === 'regimes' && <RegimeAnalysis states={data.states} latest={data.latest} />}
-      {page === 'features' && <FeatureAnalysis states={data.states} latest={data.latest} />}
+      {page === 'regimes' && data.latest && <RegimeAnalysis states={data.states} latest={data.latest} />}
+      {page === 'features' && data.latest && <FeatureAnalysis states={data.states} latest={data.latest} />}
       {page === 'alerts' && <AlertCenter alerts={data.alerts} onChanged={() => { refresh(); if (user.domains.includes('catalog')) void loadHome() }} />}
     </>
   }

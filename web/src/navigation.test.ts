@@ -21,4 +21,12 @@ describe('permission-aware page links', () => {
     expect(allowedPages(['market', 'catalog'], 'analyst')).not.toContain('audit')
     expect(allowedPages([], 'admin')).toEqual(['accounts', 'audit', 'system'])
   })
+
+  it('keeps asset-scoped accounts on authorized series and catalog pages', () => {
+    const assets = ['SPX.GI']
+    expect(allowedPages(['market', 'catalog'], 'observer', assets)).toEqual(['overview', 'data'])
+    expect(resolvePage('#/regimes', ['market', 'catalog'], 'observer', assets)).toBe('overview')
+    expect(resolvePage('#/replay', ['market', 'catalog'], 'analyst', assets)).toBe('overview')
+    expect(resolvePage('#/unknown', ['market', 'catalog'], 'observer', assets)).toBe('overview')
+  })
 })

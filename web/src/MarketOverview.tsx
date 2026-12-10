@@ -14,7 +14,7 @@ type WorkspaceDraft = MarketWorkspaceDraft
 const draftOf = (result: ResearchWorkspace): WorkspaceDraft => ({ search: result.search, category: result.category, watchlist_only: result.watchlist_only, watchlist: result.watchlist, selected_asset: result.selected_asset, visible_range: result.visible_range })
 const sameWorkspace = (left: WorkspaceDraft, right: WorkspaceDraft) => JSON.stringify(left) === JSON.stringify(right)
 
-export default function MarketOverview({ assets, latest, alerts, loading, onRefresh, onNavigate }: { assets: Asset[]; latest: Regime; alerts: Alert[]; loading: boolean; onRefresh: () => void; onNavigate: (page: Page) => void }) {
+export default function MarketOverview({ assets, latest, alerts, loading, onRefresh, onNavigate }: { assets: Asset[]; latest: Regime | null; alerts: Alert[]; loading: boolean; onRefresh: () => void; onNavigate: (page: Page) => void }) {
   const [workspace, setWorkspace] = useState<WorkspaceDraft>(emptyMarketWorkspace)
   const [savedWorkspace, setSavedWorkspace] = useState<WorkspaceDraft | null>(null)
   const [shareViewActive, setShareViewActive] = useState(false)
@@ -138,13 +138,13 @@ export default function MarketOverview({ assets, latest, alerts, loading, onRefr
     series: [{ name: currentSeries?.name ?? '观测值', type: 'line' as const, data: visiblePoints.map(point => point.value), showSymbol: false, lineStyle: { color: chartColors.primary, width: 2 }, areaStyle: { color: { type: 'linear' as const, x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: '#b8353c24' }, { offset: 1, color: '#b8353c00' }] } } }],
   }), [currentSeries, visiblePoints])
   return <>
-    <div className="analysis-toolbar"><span><span className="status-dot" />训练数据截至 <b>{latest.trained_through}</b> · 模型 {latest.model_version}</span><button className="quiet" disabled={loading} onClick={onRefresh}><Icon name="refresh" />{loading ? '正在刷新…' : '刷新数据'}</button></div>
-    <div className="metrics">
+    <div className="analysis-toolbar"><span><span className="status-dot" />{latest ? <>训练数据截至 <b>{latest.trained_through}</b> · 模型 {latest.model_version}</> : '账号资产范围受限 · 仅加载已授权序列'}</span><button className="quiet" disabled={loading} onClick={onRefresh}><Icon name="refresh" />{loading ? '正在刷新…' : '刷新数据'}</button></div>
+    {latest ? <div className="metrics">
       <Metric label="当前市场状态" icon="regimes" value={latest.label} detail={`模型置信度 ${percent(latest.confidence, 1)}`} featured />
       <Metric label="年化波动率" icon="features" value={percent(latest.features.volatility)} detail="20 日滚动窗口 · 年化" />
       <Metric label="中期动量" icon="overview" value={percent(latest.features.momentum)} tone={directionTone(latest.features.momentum)} detail="60 日多资产涨跌幅均值" />
       <Metric label="近期预警" icon="alerts" value={<>{alerts.length}<em>条</em></>} detail={<>最近最多 100 条 <button className="text-button" onClick={() => onNavigate('alerts')}>查看证据 ↗</button></>} />
-    </div>
+    </div> : <div className="coverage-note"><strong>当前账号仅显示已授权资产。</strong><p>全市场状态、特征、预警和回放需要完整资产范围；本页不会发起这些聚合请求，资产走势与 CSV 导出仍按白名单提供。</p></div>}
     <div className="terminal-grid market-grid">
       <Panel title="资产目录" subtitle={`${filteredAssets.length} / ${assets.length} 个可用序列`} className="asset-browser">
         <div className="workspace-actions">
@@ -169,14 +169,14 @@ export default function MarketOverview({ assets, latest, alerts, loading, onRefr
         {seriesError ? <ErrorMessage message={seriesError} onRetry={() => setSeriesAttempt(value => value + 1)} retryLabel="重试走势查询" /> : workspaceStatus === 'loading' || seriesLoading ? <Loading>正在加载资产序列…</Loading> : !visiblePoints.length ? <div className="chart empty">当前资产没有可用观测值</div> : <Chart option={priceOption} label={`${selected?.name}历史走势`} />}
         <div className="chart-foot"><span>{visiblePoints.length ? `${visiblePoints[0].date} — ${visiblePoints.at(-1)?.date} · ${visiblePoints.length} 个观测值 · ${currentSeries?.unit ?? ''}` : '不同资产保留原始交易日历'}</span><button className="text-button" disabled={!visiblePoints.length} onClick={() => downloadCsv(`${workspace.selected_asset}-${workspace.visible_range}.csv`, [['date', 'value', 'field', 'unit'], ...visiblePoints.map(point => [point.date, point.value, currentSeries?.field, currentSeries?.unit])])}><Icon name="download" />导出 CSV</button></div>
       </Panel>
-      <Panel title="状态诊断" subtitle="相对训练窗口的标准化偏离" className="regime-diagnostic" action={<span className="tag">MODEL</span>}>
+      {latest && <Panel title="状态诊断" subtitle="相对训练窗口的标准化偏离" className="regime-diagnostic" action={<span className="tag">MODEL</span>}>
         <div className="evidence">{latest.contributions.map(item => <div key={item.feature}><span>{featureNames[item.feature] ?? item.feature}</span><div className="bar"><i style={{ width: `${Math.min(100, Math.abs(item.standardized ?? 0) * 35)}%` }} /></div><b>{numeric(item.standardized)}σ</b></div>)}</div>
         <p className="method-note">贡献值表示标准化偏离，不代表因果关系；置信度不是预测正确率。</p>
         <dl className="compact-facts"><div><dt>观测日期</dt><dd>{latest.date}</dd></div><div><dt>训练截止</dt><dd>{latest.trained_through}</dd></div><div><dt>模型版本</dt><dd><code>{latest.model_version}</code></dd></div></dl>
         <button className="panel-link" onClick={() => onNavigate('features')}>深入探索特征 <Icon name="arrow" /></button>
-      </Panel>
+      </Panel>}
     </div>
-    <Panel title="近期风险信号" subtitle="由确定性规则生成，可逐条复核触发依据" className="table-panel" action={<button className="text-button" onClick={() => onNavigate('alerts')}>全部预警 <Icon name="arrow" /></button>}><AlertList alerts={alerts.slice(0, 5)} compact /></Panel>
-    <div className="research-strip"><div><span>EVENT-TIME VALIDATION</span><h3>将一次市场判断，放回历史中检验。</h3><p>只读取事件时间及此前的数据，逐日重现特征、状态和预警。</p></div><button onClick={() => onNavigate('replay')}>打开历史回放 <Icon name="arrow" /></button></div>
+    {latest && <Panel title="近期风险信号" subtitle="由确定性规则生成，可逐条复核触发依据" className="table-panel" action={<button className="text-button" onClick={() => onNavigate('alerts')}>全部预警 <Icon name="arrow" /></button>}><AlertList alerts={alerts.slice(0, 5)} compact /></Panel>}
+    {latest && <div className="research-strip"><div><span>EVENT-TIME VALIDATION</span><h3>将一次市场判断，放回历史中检验。</h3><p>只读取事件时间及此前的数据，逐日重现特征、状态和预警。</p></div><button onClick={() => onNavigate('replay')}>打开历史回放 <Icon name="arrow" /></button></div>}
   </>
 }
