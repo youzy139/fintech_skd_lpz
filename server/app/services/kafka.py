@@ -80,16 +80,31 @@ class KafkaReplayPipeline:
         partition = TopicPartition(message.topic, message.partition)
         self.next_offsets.setdefault(partition, message.offset)
         self.processed_offsets.add((partition, message.offset))
-        next_offset = self.next_offsets[partition]
-        while (partition, next_offset) in self.processed_offsets:
-            self.processed_offsets.remove((partition, next_offset))
-            next_offset += 1
-        if next_offset != self.next_offsets[partition]:
-            commit_started = monotonic()
-            await self.consumer.commit({partition: next_offset})
-            self.timing["commit_ms"] += (monotonic() - commit_started) * 1000
-            self.next_offsets[partition] = next_offset
-            self.stats["commit_count"] += 1
+        # Transaction control records and aborted batches consume offsets without
+        # being delivered to this application. Only an earlier delivered market
+        # message still pending or buffered may block a later commit; Kafka's
+        # partition ordering guarantees that no older data record is unseen.
+        waiting = [
+            item.offset for item in (*self.pending.values(), *(value[1] for value in self.buffered.values()))
+            if TopicPartition(item.topic, item.partition) == partition
+        ]
+        barrier = min(waiting, default=None)
+        acknowledged = [
+            offset for item_partition, offset in self.processed_offsets
+            if item_partition == partition and (barrier is None or offset < barrier)
+        ]
+        if acknowledged:
+            next_offset = max(acknowledged) + 1
+            if next_offset > self.next_offsets[partition]:
+                commit_started = monotonic()
+                await self.consumer.commit({partition: next_offset})
+                self.timing["commit_ms"] += (monotonic() - commit_started) * 1000
+                self.next_offsets[partition] = next_offset
+                self.stats["commit_count"] += 1
+            self.processed_offsets = {
+                item for item in self.processed_offsets
+                if item[0] != partition or item[1] >= next_offset
+            }
 
     async def _get_message(self) -> Any:
         max_retries = self.settings.get("consumer_max_retries", 3)

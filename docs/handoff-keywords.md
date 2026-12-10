@@ -2,7 +2,7 @@
 
 更新日期：2026-12-10。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-10 当前为 v0.6.23 测试版：`ReplayDataCatalog` 新增容量 4 的进程内 LRU 预热原型缓存，键绑定开始日、历史输入、规范化模型与预警参数，每个会话深拷贝独立副本，完整输入和模型契约不变。完整后端 340 项通过、1 项跳过，覆盖率 81.26%；同一工具三资产 local 合成 20 轮完整，输入到结果可见 p50/p95 从 1,094/1,156ms 降为 250/313ms，20/20 推送与持久化一致，严格 `<100ms` 未通过，P4-02 不勾选。首轮冷缓存 1,485ms，当日模型处理 p95 250ms；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。先读 `docs/releases/v0.6.23.md`、`docs/v0.6.23-replay-prewarm-cache.md` 和 `docs/v0.9.0-candidate-acceptance-checklist.md`；准确代码提交与 `v0.6.23` 标签均为 `31ebf5cb35f7ae0e11d67d8471b25feec84f400d`；工作流 `48355134703` 第一次运行整体为 `completed/success`，backend、frontend、browser-e2e、flink、containers 五项均 `completed/success`。
+2026-12-10 当前发布基线为 v0.6.25 测试版：修复 Kafka 事务控制记录或中止批次造成的不可见 offset 空洞导致提交停滞的问题，只让尚未处理的更早业务消息形成屏障，乱序业务日期屏障保留，并新增两项回归。独立候选源码完整后端 **356 项通过、1 项跳过，分支覆盖率 81.52%**；当前整个工作区此前的 359 项/81.57% 包含其他未提交改动，不属于本版。P3-04～P3-07 故障、存储、业务服务和背压矩阵均通过，四份背压报告均为 `passed=true`、`failure=null`。Flink 输出业务数据 LAG 最终为 0，原始 broker LAG 保留为 1，因为末端仅为 `COMMIT` 控制记录。分布式升级、备份与回退仍未关闭。先读 `AGENTS.md`、`docs/releases/v0.6.25.md`、`docs/releases/v0.6.24.md` 与 `docs/v0.9.0-candidate-acceptance-checklist.md`；准确提交和远端 CI 以发布说明补记为准。
 
 此前 v0.6.22 新增端到端结果可见延迟工具，完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产合成 p50/p95 为 1,094/1,156ms，严格 `<100ms` 未通过。准确提交 `07160335643bffad57556a34f499d32ac26946db` 的工作流 `48340876295` 第一次运行五项远端 CI 均成功，该历史结果不替代本版核验。
 
@@ -15,9 +15,9 @@
 ## 1. 可直接复制给接手模型
 
 ```text
-你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.23.md、docs/v0.6.23-replay-prewarm-cache.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
+你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.25.md、docs/releases/v0.6.24.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前基线是 v0.6.23 测试版；ReplayDataCatalog 新增容量 4 的进程内 LRU 预热原型缓存，键绑定开始日、历史输入、规范化模型与预警参数，每个会话深拷贝独立副本，完整输入和模型契约不变。完整后端 340 项通过、1 项跳过，覆盖率 81.26%；同一工具三资产 local 合成 20 轮完整，输入到结果可见 p50/p95 从 1,094/1,156ms 降为 250/313ms，20/20 推送与持久化一致，严格 <100ms 未通过，P4-02 不勾选。首轮冷缓存 1,485ms，当日模型处理 p95 250ms；未覆盖真实数据、Nginx、Kafka/Flink 或多节点。业务 API、模型、规则、回放和前端页面不变。准确代码提交与 `v0.6.23` 标签均为 `31ebf5cb35f7ae0e11d67d8471b25feec84f400d`；工作流 `48355134703` 第一次运行整体为 `completed/success`，backend、frontend、browser-e2e、flink、containers 五项均 `completed/success`。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
+当前发布基线是 v0.6.25 测试版；修复 Kafka 事务控制记录或中止批次造成的不可见 offset 空洞导致提交停滞的问题，只让尚未处理的更早业务消息形成屏障，乱序业务日期屏障保留，并新增两项回归。独立候选源码完整后端 356 项通过、1 项跳过，分支覆盖率 81.52%；当前整个工作区此前的 359 项/81.57% 包含其他未提交改动，不属于本版。P3-04～P3-07 故障、存储、业务服务和背压矩阵均通过；P3-07 四份证据为 backpressure-slow.json、backpressure-lease.json、backpressure-capacity.json、backpressure-backlog.json；Flink 输出业务数据 LAG 最终为 0，原始 broker LAG 为 1，末端仅为 COMMIT 控制记录。分布式升级、备份与回退仍未关闭。准确提交和远端 CI 以 v0.6.25 发布说明补记为准。合成预览身份库为 server/data/dev-preview/auth.db，私有随机凭据为同目录 admin.json，不得读取、输出或提交密码。预览自动登录并跨重启复用账号，显式退出后不立即重新登录；正式部署及 dev:frontend 不注入预览凭据。来源校验随实际前端端口配置，默认 5174/18000。npm run dev 联动合成后端 18000 与前端 5174，npm run dev:frontend 保留真实后端 8000 的开发路径。
 
 此前 v0.6.22 新增端到端结果可见延迟工具，完整后端 337 项通过、1 项跳过，覆盖率 81.19%；三资产合成 p50/p95 1,094/1,156ms，严格 <100ms 未通过。准确提交 07160335643bffad57556a34f499d32ac26946db 的工作流 48340876295 第一次运行五项 CI 均成功，该历史结果不替代本版核验。
 
@@ -54,7 +54,7 @@
 
 ### 当前性能基线
 
-- **当前 v0.6.23 预热原型缓存 / 后端 340 通过 1 跳过 81.26% / 合成端到端 p95 1,156→313ms / 首轮冷缓存 1,485ms / 当日模型 p95 250ms / 严格 <100ms 未通过 / P4-02 未关闭**
+- **此前 v0.6.23 预热原型缓存 / 后端 340 通过 1 跳过 81.26% / 合成端到端 p95 1,156→313ms / 首轮冷缓存 1,485ms / 当日模型 p95 250ms / 严格 <100ms 未通过 / P4-02 未关闭**
 - **此前 v0.6.22 端到端可见延迟基准 / 后端 337 通过 1 跳过 81.19% / 合成 20 轮 p95 1,156ms / 完整性通过但严格 <100ms 未通过 / P4-02 未关闭**
 - **此前 v0.6.21 持续回放吞吐基准 / 后端 330 通过 1 跳过 81.19% / 合成冒烟整体 13.955、持续 14.370 条每秒 / 完整性通过但性能目标未通过 / P4-03 未关闭**
 - **此前 v0.6.12 已验收发布 / 远端 frontend 构建失败 / containers 跳过 / 历史结果不改写**
@@ -99,10 +99,10 @@
 
 ### 下阶段强制缺口
 
-- **API 客户端冷轮次与 p95 / 混合读写 / 持续吞吐 / 端到端 / 资源和故障矩阵**
-- **Redis 热特征 <10ms / 合成单 Redis 已测并通过 / 真实行情、多进程、多节点、Nginx 和完整故障矩阵仍待复验**
-- **页面冷/热本机合成已测 / 生产构建、真实目录、移动端、慢 CPU、Nginx 和公网仍待复验**
-- **干净源码与空卷 Compose / 升级回退 / Savepoint / 候选部署**
+- **API 客户端冷轮次与 p95 / 混合读写 / 持续吞吐 / 端到端 / 资源矩阵；P3-07 背压与慢消费者已通过，不代表性能达标**
+- **Redis 热特征 <10ms / 合成单 Redis 已测并通过 / 真实缓存损坏、TTL 和 Redis 停止已验 / 多进程、多节点与性能仍待复验**
+- **真实 Nginx 生产页面和移动端截图已复核 / 冷/热性能、慢 CPU、慢网络和公网仍待复验**
+- **干净源码、空卷 Compose 和 Savepoint 故障恢复已验 / 完整分布式升级回退与候选部署仍待完成**
 - **真实金融事件标注、独立复核、episode 回测和误报报告 / 不得自动生成标注**
 - **生命周期执行、全量来源质量、文本发布时间核实 / 未核实文本不得进入核心判断**
 - **Flink 实时特征职责的可追溯确认 / 团队信息、竞赛 PDF、MP4 和最终提交回执**

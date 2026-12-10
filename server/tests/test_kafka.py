@@ -100,6 +100,46 @@ def test_out_of_order_events_wait_and_commit_only_contiguous_offsets():
     asyncio.run(scenario())
 
 
+def test_transaction_control_offset_gap_does_not_block_commits():
+    async def scenario():
+        pipe = pipeline()
+        first, second = event(pipe, date(2024, 1, 1)), event(pipe, date(2024, 1, 2))
+        previous = MarketDayEvent.from_batch("previous-session", "previous-run", first.to_batch())
+        # Offset 2 is a transaction control record and is not delivered to the
+        # read_committed application consumer.
+        consumer = FakeConsumer([message(previous, 0), message(previous, 1), message(first, 3), message(second, 4)])
+        pipe.consumer = consumer
+        first_batch = await pipe.next(date(2024, 1, 1))
+        await pipe.ack(first_batch)
+        second_batch = await pipe.next(date(2024, 1, 2))
+        await pipe.ack(second_batch)
+        assert consumer.commits == [
+            {TopicPartition("test.replay.days", 0): 1},
+            {TopicPartition("test.replay.days", 0): 2},
+            {TopicPartition("test.replay.days", 0): 4},
+            {TopicPartition("test.replay.days", 0): 5},
+        ]
+    asyncio.run(scenario())
+
+
+def test_control_offset_gap_preserves_out_of_order_commit_barrier():
+    async def scenario():
+        pipe = pipeline()
+        later, earlier = event(pipe, date(2024, 1, 2)), event(pipe, date(2024, 1, 1))
+        previous = MarketDayEvent.from_batch("previous-session", "previous-run", earlier.to_batch())
+        # Offset 1 is an invisible transaction marker; the later market day at
+        # offset 2 must still block the earlier day's acknowledgement at 3.
+        consumer = FakeConsumer([message(previous, 0), message(later, 2), message(earlier, 3)])
+        pipe.consumer = consumer
+        first = await pipe.next(date(2024, 1, 1))
+        await pipe.ack(first)
+        assert consumer.commits == [{TopicPartition("test.replay.days", 0): 1}]
+        second = await pipe.next(date(2024, 1, 2))
+        await pipe.ack(second)
+        assert consumer.commits[-1] == {TopicPartition("test.replay.days", 0): 4}
+    asyncio.run(scenario())
+
+
 def test_duplicate_delivery_is_skipped_and_committed():
     async def scenario():
         pipe = pipeline()
