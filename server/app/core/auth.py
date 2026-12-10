@@ -425,7 +425,7 @@ def authorize(principal: Principal, path: str, method: str):
             raise HTTPException(403, "全市场模型、状态和预警仅面向全资产范围账号")
     elif path not in {"/graphql", "/graphql/", "/docs", "/openapi.json", "/docs/oauth2-redirect", "/api/health", "/api/health/ready"}:
         raise HTTPException(403, "未授权的接口")
-    if method not in {"GET", "HEAD", "WEBSOCKET"} and path != "/graphql":
+    if method not in {"GET", "HEAD", "WEBSOCKET"} and path not in {"/graphql", "/api/regimes/evaluation/alerts"}:
         if not path.startswith("/api/replay/sessions") or principal.role not in {"analyst", "admin"}:
             raise HTTPException(403, "当前账号仅可查看，不能控制回放")
 

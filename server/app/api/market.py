@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query as QueryParam, Request
 
-from app.api.contracts import ResearchWorkspaceRequest, RuleRequest
+from app.api.contracts import AlertEventEvaluationRequest, ResearchWorkspaceRequest, RuleRequest
 from app.api.dependencies import current_service
 from app.core.auth import auth_enabled, auth_store, has_full_scope, require_scope
 
@@ -104,6 +104,14 @@ def regime_stability(request: Request):
         raise HTTPException(404, str(error)) from None
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
+
+
+@router.post("/api/regimes/evaluation/alerts")
+def alert_event_evaluation(payload: AlertEventEvaluationRequest, request: Request):
+    try:
+        return current_service(request).alert_event_evaluation(payload.model_dump(mode="json"))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
 
 
 @router.get("/api/internal/alert-states", include_in_schema=False)

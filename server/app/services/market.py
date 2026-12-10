@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import hashlib
+from pathlib import Path
 from typing import Any, Collection
 
 from app.core.config import AppConfig
@@ -16,6 +18,7 @@ from app.services.model_performance import load_performance_report
 from app.services.stability import load_stability_report
 from market_core.domain.market import AssetSeries
 from market_core.ingestion.assets import AssetRepository
+from market_core.models import alert_episodes, alert_evaluation
 from market_core.models.alerts import alert_evidence, generate_alerts
 from market_core.models.feature_contracts import feature_contract, market_input_version, model_parameters
 from market_core.models.features import build_market_features
@@ -120,6 +123,33 @@ class MarketService:
         if not self._feature_metadata:
             raise RuntimeError("特征元数据尚未初始化")
         return load_stability_report(self.config.database_path, self._feature_metadata)
+
+    def alert_event_evaluation(self, payload: dict[str, Any]) -> dict[str, Any]:
+        current = self.rule_manager.current()
+        if getattr(self, "alert_rule_version", None) != current["version"]:
+            self.rebuild_alerts()
+        metadata = self.feature_metadata()
+        source_sha256 = {
+            "alert_episodes.py": hashlib.sha256(Path(alert_episodes.__file__).read_bytes()).hexdigest(),
+            "alert_evaluation.py": hashlib.sha256(Path(alert_evaluation.__file__).read_bytes()).hexdigest(),
+        }
+        lineage = {
+            "input_version": metadata["input_version"],
+            "feature_version": metadata["feature_contract"]["feature_version"],
+            "model_parameters": metadata["model_parameters"],
+            "data_version": metadata["data_version"],
+            "alert_rule_version": current["version"],
+            "alert_settings": current["settings"],
+            "source_sha256": source_sha256,
+        }
+        report = alert_evaluation.build_alert_event_evaluation(
+            self.states,
+            self.alerts,
+            payload["events"],
+            payload["annotation_version"],
+            lineage=lineage,
+        )
+        return json_compatible(report)
 
     def computation_performance(self) -> dict[str, Any]:
         if not self._feature_metadata:

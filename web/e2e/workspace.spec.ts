@@ -125,6 +125,41 @@ test('管理员可以复核市场证据并完成真实两日回放', async ({ pa
   await page.getByText('查看固定参数与版本摘要', { exact: true }).click()
   await expect(page.getByText(stability.evaluation_id, { exact: true })).toBeVisible()
   await page.screenshot({ path: test.info().outputPath('evaluation-desktop.png'), fullPage: true })
+  const historicalAlerts = await (await page.request.get('/api/alerts?limit=1000')).json()
+  const selectedAlert = historicalAlerts[0]
+  const evaluationEvent = {
+    event_id: 'e2e-reviewed-event', category: 'synthetic-e2e', event_date: selectedAlert.date,
+    applicable_rules: [selectedAlert.rule], published_at: `${selectedAlert.date}T09:00:00+08:00`, timezone: 'Asia/Shanghai',
+    window_start: selectedAlert.date, window_end: selectedAlert.date,
+    source_url: 'https://example.com/synthetic-e2e-event', source_title: '合成 E2E 契约事件，不是真实金融标注',
+    retrieved_at: `${selectedAlert.date}T10:00:00+08:00`, annotator: 'e2e-annotator', reviewer: 'e2e-reviewer',
+    review_status: 'approved', asset_scope: ['SYNTHETIC.A'], relevance: '验证已复核事件评估 API 与页面闭环',
+    uncertainty: '合成流程验证，不代表真实金融效果', partition: 'development',
+  }
+  await page.getByLabel('标注版本').fill('synthetic-e2e-annotation-v1')
+  await page.getByLabel('事件集 JSON').fill(JSON.stringify([evaluationEvent, { ...evaluationEvent, event_id: 'e2e-draft-event', review_status: 'draft' }]))
+  const evaluationResponsePromise = page.waitForResponse(response => response.url().endsWith('/api/regimes/evaluation/alerts') && response.request().method() === 'POST')
+  await page.getByRole('button', { name: '运行事件评估' }).click()
+  const evaluationResponse = await evaluationResponsePromise
+  expect(evaluationResponse.status()).toBe(200)
+  const alertEvaluation = await evaluationResponse.json()
+  expect(alertEvaluation.evaluation_version).toBe('alert-event-evaluation-v1')
+  expect(alertEvaluation.event_set.approved_count).toBe(1)
+  expect(alertEvaluation.event_set.excluded_count).toBe(1)
+  expect(alertEvaluation.primary.rules[selectedAlert.rule].event_recall).toBe(1)
+  expect(alertEvaluation.primary.rules[selectedAlert.rule].confidence_intervals.event_recall.method).toBe('wilson-score')
+  expect(Object.keys(alertEvaluation.sensitivity)).toEqual(['1', '10'])
+  expect(alertEvaluation.baseline.fixed_interval_state_days).toBe(63)
+  expect(alertEvaluation.lineage.input_version).toBe(metadata.input_version)
+  expect(alertEvaluation.lineage.source_sha256['alert_evaluation.py']).toMatch(/^[a-f0-9]{64}$/)
+  await expect(page.getByRole('heading', { name: '主评估：按规则' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '窗口敏感性' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '当前规则与基线对照' })).toBeVisible()
+  const evaluationDownloadPromise = page.waitForEvent('download')
+  await page.getByRole('button', { name: '导出评估 JSON' }).click()
+  const evaluationDownload = await evaluationDownloadPromise
+  expect(evaluationDownload.suggestedFilename()).toBe(`${alertEvaluation.evaluation_id}.json`)
+  await page.screenshot({ path: test.info().outputPath('alert-event-evaluation-desktop.png'), fullPage: true })
   await page.setViewportSize({ width: 390, height: 844 })
   await expect.poll(() => page.locator('.sidebar').evaluate(element => element.getBoundingClientRect().right)).toBeLessThanOrEqual(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)

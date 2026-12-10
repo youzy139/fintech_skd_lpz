@@ -744,6 +744,12 @@ summary { color: #596571; cursor: pointer; font-size: 11px; line-height: 1.7; }
 .asset-coverage > summary { cursor: pointer; font-weight: 600; }
 .asset-coverage .table-wrap { margin-top: 14px; max-height: 480px; overflow: auto; }
 .asset-coverage table { min-width: 1000px; }
+.alert-evaluation-form { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); gap: 14px; margin-top: 16px; }
+.alert-evaluation-form > label { display: grid; align-content: start; gap: 6px; color: #4f5965; font-size: 12px; font-weight: 600; }
+.alert-evaluation-form textarea { width: 100%; min-height: 280px; resize: vertical; font-family: Consolas, "Courier New", monospace; font-size: 11px; line-height: 1.55; }
+.evaluation-form-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.evaluation-form-actions span { color: var(--muted); font-size: 10px; line-height: 1.65; }
+.alert-evaluation-table { min-width: 1120px; }
 @media (max-width: 640px) {
   .model-card-purpose { grid-template-columns: 1fr; gap: 8px; }
   .case-transition { grid-template-columns: 1fr; gap: 8px; }
@@ -758,4 +764,6 @@ summary { color: #596571; cursor: pointer; font-size: 11px; line-height: 1.7; }
   .report-actions label, .report-actions select { width: 100%; }
   .evaluation-facts { grid-template-columns: 1fr; gap: 10px; }
   .evaluation-notice { padding: 12px; }
+  .alert-evaluation-form { grid-template-columns: 1fr; }
+  .evaluation-form-actions { grid-column: 1; align-items: flex-start; }
 }

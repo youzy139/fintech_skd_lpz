@@ -115,6 +115,8 @@
 
 `v0.6.0` 新增 `market_core.models.evaluation`：用同一 Python walk-forward 模型离线运行固定参数网格，输出 ARI、语义一致率、切换和持续期；特征与状态服务只读取绑定输入/特征/模型参数的汇总报告，通过 `/api/regimes/evaluation/stability` 提供，主后端沿用代理。评估不在 API 请求中训练，不改写模型或回放，前端 `#/evaluation` 展示完整网格与两两矩阵。真实结果和限制见 [稳定性专项](v0.6.0-regime-stability.md)。`v0.6.2` 新增 `market_core.models.model_card`，补充资产覆盖、缺失日期和适用边界，旧报告保持兼容。`v0.6.3` 新增 `market_core.models.research` 和 `#/case`，复用同一证据、覆盖警示与本地回放深链，不引入另一份模型或规则实现。`v0.6.4` 新增 `market_core.models.coverage`，只过滤既有状态日和预警做覆盖敏感性分析，不重训或制造跨缺口切换。
 
+`market_core.models.alert_episodes` 负责同规则连续状态日 episode 与事件的一对一窗口匹配；`alert_evaluation` 在其上增加复核元数据检查、±5 主窗口、±1/±10 敏感性、单指标与固定间隔基线及 Wilson 区间。`POST /api/regimes/evaluation/alerts` 是只读计算接口，按查询类别限流，要求 market 功能域和全资产范围，观察者也可使用；主后端沿用通用特征服务代理。服务绑定当前输入、特征、模型、规则和算法源码摘要，不持久化提交事件，不生成或审核真实标注，不改写行情、规则、模型或回放。
+
 离线训练负责历史特征构造、特征选择与降维、模型训练、状态画像、回测和模型版本登记。
 
 在线识别只使用当时可得的数据和已登记模型，输出状态、置信度或相似度、模型版本及主要贡献特征。训练和回测按时间切分，不能使用当时尚未公布的宏观值或未来文本。

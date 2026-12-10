@@ -40,6 +40,8 @@ class BrokenRedis:
 
 def test_shared_atomic_budget_and_separate_users_categories():
     assert category_for('/api/data/files/source-id/records', 'GET') == 'query'
+    assert category_for('/api/regimes/evaluation/alerts', 'POST') == 'query'
+    assert category_for('/api/replay/sessions', 'POST') == 'control'
     counter = Counter()
     instances = [SharedLimiter(counter, limits={'read': 10}) for _ in range(2)]
     with ThreadPoolExecutor(8) as pool:

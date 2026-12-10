@@ -33,3 +33,31 @@ class ResearchWorkspaceRequest(BaseModel):
     watchlist: list[str] = Field(default_factory=list, max_length=100)
     selected_asset: str = Field(default="", max_length=200)
     visible_range: Literal[60, 250, 500] = 500
+
+
+class AlertEvaluationEventRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    event_id: str = Field(min_length=1, max_length=128)
+    category: str = Field(min_length=1, max_length=100)
+    event_date: date
+    applicable_rules: list[Literal["HIGH_VOLATILITY", "HIGH_CORRELATION", "REGIME_CHANGE"]] = Field(min_length=1, max_length=3)
+    published_at: str = Field(min_length=1, max_length=64)
+    timezone: str = Field(min_length=1, max_length=64)
+    window_start: date
+    window_end: date
+    source_url: str = Field(min_length=1, max_length=2048)
+    source_title: str = Field(min_length=1, max_length=500)
+    retrieved_at: str = Field(min_length=1, max_length=64)
+    annotator: str = Field(min_length=1, max_length=128)
+    reviewer: str = Field(min_length=1, max_length=128)
+    review_status: Literal["draft", "pending", "approved", "disputed"]
+    asset_scope: list[str] = Field(min_length=1, max_length=40)
+    relevance: str = Field(min_length=1, max_length=2000)
+    uncertainty: str = Field(min_length=1, max_length=2000)
+    partition: Literal["development", "validation", "holdout"]
+
+
+class AlertEventEvaluationRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    annotation_version: str = Field(min_length=1, max_length=128)
+    events: list[AlertEvaluationEventRequest] = Field(min_length=1, max_length=200)

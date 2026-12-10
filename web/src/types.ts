@@ -105,3 +105,53 @@ export type StabilityReport = {
   source_sha256: Record<string, string>
   daily_results?: { file: string; sha256: string; run_count: number; state_days: number }
 }
+
+export type AlertEvaluationRule = 'HIGH_VOLATILITY' | 'HIGH_CORRELATION' | 'REGIME_CHANGE'
+export type AlertEvaluationEvent = {
+  event_id: string; category: string; event_date: string; applicable_rules: AlertEvaluationRule[]
+  published_at: string; timezone: string; window_start: string; window_end: string
+  source_url: string; source_title: string; retrieved_at: string
+  annotator: string; reviewer: string; review_status: 'draft' | 'pending' | 'approved' | 'disputed'
+  asset_scope: string[]; relevance: string; uncertainty: string
+  partition: 'development' | 'validation' | 'holdout'
+}
+export type AlertEvaluationConfidenceInterval = { lower: number | null; upper: number | null; confidence: number; method: 'wilson-score' }
+export type AlertEvaluationRuleSummary = {
+  raw_daily_alert_count: number; episode_count: number; event_count: number
+  matched_episode_count: number; matched_event_count: number
+  episode_precision: number | null; event_recall: number | null
+  unassociated_episode_count: number; unassociated_episodes_per_100_state_days: number | null
+  lead_lag_state_days: { count: number; early: number; on_event_state_day: number; late: number; min: number | null; median: number | null; max: number | null }
+  confidence_intervals: { episode_precision: AlertEvaluationConfidenceInterval; event_recall: AlertEvaluationConfidenceInterval }
+}
+export type AlertEvaluationSummary = {
+  window_state_days: number
+  state_days: { count: number; first: string | null; last: string | null }
+  input_digests: { algorithm: string; state_days: string; alerts: string; events: string }
+  rules: Record<AlertEvaluationRule, AlertEvaluationRuleSummary>
+}
+export type AlertEvaluationResult = AlertEvaluationSummary & {
+  schema_version: number; matching_version: string
+  metric_definitions: Record<string, string>; limitations: string[]
+}
+export type AlertEventEvaluationReport = {
+  schema_version: number; report_type: 'alert_event_evaluation'; evaluation_version: string; evaluation_id: string
+  protocol_version: string; protocol_status: string
+  event_set: {
+    annotation_version: string; submitted_count: number; approved_count: number; excluded_count: number
+    partition_counts: Record<string, number>; approved_events: AlertEvaluationEvent[]
+    excluded_events: { event_id: string; review_status: string | null; reason: string }[]
+    review_boundary: string
+  }
+  state_days: { count: number; first: string | null; last: string | null }
+  rule_versions: string[]; model_versions: string[]; trained_through: string | null
+  lineage: {
+    input_version?: string; feature_version?: string; data_version?: string; alert_rule_version?: string
+    model_parameters?: Record<string, string | number>; alert_settings?: Record<string, number | boolean>
+    source_sha256?: Record<string, string>
+  }
+  primary: AlertEvaluationResult; summary: AlertEvaluationSummary
+  sensitivity: Record<'1' | '10', AlertEvaluationSummary>
+  baseline: { name: string; window_state_days: number; fixed_interval_state_days: number; description: string; summary: AlertEvaluationSummary }
+  metric_definitions: Record<string, string>; limitations: string[]
+}

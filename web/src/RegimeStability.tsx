@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Icon from './Icon'
+import AlertEventEvaluation from './AlertEventEvaluation'
 import CoverageSensitivityPanel from './CoverageSensitivityPanel'
 import ModelCardPanel from './ModelCardPanel'
 import { api } from './api'
@@ -49,9 +50,10 @@ export default function RegimeStability() {
       <Metric label="共同状态日" value={summary.common_state_days.median?.toLocaleString() ?? '—'} detail={report.period_definitions[period].label} />
     </div>
     <Panel title="实验概览" subtitle={`${report.protocol_version} · 协议草案，待团队复核`} action={<div className="report-actions"><label>评估区间<select aria-label="评估区间" value={period} onChange={event => setPeriod(event.target.value as StabilityPeriod)}>{periodOrder.map(key => <option key={key} value={key}>{report.period_definitions[key].label}</option>)}</select></label><button className="text-button" onClick={() => downloadReport(report)}><Icon name="download" />导出报告 JSON</button></div>}>
-      <div className="evaluation-notice"><Icon name="alerts" /><p><strong>稳定性不是预测准确率。</strong>本报告比较参数扰动下的历史状态分区，不提供金融事件命中率、误报率或投资效果结论。事件标注与预警 episode 回测仍未完成。</p></div>
+      <div className="evaluation-notice"><Icon name="alerts" /><p><strong>稳定性不是预测准确率。</strong>本报告比较参数扰动下的历史状态分区，不提供金融事件命中率、误报率或投资效果结论。真实标注尚未提供；下方可运行已复核事件集，系统不会补造金融效果。</p></div>
       <dl className="evaluation-facts"><div><dt>评估区间</dt><dd>{report.period_definitions[period].start ?? report.runs[0]?.periods[period].first_state ?? '—'} ～ {report.period_definitions[period].end ?? report.runs[0]?.periods[period].last_state ?? '—'}</dd></div><div><dt>当前基准组合</dt><dd className="numeric">{report.reference_run_id}</dd></div><div><dt>报告生成时间</dt><dd>{new Date(report.generated_at).toLocaleString('zh-CN')}</dd></div><div><dt>输入规模</dt><dd>{report.loaded_assets} 个资产 · {report.feature_days.toLocaleString()} 个特征日</dd></div></dl>
     </Panel>
+    <AlertEventEvaluation />
     {report.model_card ? <ModelCardPanel card={report.model_card} /> : <Panel title="模型卡与输入覆盖" subtitle="当前报告尚未包含 model-card-v1"><p className="method-note">请重新运行只读评估脚本生成输入覆盖信息；既有稳定性结果仍按原报告展示。</p></Panel>}
     {report.coverage_sensitivity && <CoverageSensitivityPanel data={report.coverage_sensitivity} period={period} />}
     <Panel title="全部参数组合" subtitle="完整展示实验网格；持续期在评估区间边界截断" className="table-panel stability-runs">

@@ -97,9 +97,9 @@ def category_for(path, method):
         return "ws"
     if path.startswith("/api/auth/users") or path.startswith("/api/auth/audit"):
         return "admin"
-    if method not in {"GET", "HEAD", "OPTIONS"} and path != "/graphql":
+    if method not in {"GET", "HEAD", "OPTIONS"} and path not in {"/graphql", "/api/regimes/evaluation/alerts"}:
         return "control"
-    if path in {"/graphql", "/graphql/"} or path.startswith("/api/data/records") or (path.startswith("/api/data/files/") and path.endswith("/records")):
+    if path in {"/graphql", "/graphql/", "/api/regimes/evaluation/alerts"} or path.startswith("/api/data/records") or (path.startswith("/api/data/files/") and path.endswith("/records")):
         return "query"
     return "read"
 

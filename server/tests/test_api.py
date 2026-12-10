@@ -94,6 +94,41 @@ def test_stability_report_uses_read_only_service_and_stable_errors():
         assert stale.json()["detail"].startswith("稳定性报告与当前输入")
 
 
+def test_alert_event_evaluation_serializes_dates_and_preserves_validation_errors():
+    service = fake_service()
+    received = {}
+
+    def evaluate(payload):
+        received.update(payload)
+        return {"report_type": "alert_event_evaluation", "evaluation_id": "alert-events-test"}
+
+    service.alert_event_evaluation = evaluate
+    event = {
+        "event_id": "event-test", "category": "synthetic-test", "event_date": "2024-01-02",
+        "applicable_rules": ["HIGH_VOLATILITY"], "published_at": "2024-01-02T09:00:00+08:00",
+        "timezone": "Asia/Shanghai", "window_start": "2024-01-01", "window_end": "2024-01-31",
+        "source_url": "https://example.com/event", "source_title": "合成测试事件",
+        "retrieved_at": "2024-02-01T09:00:00+08:00", "annotator": "annotator-a", "reviewer": "reviewer-b",
+        "review_status": "approved", "asset_scope": ["TEST"], "relevance": "程序契约测试",
+        "uncertainty": "不代表真实金融效果", "partition": "development",
+    }
+    with TestClient(create_app(service, initialize=False)) as http:
+        response = http.post("/api/regimes/evaluation/alerts", json={"annotation_version": "annotation-test", "events": [event]})
+        assert response.status_code == 200
+        assert response.json()["evaluation_id"] == "alert-events-test"
+        assert received["events"][0]["event_date"] == "2024-01-02"
+        assert received["events"][0]["window_start"] == "2024-01-01"
+
+        service.alert_event_evaluation = lambda payload: (_ for _ in ()).throw(ValueError("没有复核通过的事件，不能生成金融事件评估指标"))
+        invalid = http.post("/api/regimes/evaluation/alerts", json={"annotation_version": "annotation-test", "events": [{**event, "review_status": "draft"}]})
+        assert invalid.status_code == 422
+        assert invalid.json()["detail"] == "没有复核通过的事件，不能生成金融事件评估指标"
+        assert invalid.json()["error"]["request_id"]
+
+        malformed = http.post("/api/regimes/evaluation/alerts", json={"annotation_version": "annotation-test", "events": [{**event, "partition": "unknown"}]})
+        assert malformed.status_code == 422
+
+
 def test_computation_performance_report_has_stable_missing_and_stale_errors():
     service = fake_service()
     with TestClient(create_app(service, initialize=False)) as http:
