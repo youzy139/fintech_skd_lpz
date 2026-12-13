@@ -30,12 +30,7 @@ def alert_rule_version(settings: dict[str, Any]) -> str:
     return "rules-" + digest[:16]
 
 
-def generate_alerts(
-    states: list[dict], volatility_quantile: float, correlation_quantile: float,
-    minimum_history: int = 60, regime_change_enabled: bool = True, rule_version: str | None = None,
-) -> list[Alert]:
-    if not states:
-        return []
+def _alert_inputs(states: list[dict], volatility_quantile: float, correlation_quantile: float, minimum_history: int, regime_change_enabled: bool, rule_version: str | None):
     settings = normalize_rule_settings({
         "volatility_quantile": volatility_quantile,
         "correlation_quantile": correlation_quantile,
@@ -44,20 +39,44 @@ def generate_alerts(
     })
     version = rule_version or alert_rule_version(settings)
     frame = pd.DataFrame({"date": [item["date"] for item in states], "volatility": [item["features"]["volatility"] for item in states], "correlation": [item["features"]["correlation"] for item in states]})
+    return frame, settings, version
+
+
+def _generate_state_alerts(states: list[dict], index: int, frame: pd.DataFrame, settings: dict[str, Any], version: str) -> list[Alert]:
+    state = states[index]
+    history = frame.iloc[:index]
     alerts: list[Alert] = []
-    for index, state in enumerate(states):
-        history = frame.iloc[:index]
-        volatility = state["features"]["volatility"]
-        if len(history) >= settings["minimum_history"] and volatility is not None and volatility >= history["volatility"].quantile(settings["volatility_quantile"]):
-            threshold = float(history["volatility"].quantile(settings["volatility_quantile"]))
-            alerts.append(Alert(state["date"], "HIGH_VOLATILITY", "high", "市场波动率异常", f"年化波动率 {volatility:.2%}，超过历史 {settings['volatility_quantile']:.0%} 分位", volatility, threshold, version))
-        correlation = state["features"]["correlation"]
-        if len(history) >= settings["minimum_history"] and correlation is not None and correlation >= history["correlation"].quantile(settings["correlation_quantile"]):
-            threshold = float(history["correlation"].quantile(settings["correlation_quantile"]))
-            alerts.append(Alert(state["date"], "HIGH_CORRELATION", "medium", "资产相关性异常", f"平均相关性 {correlation:.3f}，超过历史 {settings['correlation_quantile']:.0%} 分位", correlation, threshold, version))
-        if settings["regime_change_enabled"] and index and state["label"] != states[index - 1]["label"]:
-            alerts.append(Alert(state["date"], "REGIME_CHANGE", "high", "市场状态切换", f"{states[index - 1]['label']} → {state['label']}", rule_version=version))
+    volatility = state["features"]["volatility"]
+    if len(history) >= settings["minimum_history"] and volatility is not None and volatility >= history["volatility"].quantile(settings["volatility_quantile"]):
+        threshold = float(history["volatility"].quantile(settings["volatility_quantile"]))
+        alerts.append(Alert(state["date"], "HIGH_VOLATILITY", "high", "市场波动率异常", f"年化波动率 {volatility:.2%}，超过历史 {settings['volatility_quantile']:.0%} 分位", volatility, threshold, version))
+    correlation = state["features"]["correlation"]
+    if len(history) >= settings["minimum_history"] and correlation is not None and correlation >= history["correlation"].quantile(settings["correlation_quantile"]):
+        threshold = float(history["correlation"].quantile(settings["correlation_quantile"]))
+        alerts.append(Alert(state["date"], "HIGH_CORRELATION", "medium", "资产相关性异常", f"平均相关性 {correlation:.3f}，超过历史 {settings['correlation_quantile']:.0%} 分位", correlation, threshold, version))
+    if settings["regime_change_enabled"] and index and state["label"] != states[index - 1]["label"]:
+        alerts.append(Alert(state["date"], "REGIME_CHANGE", "high", "市场状态切换", f"{states[index - 1]['label']} → {state['label']}", rule_version=version))
     return alerts
+
+
+def generate_alerts(
+    states: list[dict], volatility_quantile: float, correlation_quantile: float,
+    minimum_history: int = 60, regime_change_enabled: bool = True, rule_version: str | None = None,
+) -> list[Alert]:
+    if not states:
+        return []
+    frame, settings, version = _alert_inputs(states, volatility_quantile, correlation_quantile, minimum_history, regime_change_enabled, rule_version)
+    return [alert for index in range(len(states)) for alert in _generate_state_alerts(states, index, frame, settings, version)]
+
+
+def generate_latest_alerts(
+    states: list[dict], volatility_quantile: float, correlation_quantile: float,
+    minimum_history: int = 60, regime_change_enabled: bool = True, rule_version: str | None = None,
+) -> list[Alert]:
+    if not states:
+        return []
+    frame, settings, version = _alert_inputs(states, volatility_quantile, correlation_quantile, minimum_history, regime_change_enabled, rule_version)
+    return _generate_state_alerts(states, len(states) - 1, frame, settings, version)
 
 
 def alert_evidence(states: list[dict], alerts: list[dict], rule: str, event_date: str, settings: dict[str, Any]) -> dict[str, Any]:

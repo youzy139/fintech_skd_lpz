@@ -16,6 +16,7 @@ from app.main import create_app
 from app.services.replay import ReplayDataCatalog
 from market_core.domain.market import AssetMeta, AssetSeries
 from market_core.domain.replay import AssetObservation, ReplayClock, ReplayDayInput
+from market_core.models.alerts import generate_alerts
 from market_core.models.features import build_market_features, build_price_panels
 from market_core.models.regime import WalkForwardRegimeModel
 from market_core.models.replay import HistoricalMarketReplay
@@ -82,7 +83,12 @@ def test_replay_matches_full_walk_forward_without_future_data():
     catalog = ReplayDataCatalog(series)
     days = catalog.dates_between(catalog.dates[45], catalog.dates[49])
     engine = HistoricalMarketReplay(series, MODEL_SETTINGS, ALERT_SETTINGS, days[0])
-    actual = [engine.advance(catalog.read(day)) for day in days]
+    actual = []
+    for day in days:
+        result = engine.advance(catalog.read(day))
+        expected_alerts = generate_alerts(engine.states, 0.9, 0.9)
+        assert list(result.alerts) == [asdict(item) for item in expected_alerts if item.date == day.isoformat()]
+        actual.append(result)
 
     full_features = build_market_features(series, 3, 20, "2024-01-01")
     model = WalkForwardRegimeModel(5, 10, 3, 2, 42)
@@ -111,6 +117,7 @@ def test_cached_panels_do_not_create_price_rows_for_yield_only_days():
     expected = {item["date"]: item for item in full}
     assert first.state == expected[first.event_time]
     assert yield_only.features == {} and yield_only.state is None
+    assert yield_only.alerts == ()
 
     expected_close, _ = build_price_panels(engine.history)
     pd.testing.assert_frame_equal(engine._close, expected_close, check_exact=True, check_freq=False)

@@ -23,7 +23,7 @@ from app.services.alert_rules import AlertRuleManager
 from app.services.remote_alert import AlertServiceError, RemoteAlertClient
 from app.services.remote_catalog import RemoteCatalogClient
 from app.services.remote_feature import FeatureServiceError
-from market_core.models.alerts import generate_alerts
+from market_core.models.alerts import generate_alerts, generate_latest_alerts
 
 
 class FakeResponse:
@@ -54,13 +54,34 @@ def test_history_and_daily_alert_generation_have_identical_results():
     expected = [asdict(item) for item in generate_alerts(states, 0.9, 0.9)]
     incremental = []
     for index, state in enumerate(states):
-        current = generate_alerts(states[:index + 1], 0.9, 0.9)
-        incremental.extend(asdict(item) for item in current if item.date == state["date"])
+        current = generate_latest_alerts(states[:index + 1], 0.9, 0.9)
+        incremental.extend(asdict(item) for item in current)
 
     assert incremental == expected
     assert {item["rule"] for item in expected} == {"HIGH_VOLATILITY", "HIGH_CORRELATION", "REGIME_CHANGE"}
     assert {item["date"] for item in expected} == {"2024-03-01"}
     assert generate_alerts([], 0.9, 0.9) == []
+    assert generate_latest_alerts([], 0.9, 0.9) == []
+
+
+@pytest.mark.parametrize("settings", [
+    {"volatility_quantile": 0.5, "correlation_quantile": 0.99, "minimum_history": 10, "regime_change_enabled": False},
+    {"volatility_quantile": 0.95, "correlation_quantile": 0.75, "minimum_history": 60, "regime_change_enabled": True},
+])
+def test_latest_alerts_match_history_with_custom_rules_and_missing_values(settings):
+    states = sample_states()
+    states[0]["features"]["correlation"] = None
+    states[1]["features"]["volatility"] = float("nan")
+    states[2]["features"]["correlation"] = float("nan")
+    states[-2]["features"]["volatility"] = None
+    expected = [asdict(item) for item in generate_alerts(states, **settings, rule_version="rules-equivalence")]
+    incremental = []
+    for index in range(len(states)):
+        current = generate_latest_alerts(states[:index + 1], **settings, rule_version="rules-equivalence")
+        assert all(item.date == states[index]["date"] for item in current)
+        incremental.extend(asdict(item) for item in current)
+
+    assert incremental == expected
 
 
 class FakeFeatureClient:

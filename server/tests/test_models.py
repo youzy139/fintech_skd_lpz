@@ -71,6 +71,22 @@ def test_single_output_day_matches_full_feature_history_exactly():
     pd.testing.assert_frame_equal(daily, full.loc[[event_day]], check_exact=True, check_freq=False)
 
 
+def test_output_suffix_with_irregular_assets_matches_full_feature_history_exactly():
+    dates = pd.bdate_range("2024-01-01", periods=120)
+    rng = np.random.default_rng(20261210)
+    prices = []
+    for position, name in enumerate(("A", "B", "C")):
+        keep = np.ones(len(dates), dtype=bool)
+        keep[position + 5::11 + position] = False
+        values = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, len(dates))))
+        prices.append(asset(name, values[keep], dates[keep]))
+    full = build_market_features(prices, 20, 60, "2024-01-01")
+    output_start = full.index[-15]
+    actual = build_market_features(prices, 20, 60, "2024-01-01", output_start.strftime("%Y-%m-%d"))
+    expected = full.loc[full.index >= output_start]
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True, check_freq=False)
+
+
 def model() -> WalkForwardRegimeModel:
     return WalkForwardRegimeModel(80, 120, 20, 3, 42)
 

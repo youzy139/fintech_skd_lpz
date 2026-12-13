@@ -45,15 +45,25 @@ def average_correlation(returns: pd.DataFrame, window: int, start: pd.Timestamp)
 def build_features_from_panels(close: pd.DataFrame, returns: pd.DataFrame, volatility_window: int, momentum_window: int, analysis_start: str, output_start: str | None = None) -> pd.DataFrame:
     start = pd.Timestamp(analysis_start)
     market_return = returns.mean(axis=1, skipna=True)
-    momentum_by_asset = close / close.shift(momentum_window) - 1
+    volatility = market_return.rolling(volatility_window).std() * np.sqrt(252)
+    sample_count = returns.notna().sum(axis=1)
     trend_by_asset = close / close.rolling(volatility_window).mean() - 1
+    if output_start:
+        # Momentum at the output suffix only needs its own shift lookback.
+        # Keep rolling mean/std on the full index: pandas can otherwise differ
+        # by a few ULPs and change the fitted model input or displayed trend.
+        output_position = close.index.searchsorted(pd.Timestamp(output_start), side="left")
+        tail_start = max(0, output_position - max(volatility_window, momentum_window))
+        close = close.iloc[tail_start:]
+        returns = returns.iloc[tail_start:]
+    momentum_by_asset = close / close.shift(momentum_window) - 1
     features = pd.DataFrame(
         {
             "market_return": market_return,
-            "volatility": market_return.rolling(volatility_window).std() * np.sqrt(252),
+            "volatility": volatility,
             "momentum": momentum_by_asset.mean(axis=1, skipna=True),
             "trend": trend_by_asset.mean(axis=1, skipna=True),
-            "sample_count": returns.notna().sum(axis=1),
+            "sample_count": sample_count,
         }
     )
     correlation_start = pd.Timestamp(output_start) if output_start else start - pd.Timedelta(days=120)

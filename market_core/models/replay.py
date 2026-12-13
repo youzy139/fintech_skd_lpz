@@ -9,7 +9,7 @@ import pandas as pd
 
 from market_core.domain.market import AssetSeries
 from market_core.domain.replay import ReplayDayInput, ReplayDayResult
-from market_core.models.alerts import generate_alerts
+from market_core.models.alerts import generate_latest_alerts
 from market_core.models.features import build_features_from_panels, build_price_panels
 from market_core.models.regime import REGIME_IDENTITY, WalkForwardRegimeModel, WalkForwardRegimeSession
 
@@ -90,8 +90,8 @@ class HistoricalMarketReplay:
             state = self.model_session.predict_latest(self.features)
             if state is not None:
                 self.states.append(state)
-        alerts = generate_alerts(self.states, self.alert_settings["volatility_quantile"], self.alert_settings["correlation_quantile"])
-        daily_alerts = tuple(asdict(item) for item in alerts if item.date == batch.event_date.isoformat())
+        alerts = generate_latest_alerts(self.states, self.alert_settings["volatility_quantile"], self.alert_settings["correlation_quantile"]) if state is not None else []
+        daily_alerts = tuple(asdict(item) for item in alerts)
         observed_dates = [item.frame["date"].min() for item in self.history if not item.frame.empty]
         return ReplayDayResult(
             event_time=batch.event_date.isoformat(),

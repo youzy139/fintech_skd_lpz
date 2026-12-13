@@ -1,8 +1,10 @@
 # MarketLens 项目接手关键词
 
-更新日期：2026-12-13。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
+更新日期：2026-12-14。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-13 当前发布基线为 v0.6.29 测试版：完成 P6-05 文本时间审查和 `context-time-v1` 防护，新闻、脱敏指标、研究摘要和社媒继续排除在核心判断之外。独立候选后端 **387 项通过、0 项跳过、分支覆盖率 81.75%**，前端 **20 文件／83 项**、Node 22 干净安装审计 0 漏洞、652 模块生产构建、完整前后端镜像和两套 Compose 配置通过。准确代码提交与标签均为 `3b405c3d5b44f8782378e9fb7d8960e364c25a0b`，工作流 `49117903648` 第一次运行五项 CI 均成功。先读 `docs/releases/v0.6.29.md` 与 `docs/p6-text-time-acceptance-2026-12-13.md`。
+2026-12-14 当前整理批次为 v0.6.30 测试版：最新状态预警复用同一规则实现，回放只在产生新状态时计算预警，动量与相关性按 `output_start` 精确裁剪；1000ms 检查点与最小暂停调参全部排除。专项 43 项、Flink/Kafka 契约 17 项、完整后端 **389 项通过、1 项跳过、分支覆盖率 81.79%**，两套 Compose、八处版本声明和 `git diff --check` 通过。用户明确授权升版和本地提交，未授权推送或创建/移动标签；Node 22、前端、E2E、Java 和 Docker 留待 P1。先读 `docs/releases/v0.6.30.md`。
+
+2026-12-13 此前发布基线为 v0.6.29 测试版：完成 P6-05 文本时间审查和 `context-time-v1` 防护，新闻、脱敏指标、研究摘要和社媒继续排除在核心判断之外。独立候选后端 **387 项通过、0 项跳过、分支覆盖率 81.75%**，前端 **20 文件／83 项**、Node 22 干净安装审计 0 漏洞、652 模块生产构建、完整前后端镜像和两套 Compose 配置通过。准确代码提交与标签均为 `3b405c3d5b44f8782378e9fb7d8960e364c25a0b`，工作流 `49117903648` 第一次运行五项 CI 均成功。先读 `docs/releases/v0.6.29.md` 与 `docs/p6-text-time-acceptance-2026-12-13.md`。
 
 P6-06 纯文档职责审查已提交：冻结 `flink-python-responsibility-v1`，后端 Flink／Kafka 契约 17 项通过；本地 Java 复验停在 Maven 依赖准备阶段，没有本批 Java 通过结果。工程职责审查已完成，竞赛方对混合实现的可追溯认可仍缺，详见 `docs/p6-flink-responsibility-2026-12-13.md`。
 
@@ -25,9 +27,9 @@ P6-06 纯文档职责审查已提交：冻结 `flink-python-responsibility-v1`�
 ## 1. 可直接复制给接手模型
 
 ```text
-你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.29.md、docs/p6-text-time-acceptance-2026-12-13.md、docs/p6-flink-responsibility-2026-12-13.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
+你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.30.md、docs/releases/v0.6.29.md、docs/p6-flink-responsibility-2026-12-13.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前发布基线是 v0.6.29 测试版：P6-05 文本时间审查和 context-time-v1 防护已完成，独立候选后端 387 项、0 项跳过、分支覆盖率 81.75%，前端 83 项、Node 22 构建和两套 Compose 配置通过；准确提交 3b405c3d5b44f8782378e9fb7d8960e364c25a0b 的工作流 49117903648 第一次运行五项 CI 均成功。P6-06 纯文档职责审查已提交：Java 只负责窗口、去重、迟到和容错，金融特征、状态和规则只由 Python 计算；后端 Flink／Kafka 契约 17 项通过，本地 Java 复验因 Maven 依赖准备停滞而未完成。竞赛方对混合实现的可追溯认可仍缺，不能写成统一要求已满足。此前 v0.6.28 的 P6-04 生命周期九项隔离检查和 v0.6.27 的 P6-03 全量来源质量已完成，历史结果不替代后续候选复验。
+当前整理批次是 v0.6.30 测试版：最新状态预警复用同一规则实现，回放只在产生新状态时计算预警，动量与相关性按 output_start 精确裁剪；1000ms 检查点与最小暂停调参全部排除。专项 43 项、Flink/Kafka 契约 17 项、完整后端 389 项通过、1 项跳过、分支覆盖率 81.79%，两套 Compose、八处版本声明和 git diff --check 通过。用户明确授权升版和本地提交，未授权推送或创建/移动标签；Node 22、前端、E2E、Java 和 Docker 留待 P1，2026-12-10 性能数字仅为历史测量。此前 v0.6.29 准确提交 3b405c3d5b44f8782378e9fb7d8960e364c25a0b 的工作流 49117903648 第一次运行五项 CI 均成功，该历史结果不替代当前批或候选复验。
 
 此前发布基线是 v0.6.26 测试版：受限资产账号前端只加载授权资产和序列，隐藏全市场入口，服务端权限策略不变。独立候选后端 363 项通过、1 项跳过、分支覆盖率 81.52%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建和官方审计 0 漏洞通过。准确业务镜像七组 API／存储检查及真实 Chrome 导出通过，500 行 CSV 与授权 API 序列逐行一致，P6-01／P6-02 已勾选。准确代码提交与标签均为 36171898af0e66c18e03ede6ce5ec06b55bb2b77；工作流 48554130306 第二次运行五项 CI 均成功。
 
