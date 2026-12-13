@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import logging
+from datetime import date
 from typing import Any, Collection
 
 from app.services.contracts import CatalogReader
 
 
+TIME_POLICY = {
+    "version": "context-time-v1",
+    "cutoff": "previous_state_date",
+    "contract_violation": "exclude_kind",
+    "expansion_requirement": "verified_published_at_and_timezone",
+}
 SOURCE_TYPES = {
     "calendar": "经济日历的 OccurDate 与 OccurTime；来源未提供时区",
     "publication": "公众号记录的来源日期；未提供具体时刻",
@@ -29,17 +36,41 @@ def _public_item(item: dict[str, Any], kind: str) -> dict[str, Any]:
         "source_date": item["event_date"],
         "source_time": occur_time if kind == "calendar" else None,
         "source_timestamp": f"{item['event_date']}T{occur_time}" if kind == "calendar" and occur_time else None,
+        "source_timezone": None,
+        "timezone_status": "not_provided",
         "time_basis": SOURCE_TYPES[kind],
     }
 
 
+def _canonical_date(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("背景证据日期缺失")
+    parsed = date.fromisoformat(value)
+    if parsed.isoformat() != value:
+        raise ValueError("背景证据日期不是规范 ISO 格式")
+    return value
+
+
+def _validated_page(page: dict[str, Any], kind: str, cutoff: str, expected_source: str | None) -> dict[str, Any]:
+    for item in page["items"]:
+        if item.get("kind") != kind:
+            raise ValueError("背景证据来源类型契约不一致")
+        if expected_source is not None and item.get("source_id") != expected_source:
+            raise ValueError("背景证据来源范围契约不一致")
+        if _canonical_date(item.get("event_date")) > cutoff:
+            raise ValueError("背景证据包含截止日之后的记录")
+    return page
+
+
 def _context_page(catalog: CatalogReader, kind: str, cutoff: str, limit: int, allowed_sources: Collection[str] | None) -> dict[str, Any]:
     if allowed_sources is None:
-        return catalog.list_records(None, None, cutoff, 0, limit, kind=kind)
+        page = catalog.list_records(None, None, cutoff, 0, limit, kind=kind)
+        return _validated_page(page, kind, cutoff, None)
     total = 0
     items: list[dict[str, Any]] = []
     for source_id in sorted(set(allowed_sources)):
         page = catalog.list_records(source_id, None, cutoff, 0, limit, kind=kind)
+        _validated_page(page, kind, cutoff, source_id)
         total += int(page["total"])
         items.extend(page["items"])
     items.sort(key=lambda item: (item["source_id"], -item["record_index"]))
@@ -52,7 +83,8 @@ def attach_context(evidence: dict[str, Any], catalog: CatalogReader | None, limi
     context: dict[str, Any] = {
         "cutoff_date": cutoff,
         "policy": "strictly_before_alert_date",
-        "description": "只读取预警日前一状态日已经存在的公开背景；不关联当天或未来记录，不用于改变状态与预警。",
+        "time_policy": TIME_POLICY,
+        "description": "只查询预警日前一状态日的公开背景，并再次核对返回项不晚于截止日；不用于改变状态与预警。",
         "sources": [],
         "excluded": EXCLUDED_TYPES,
         "source_scope": "all" if allowed_sources is None else "allowlist",
@@ -63,6 +95,16 @@ def attach_context(evidence: dict[str, Any], catalog: CatalogReader | None, limi
         context["status"] = "no_previous_state"
         evidence["context"] = context
         return evidence
+    try:
+        cutoff = _canonical_date(cutoff)
+        event_date = evidence.get("event_time")
+        if event_date is not None and cutoff >= _canonical_date(event_date):
+            raise ValueError("背景证据截止日必须早于预警日")
+    except ValueError:
+        context["status"] = "invalid_cutoff"
+        evidence["context"] = context
+        return evidence
+    context["cutoff_date"] = cutoff
     if catalog is None:
         context["status"] = "disabled"
         evidence["context"] = context

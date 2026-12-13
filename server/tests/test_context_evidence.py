@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from app.core.config import load_config
 from app.services.alert import AlertService
 from app.services.alert_rules import AlertRuleManager
@@ -45,10 +47,19 @@ def test_context_uses_only_previous_state_date_and_preserves_source_time(tmp_pat
     assert catalog.calls == [("calendar", "2024-02-29", 0, 6), ("publication", "2024-02-29", 0, 6)]
     assert evidence["context"]["cutoff_date"] == "2024-02-29"
     assert evidence["context"]["status"] == "ok"
+    assert evidence["context"]["time_policy"] == {
+        "version": "context-time-v1",
+        "cutoff": "previous_state_date",
+        "contract_violation": "exclude_kind",
+        "expansion_requirement": "verified_published_at_and_timezone",
+    }
     calendar, publication = evidence["context"]["sources"]
     assert calendar["items"][0]["source_timestamp"] == "2024-02-29T09:30"
     assert calendar["items"][0]["time_basis"].startswith("经济日历")
+    assert calendar["items"][0]["source_timezone"] is None
+    assert calendar["items"][0]["timezone_status"] == "not_provided"
     assert publication["items"][0]["source_timestamp"] is None
+    assert publication["items"][0]["timezone_status"] == "not_provided"
     assert {item["kind"] for item in evidence["context"]["excluded"]} == {"news", "indicator", "research", "social"}
     assert all(item["source_date"] < evidence["event_time"] for source in evidence["context"]["sources"] for item in source["items"])
     service.close()
@@ -111,3 +122,86 @@ def test_context_allowlist_never_queries_or_aggregates_other_sources():
     assert [item["record_id"] for item in calendar["items"]] == ["calendar-a:1", "calendar-b:1"]
     assert publication["total"] == 1
     assert [item["record_id"] for item in publication["items"]] == ["publication-a:1"]
+
+
+class InvalidContractCatalog(FakeCatalog):
+    def __init__(self, field, value):
+        super().__init__()
+        self.field = field
+        self.value = value
+
+    def list_records(self, source_id, query, date, offset, limit, kind=None, **kwargs):
+        page = super().list_records(source_id, query, date, offset, limit, kind=kind, **kwargs)
+        if kind == "calendar":
+            page["items"][0][self.field] = self.value
+        return page
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("event_date", "2024-03-01"),
+        ("event_date", "2024-02-30"),
+        ("event_date", "20240229"),
+        ("event_date", None),
+        ("kind", "news"),
+    ],
+    ids=["future", "invalid-day", "non-iso", "missing-date", "wrong-kind"],
+)
+def test_context_rejects_invalid_or_future_catalog_items(field, value):
+    catalog = InvalidContractCatalog(field, value)
+    evidence = attach_context(
+        {"event_time": "2024-03-01", "previous_state": {"date": "2024-02-29"}, "state": {"regime_id": 1}},
+        catalog,
+    )
+
+    assert evidence["state"] == {"regime_id": 1}
+    assert evidence["context"]["status"] == "degraded"
+    calendar, publication = evidence["context"]["sources"]
+    assert calendar == {"kind": "calendar", "status": "unavailable", "total": None, "items": []}
+    assert publication["status"] == "ok"
+    assert publication["items"]
+
+
+class ConfusedAllowlistCatalog(AllowlistCatalog):
+    def list_records(self, source_id, query, date, offset, limit, kind=None, **kwargs):
+        page = super().list_records(source_id, query, date, offset, limit, kind=kind, **kwargs)
+        if source_id == "calendar-a" and kind == "calendar":
+            page["items"][0]["source_id"] = "calendar-b"
+        return page
+
+
+def test_context_allowlist_rejects_records_from_another_source():
+    catalog = ConfusedAllowlistCatalog()
+    evidence = attach_context(
+        {"event_time": "2024-03-01", "previous_state": {"date": "2024-02-29"}},
+        catalog,
+        allowed_sources={"calendar-a"},
+    )
+
+    assert {call[0] for call in catalog.calls} == {"calendar-a"}
+    calendar, publication = evidence["context"]["sources"]
+    assert calendar["status"] == "unavailable"
+    assert calendar["items"] == []
+    assert publication["status"] == "ok"
+    assert publication["items"] == []
+
+
+@pytest.mark.parametrize(
+    ("cutoff", "event_time"),
+    [
+        ("2024-02-30", "2024-03-01"),
+        ("20240229", "2024-03-01"),
+        ("2024-03-01", "2024-03-01"),
+        ("2024-03-02", "2024-03-01"),
+        ("2024-02-29", "not-a-date"),
+    ],
+    ids=["invalid-cutoff", "non-iso-cutoff", "same-day", "future-cutoff", "invalid-alert-date"],
+)
+def test_context_invalid_cutoff_never_queries_catalog(cutoff, event_time):
+    catalog = FakeCatalog()
+    evidence = attach_context({"event_time": event_time, "previous_state": {"date": cutoff}}, catalog)
+
+    assert evidence["context"]["status"] == "invalid_cutoff"
+    assert evidence["context"]["sources"] == []
+    assert catalog.calls == []

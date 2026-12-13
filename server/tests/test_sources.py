@@ -27,6 +27,12 @@ def test_news_multiline_html_is_one_logical_record(tmp_path: Path):
     assert len(records) == 1
     assert records[0].event_date == "2024-01-02"
     assert "\n" in records[0].payload["column_3"]
+    assert records[0].payload["column_8"] == "1"
+    assert records[0].payload["column_9"] == "2"
+    assert records[0].payload["column_10"] == "2024-01-02"
+    assert set(records[0].payload) == {f"column_{index}" for index in range(1, 12)}
+    assert "published_at" not in records[0].payload
+    assert "timezone" not in records[0].payload
 
 
 def test_social_event_date_is_normalized_without_changing_raw_value(tmp_path: Path):
