@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="470" viewBox="0 0 1200 470">
+  <rect width="1200" height="470" fill="#ffffff"/>
+  <style>
+    text{font-family:'Microsoft YaHei','Noto Sans CJK SC',sans-serif;fill:#253b38;text-anchor:middle}
+    .title{font-size:25px;font-weight:700}.label{font-size:20px;font-weight:600}.small{font-size:16px}.box{fill:#f3f7f4;stroke:#7b9b8d;stroke-width:2}.core{fill:#eaf2ed;stroke:#39745f;stroke-width:2.5}.line{stroke:#557568;stroke-width:2;fill:none;marker-end:url(#arrow)}
+  </style>
+  <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#557568"/></marker></defs>
+  <text x="600" y="35" class="title">数据发布与业务计算分开核对，回放只读事件日及此前数据</text>
+  <text x="60" y="80" class="label">数据发布</text>
+  <g><rect x="35" y="105" width="180" height="80" class="box"/><text x="125" y="138" class="label">只读原始文件</text><text x="125" y="165" class="small">保留来源与事件时间</text></g>
+  <g><rect x="265" y="105" width="180" height="80" class="box"/><text x="355" y="138" class="label">解析与质量检查</text><text x="355" y="165" class="small">计数 · 缺失 · 摘要</text></g>
+  <g><rect x="495" y="105" width="180" height="80" class="box"/><text x="585" y="138" class="label">暂存与对象归档</text><text x="585" y="165" class="small">SQLite · MySQL · MinIO</text></g>
+  <g><rect x="725" y="105" width="180" height="80" class="box"/><text x="815" y="138" class="label">ClickHouse 新代次</text><text x="815" y="165" class="small">内容摘要与计数核对</text></g>
+  <g><rect x="955" y="105" width="180" height="80" class="box"/><text x="1045" y="138" class="label">切换发布指针</text><text x="1045" y="165" class="small">失败保留旧代次</text></g>
+  <path d="M215 145 H260 M445 145 H490 M675 145 H720 M905 145 H950" class="line"/>
+  <text x="60" y="250" class="label">研究计算</text>
+  <g><rect x="35" y="275" width="180" height="88" class="box"/><text x="125" y="310" class="label">事件日行情</text><text x="125" y="338" class="small">不得读取未来数据</text></g>
+  <g><rect x="265" y="275" width="180" height="88" class="box"/><text x="355" y="310" class="label">三通道输入</text><text x="355" y="338" class="small">local · Kafka · Flink</text></g>
+  <g><rect x="495" y="275" width="180" height="88" class="core"/><text x="585" y="310" class="label">统一 Python 模型</text><text x="585" y="338" class="small">特征 · 状态 · 规则</text></g>
+  <g><rect x="725" y="275" width="180" height="88" class="box"/><text x="815" y="310" class="label">会话与逐日结果</text><text x="815" y="338" class="small">持久化 · 序列 · 恢复</text></g>
+  <g><rect x="955" y="275" width="180" height="88" class="box"/><text x="1045" y="310" class="label">REST / WebSocket</text><text x="1045" y="338" class="small">页面 · 推送 · 断线补拉</text></g>
+  <path d="M215 319 H260 M445 319 H490 M675 319 H720 M905 319 H950" class="line"/>
+  <text x="600" y="425" class="small">当前只有多资产行情进入核心状态模型；经济日历与公众号仅按前一状态日提供背景证据</text>
+</svg>

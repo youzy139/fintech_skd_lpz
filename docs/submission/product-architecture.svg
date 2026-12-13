@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500">
+  <rect width="1200" height="500" fill="#ffffff"/>
+  <style>
+    text{font-family:'Microsoft YaHei','Noto Sans CJK SC',sans-serif;fill:#253b38;text-anchor:middle}
+    .title{font-size:25px;font-weight:700}.label{font-size:22px;font-weight:600}.small{font-size:18px}.box{fill:#f3f7f4;stroke:#7b9b8d;stroke-width:2}.line{stroke:#557568;stroke-width:2;fill:none;marker-end:url(#arrow)}
+  </style>
+  <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#557568"/></marker></defs>
+  <text x="600" y="38" class="title">三类用户围绕同一套可复核研究闭环工作</text>
+  <g><rect x="80" y="70" width="290" height="72" class="box"/><text x="225" y="103" class="label">研究人员</text><text x="225" y="129" class="small">发现市场环境变化</text></g>
+  <g><rect x="455" y="70" width="290" height="72" class="box"/><text x="600" y="103" class="label">分析员</text><text x="600" y="129" class="small">复核特征、规则与回放</text></g>
+  <g><rect x="830" y="70" width="290" height="72" class="box"/><text x="975" y="103" class="label">管理员</text><text x="975" y="129" class="small">治理数据、账号与规则</text></g>
+  <path d="M225 142 V180 M600 142 V180 M975 142 V180 M225 180 H975 M600 180 V205" class="line"/>
+  <rect x="160" y="210" width="880" height="64" class="box"/><text x="600" y="250" class="label">MarketLens 统一研究工作台</text>
+  <path d="M600 274 V305 M115 305 H1085 M115 305 V325 M308 305 V325 M500 305 V325 M692 305 V325 M884 305 V325 M1085 305 V325" class="line"/>
+  <g><rect x="40" y="330" width="150" height="72" class="box"/><text x="115" y="374" class="label">市场总览</text></g>
+  <g><rect x="233" y="330" width="150" height="72" class="box"/><text x="308" y="374" class="label">状态特征</text></g>
+  <g><rect x="425" y="330" width="150" height="72" class="box"/><text x="500" y="374" class="label">预警证据</text></g>
+  <g><rect x="617" y="330" width="150" height="72" class="box"/><text x="692" y="374" class="label">历史回放</text></g>
+  <g><rect x="809" y="330" width="150" height="72" class="box"/><text x="884" y="374" class="label">数据中心</text></g>
+  <g><rect x="1010" y="330" width="150" height="72" class="box"/><text x="1085" y="374" class="label">系统治理</text></g>
+  <text x="600" y="455" class="small">数值由数学模型计算 · 预警由确定性规则生成 · 页面只展示真实 API · 不提供买卖指令</text>
+</svg>
