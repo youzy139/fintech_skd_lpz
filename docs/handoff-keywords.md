@@ -1,8 +1,10 @@
 # MarketLens 项目接手关键词
 
-更新日期：2026-12-10。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
+更新日期：2026-12-13。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-10 当前发布基线为 v0.6.27 测试版：完成 P6-03 全量来源质量，真实 1,046 文件、1,556,492 条记录在 SQLite 与 ClickHouse active 中逐文件内容一致，问题 0。文件内精确重复、非法日期、资产重复日期均为 0；40 条无日期是资产目录，WTI 原油一条非正 close 保留原值并由收益计算排除。独立候选后端 373 项通过、0 项跳过、分支覆盖率 81.66%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建、干净安装审计 0 漏洞和两套 Compose 配置通过。先读 `docs/releases/v0.6.27.md` 与 `docs/p6-source-quality-acceptance-2026-12-10.md`。准确提交和远端 CI 以发布补记为准；下一步 P6-04 生命周期。
+2026-12-13 当前发布基线为 v0.6.28 测试版：完成 P6-04 生命周期，真实 MinIO、临时 SQLite 和合成来源的 9 项检查通过，250 条审计归档 150、在线保留 100、恢复 250，统计重算、上传失败保护、派生删除和原始合成文件保全通过。真实演练使用既有 `0.6.26` 业务容器，只复制当前驱动执行，不是本版准确镜像验收。专项 6 项通过；此前完整工作区后端 379 项、分支覆盖率 81.70% 包含其他未提交改动，独立候选后端 **376 项通过、0 项跳过、分支覆盖率 81.67%**，前端 **20 文件／83 项**、Node 22 干净安装审计 0 漏洞、652 模块生产构建和两套 Compose 配置通过，完整镜像结果以发布说明为准。未读取或修改赛题原始文件，未删除正式数据，未启用生产自动删除。先读 `docs/releases/v0.6.28.md` 与 `docs/p6-lifecycle-acceptance-2026-12-10.md`。准确提交和远端 CI 以发布补记为准，下一步 P6-05 文本时间审查。
+
+2026-12-10 此前发布基线为 v0.6.27 测试版：完成 P6-03 全量来源质量，真实 1,046 文件、1,556,492 条记录在 SQLite 与 ClickHouse active 中逐文件内容一致，问题 0。文件内精确重复、非法日期、资产重复日期均为 0；40 条无日期是资产目录，WTI 原油一条非正 close 保留原值并由收益计算排除。独立候选后端 373 项通过、0 项跳过、分支覆盖率 81.66%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建、干净安装审计 0 漏洞和两套 Compose 配置通过。准确提交 `33488c8b8b6f3ff3b287d2764f39f5f762770969` 的工作流 `48567406226` 五项远端 CI 均已成功。先读 `docs/releases/v0.6.27.md` 与 `docs/p6-source-quality-acceptance-2026-12-10.md`。
 
 2026-12-10 此前发布基线为 v0.6.26 测试版：受限资产账号前端只加载授权资产和序列，隐藏全市场入口，服务端权限策略不变。独立候选后端 363 项通过、1 项跳过、分支覆盖率 81.52%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建和官方审计 0 漏洞通过。准确业务镜像七组 API／存储检查及真实 Chrome 导出通过，500 行 CSV 与授权 API 序列逐行一致，P6-01／P6-02 已勾选。准确代码提交与标签均为 `36171898af0e66c18e03ede6ce5ec06b55bb2b77`；工作流 `48554130306` 第二次重跑后五项均成功。先读 `docs/releases/v0.6.26.md` 与 `docs/p6-security-acceptance-2026-12-10.md`。
 
@@ -19,9 +21,9 @@
 ## 1. 可直接复制给接手模型
 
 ```text
-你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.27.md、docs/releases/v0.6.26.md、docs/p6-source-quality-acceptance-2026-12-10.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
+你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.28.md、docs/releases/v0.6.27.md、docs/p6-source-quality-acceptance-2026-12-10.md、docs/p6-lifecycle-acceptance-2026-12-10.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前发布基线是 v0.6.27 测试版：真实 1,046 文件、1,556,492 条记录的 SQLite 暂存与 ClickHouse active 逐文件内容一致，问题 0；文件内精确重复、非法事件日期和资产重复日期均为 0。40 条无日期记录全部是代码目录，WTI 原油 2020-04-20 的非正 close -13.1 保留原值且由收益计算排除。独立候选后端 373 项通过、0 项跳过、分支覆盖率 81.66%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建、干净安装审计 0 漏洞和两套 Compose 配置通过。全量报告在 server/data/candidate-v0.9.0/evidence/source-quality-acceptance-p6-03-transactional.json，详见 docs/releases/v0.6.27.md 和 docs/p6-source-quality-acceptance-2026-12-10.md。准确提交和远端 CI 以发布补记为准。下一步 P6-04 生命周期，不混入其他未提交改动。
+当前发布基线是 v0.6.28 测试版：P6-04 真实 MinIO 九项隔离检查通过，250 条合成审计归档 150、在线 100、恢复 250，专项 6 项通过，报告为 server/data/lifecycle-audits/p6-04-lifecycle-2026-12-10.json；真实演练使用既有 0.6.26 业务容器，只复制当前驱动执行，不是本版准确镜像验收。此前完整工作区后端 379 项、分支覆盖率 81.70% 包含其他未提交改动，独立候选结果以 docs/releases/v0.6.28.md 为准。未读取或修改原始赛题文件，未启用生产自动删除，下一步 P6-05 文本时间审查，不混入其他未提交改动。此前 v0.6.27 的真实 1,046 文件、1,556,492 条记录在 SQLite 暂存与 ClickHouse active 中逐文件内容一致，问题 0；独立候选后端 373 项、0 项跳过、分支覆盖率 81.66%，前端 83 项、Node 22 构建、完整前后端 Docker 构建和两套 Compose 配置通过。准确提交 33488c8b8b6f3ff3b287d2764f39f5f762770969 的工作流 48567406226 五项 CI 均成功，详见 docs/releases/v0.6.27.md 和 docs/p6-source-quality-acceptance-2026-12-10.md。
 
 此前发布基线是 v0.6.26 测试版：受限资产账号前端只加载授权资产和序列，隐藏全市场入口，服务端权限策略不变。独立候选后端 363 项通过、1 项跳过、分支覆盖率 81.52%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建和官方审计 0 漏洞通过。准确业务镜像七组 API／存储检查及真实 Chrome 导出通过，500 行 CSV 与授权 API 序列逐行一致，P6-01／P6-02 已勾选。准确代码提交与标签均为 36171898af0e66c18e03ede6ce5ec06b55bb2b77；工作流 48554130306 第二次运行五项 CI 均成功。
 
@@ -112,7 +114,7 @@
 - **真实 Nginx 生产页面和移动端截图已复核 / 冷/热性能、慢 CPU、慢网络和公网仍待复验**
 - **干净源码、空卷 Compose 和 Savepoint 故障恢复已验 / 完整分布式升级回退与候选部署仍待完成**
 - **真实金融事件标注、独立复核、episode 回测和误报报告 / 不得自动生成标注**
-- **生命周期执行、全量来源质量、文本发布时间核实 / 未核实文本不得进入核心判断**
+- **P6-03 全量来源质量与 P6-04 生命周期已完成 / 文本发布时间核实仍未完成，未核实文本不得进入核心判断**
 - **Flink 实时特征职责的可追溯确认 / 团队信息、竞赛 PDF、MP4 和最终提交回执**
 
 ## 3. 常用复核命令
