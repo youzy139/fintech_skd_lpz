@@ -20,6 +20,11 @@ server/data/
 .coverage
 htmlcov/
 
+# Local delivery and video build artifacts
+.delivery-build/
+.video-build/
+deliverables/
+
 # Frontend and Java builds
 web/node_modules/
 web/dist/

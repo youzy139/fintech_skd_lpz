@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="650" viewBox="0 0 1000 650">
+  <rect width="1000" height="650" fill="#ffffff"/>
+  <style>
+    text{font-family:'Microsoft YaHei','Noto Sans CJK SC',sans-serif;fill:#253b38;text-anchor:middle}
+    .title{font-size:23px;font-weight:700}
+    .panel-title{font-size:15px;font-weight:700}
+    .entity{font-size:14px;font-weight:700}
+    .field{font-size:11px}
+    .label{font-size:10.5px;fill:#526860}
+    .note{font-size:10.5px;fill:#526860}
+    .box{fill:#f3f7f4;stroke:#7b9b8d;stroke-width:1.6}
+    .core{fill:#eaf2ed;stroke:#39745f;stroke-width:1.8}
+    .panel{fill:#fbfdfb;stroke:#cddbd2;stroke-width:1.4}
+    .line{stroke:#557568;stroke-width:1.5;fill:none;marker-end:url(#arrow)}
+  </style>
+  <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L0,8 L8,4 z" fill="#557568"/></marker></defs>
+  <text x="500" y="32" class="title">数据实体关系：来源血缘、会话结果与运行治理</text>
+
+  <rect x="20" y="50" width="462" height="525" rx="6" class="panel"/>
+  <rect x="518" y="50" width="462" height="525" rx="6" class="panel"/>
+  <text x="251" y="78" class="panel-title">来源与目录（按来源代次发布）</text>
+  <text x="749" y="78" class="panel-title">会话、身份与规则（SQLite）</text>
+
+  <g>
+    <rect x="40" y="98" width="175" height="74" class="box"/>
+    <text x="127" y="121" class="entity">source_files</text>
+    <text x="127" y="141" class="field">id · kind · path</text>
+    <text x="127" y="159" class="field">status · record_count</text>
+  </g>
+  <g>
+    <rect x="287" y="98" width="175" height="74" class="box"/>
+    <text x="374" y="121" class="entity">source_records</text>
+    <text x="374" y="141" class="field">source_id + record_index</text>
+    <text x="374" y="159" class="field">event_date · payload_json</text>
+  </g>
+  <g>
+    <rect x="40" y="223" width="175" height="74" class="box"/>
+    <text x="127" y="246" class="entity">import_batches</text>
+    <text x="127" y="266" class="field">id · source_id</text>
+    <text x="127" y="284" class="field">status · 批次统计</text>
+  </g>
+  <g>
+    <rect x="287" y="223" width="175" height="74" class="box"/>
+    <text x="374" y="246" class="entity">source_record_tags</text>
+    <text x="374" y="266" class="field">source_id + record_index</text>
+    <text x="374" y="284" class="field">tag</text>
+  </g>
+  <g>
+    <rect x="40" y="348" width="175" height="74" class="box"/>
+    <text x="127" y="371" class="entity">source_objects</text>
+    <text x="127" y="391" class="field">id · source_id</text>
+    <text x="127" y="409" class="field">bucket_name · object_key</text>
+  </g>
+  <g>
+    <rect x="287" y="348" width="175" height="74" class="box"/>
+    <text x="374" y="371" class="entity">source_daily_stats</text>
+    <text x="374" y="391" class="field">source_fields（字段非空统计）</text>
+    <text x="374" y="409" class="field">source_files 的派生证据</text>
+  </g>
+
+  <path d="M215 135 H287" class="line"/>
+  <text x="251" y="128" class="label">contains</text>
+  <path d="M127 172 V223" class="line"/>
+  <text x="171" y="203" class="label">imports</text>
+  <path d="M374 172 V223" class="line"/>
+  <text x="420" y="203" class="label">classifies</text>
+  <path d="M40 145 H31 V385 H40" class="line"/>
+  <text x="62" y="330" class="label">archives</text>
+  <path d="M215 160 H250 V330 H374 V348" class="line"/>
+  <text x="300" y="323" class="label">aggregates</text>
+
+  <text x="251" y="470" class="note">存储落点：SQLite 暂存/本地目录 · MySQL 元数据 · MinIO 原始对象 · ClickHouse 生效视图</text>
+  <text x="251" y="492" class="note">来源记录以 (source_id, record_index) 标识，来源 ID、记录序号与内容摘要贯通血缘</text>
+  <text x="251" y="520" class="note">发布指针只在内容摘要与数量核对后更新；旧代次清理与跨库备份由治理流程另行处理</text>
+
+  <g>
+    <rect x="538" y="98" width="175" height="74" class="box"/>
+    <text x="625" y="121" class="entity">replay_sessions</text>
+    <text x="625" y="141" class="field">id · run_id · status</text>
+    <text x="625" y="159" class="field">position · recovery_state</text>
+  </g>
+  <g>
+    <rect x="785" y="98" width="175" height="74" class="box"/>
+    <text x="872" y="121" class="entity">replay_results</text>
+    <text x="872" y="141" class="field">session_id + sequence</text>
+    <text x="872" y="159" class="field">event_date · result_json</text>
+  </g>
+  <g>
+    <rect x="538" y="223" width="175" height="74" class="box"/>
+    <text x="625" y="246" class="entity">replay_operations</text>
+    <text x="625" y="266" class="field">session_id · action</text>
+    <text x="625" y="284" class="field">idempotency_key</text>
+  </g>
+  <g>
+    <rect x="785" y="223" width="175" height="74" class="box"/>
+    <text x="872" y="246" class="entity">replay_owners</text>
+    <text x="872" y="266" class="field">session_id · 租约</text>
+    <text x="872" y="284" class="field">租约到期后作业清理</text>
+  </g>
+  <g>
+    <rect x="538" y="348" width="175" height="74" class="box"/>
+    <text x="625" y="371" class="entity">auth_users</text>
+    <text x="625" y="391" class="field">username · role · domains</text>
+    <text x="625" y="409" class="field">password（强哈希）</text>
+  </g>
+  <g>
+    <rect x="785" y="348" width="175" height="74" class="box"/>
+    <text x="872" y="371" class="entity">auth_sessions</text>
+    <text x="872" y="391" class="field">令牌会话与吊销</text>
+    <text x="872" y="409" class="field">版本与过期状态</text>
+  </g>
+  <g>
+    <rect x="538" y="473" width="175" height="74" class="box"/>
+    <text x="625" y="496" class="entity">alert_rule_versions</text>
+    <text x="625" y="516" class="field">version · settings_json</text>
+    <text x="625" y="534" class="field">created_by</text>
+  </g>
+  <g>
+    <rect x="785" y="473" width="175" height="74" class="box"/>
+    <text x="872" y="496" class="entity">alert_rule_state</text>
+    <text x="872" y="516" class="field">当前激活规则版本</text>
+    <text x="872" y="534" class="field">规则变更重建历史视图</text>
+  </g>
+
+  <path d="M713 135 H785" class="line"/>
+  <text x="749" y="128" class="label">sequences</text>
+  <path d="M625 172 V223" class="line"/>
+  <text x="670" y="203" class="label">deduplicates</text>
+  <path d="M690 172 L785 245" class="line"/>
+  <text x="749" y="203" class="label">leases</text>
+  <path d="M713 385 H785" class="line"/>
+  <text x="749" y="378" class="label">signs in</text>
+  <path d="M713 510 H785" class="line"/>
+  <text x="749" y="503" class="label">activates</text>
+
+  <text x="749" y="566" class="note">audit / workspaces 等按身份库权限保存</text>
+
+  <text x="500" y="606" class="note">连线只表示应用逻辑关联，不代表跨库外键或分布式事务；来源目录、原始对象、会话结果、身份与规则分布在不同存储。</text>
+  <text x="500" y="626" class="note">research_workspaces 按用户名保存筛选与观察列表，不是行情或模型事实源；已保存回放结果不因规则变更而改写。</text>
+</svg>
