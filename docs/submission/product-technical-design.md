@@ -166,9 +166,9 @@ StandardScaler、PCA、KMeans 只拟合市场收益、波动率、动量和相�
 | WebSocket | /ws/replay/{session_id} 推送真实快照和增量结果，断线按序列补拉 |
 | OpenAPI | /docs 与 /openapi.json，由 FastAPI 生成 |
 
-候选准确提交的 P1 回归记录：完整后端 389 项通过、1 项跳过，分支统计总体覆盖率 81.79%；Node 22.14.0 容器干净安装 183 包、官方审计 0 漏洞、Vitest 20 文件／83 项、652 模块生产构建通过；固定 5174/18000 的 Chrome E2E 1 项通过（宿主机 Node 24，未冒充 Node 22）。项目 `flink/Dockerfile` 因 Maven Central 依赖传输失败，未进入 JUnit、Shade JAR 或镜像阶段；证据索引因此保持 `complete=false`。准确提交 SHA、原始日志和索引以 `docs/v0.9.0-candidate-acceptance-checklist.md` 及被 Git 忽略的 `server/data/candidate-v0.9.0/` 证据为准，不以本稿代替复验。
+候选准确提交 `a1b2faf6527869610a53971e1edaaed6e540185d` 的 P1 回归记录（2026-12-15）：完整后端 389 项通过、1 项跳过，分支统计总体覆盖率 81.79%；Node 22.14.0 容器干净安装 183 包、官方审计 0 漏洞、Vitest 20 文件／83 项、652 模块生产构建通过；固定 5174/18000 的 Chrome E2E 1 项通过（宿主机 Node 24，未冒充 Node 22）；两套 Compose 配置通过；项目 `flink/Dockerfile` 以 300 秒有界包装完成，6 项 Java 测试通过并成功构建 Shade JAR 与镜像；证据索引 `complete=true`。原始日志、命令和 SHA-256 保存在被 Git 忽略的 `server/data/candidate-v0.9.0/` 证据目录，准确提交 SHA 与索引以 `docs/v0.9.0-candidate-acceptance-checklist.md` 为准，不以本稿代替复验。
 
-v0.6.29 准确发布提交的五项远端 CI 已成功；v0.6.30 与候选准确提交的标签、推送和远端 CI 以 Git 与 CI 的实际运行记录为准，不能用历史结果替代。最终候选提交必须逐项核对 backend、frontend、browser-e2e、flink、containers 五项状态。
+v0.6.29 准确发布提交的五项远端 CI 已成功；`v0.6.30` 标签指向 `1772a83` 并已推送。候选准确提交 `a1b2faf` 的 `MarketLens CI` 运行 `49340019468`（第 1 次运行）中 backend、frontend、browser-e2e、flink、containers 五项均成功。候选的 P2 全新卷、全量导入、三通道、升级回退与故障矩阵未在该提交重新执行，不能用历史结果替代。
 
 2026-12-06 已完成全新卷 up --build、全量导入、首次管理员、Nginx 与三业务服务验收；另一全新卷完成三通道、普通 down 后恢复和 Redis 故障专项。预置管理员追加后没有重跑完整空卷，最终源码仍需候选版完整复验。
 
