@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
+from aiokafka import TopicPartition
 
 from app.services.flink import FlinkJobManager, FlinkReplayPipeline
 from app.services.kafka import KafkaReplayPipeline
@@ -88,6 +90,60 @@ def test_job_stop_returns_savepoint_location():
     assert asyncio.run(manager.stop("job-1")) == "file:///savepoints/savepoint-1"
 
 
+def test_job_final_checkpoint_waits_until_completed(monkeypatch):
+    manager = FlinkJobManager(FLINK_SETTINGS)
+    polls = []
+
+    def request(path, payload=None, method=None):
+        if path == "/jobs/job-1":
+            return {"state": "RUNNING"}
+        if path == "/jobs/job-1/checkpoints":
+            assert method == "POST"
+            assert payload == {}
+            return {"request-id": "checkpoint-1"}
+        if path == "/jobs/job-1/checkpoints/checkpoint-1":
+            polls.append(path)
+            return {"status": {"id": "IN_PROGRESS" if len(polls) == 1 else "COMPLETED"}}
+        raise AssertionError((path, payload, method))
+
+    monkeypatch.setattr("app.services.flink.sleep", lambda _: None)
+    manager._request_sync = request
+    asyncio.run(manager.final_checkpoint("job-1"))
+    assert polls == ["/jobs/job-1/checkpoints/checkpoint-1", "/jobs/job-1/checkpoints/checkpoint-1"]
+
+
+def test_job_final_checkpoint_reports_failure():
+    manager = FlinkJobManager(FLINK_SETTINGS)
+
+    def request(path, payload=None, method=None):
+        if path == "/jobs/job-1":
+            return {"state": "RUNNING"}
+        if path == "/jobs/job-1/checkpoints":
+            return {"request-id": "checkpoint-1"}
+        if path == "/jobs/job-1/checkpoints/checkpoint-1":
+            return {"status": {"id": "FAILED"}}
+        raise AssertionError(path)
+
+    manager._request_sync = request
+    with pytest.raises(RuntimeError, match="最终 Checkpoint 失败"):
+        asyncio.run(manager.final_checkpoint("job-1"))
+
+
+def test_job_final_checkpoint_skips_terminal_job():
+    manager = FlinkJobManager(FLINK_SETTINGS)
+    calls = []
+
+    def request(path, payload=None, method=None):
+        calls.append((path, payload, method))
+        if path == "/jobs/job-1":
+            return {"state": "FINISHED"}
+        raise AssertionError(path)
+
+    manager._request_sync = request
+    asyncio.run(manager.final_checkpoint("job-1"))
+    assert calls == [("/jobs/job-1", None, None)]
+
+
 def test_pipeline_starts_job_before_kafka_and_stops_own_job(monkeypatch):
     events = []
 
@@ -99,6 +155,9 @@ def test_pipeline_starts_job_before_kafka_and_stops_own_job(monkeypatch):
             events.append(("job-start", session_id, run_id))
             return "job-1"
 
+        async def final_checkpoint(self, job_id):
+            events.append(("job-final-checkpoint", job_id))
+
         async def stop(self, job_id):
             events.append(("job-stop", job_id))
             return "file:///savepoint"
@@ -109,19 +168,96 @@ def test_pipeline_starts_job_before_kafka_and_stops_own_job(monkeypatch):
     async def kafka_close(self):
         events.append(("kafka-close",))
 
+    async def commit_wait(self):
+        events.append(("commit-wait",))
+
     monkeypatch.setattr(KafkaReplayPipeline, "start", kafka_start)
     monkeypatch.setattr(KafkaReplayPipeline, "close", kafka_close)
+    monkeypatch.setattr(FlinkReplayPipeline, "_wait_for_input_commits", commit_wait)
 
     async def scenario():
         pipeline = FlinkReplayPipeline("session", (date(2024, 1, 1),), None, KAFKA_SETTINGS, FLINK_SETTINGS)
         pipeline.jobs = Jobs()
         await pipeline.start()
+        pipeline.stats["produced_events"] = 1
+        pipeline.stats["consumed_events"] = 1
         await pipeline.close()
         assert pipeline.savepoint_path == "file:///savepoint"
 
     asyncio.run(scenario())
     assert events[0][:2] == ("job-start", "session")
-    assert events[1:] == [("kafka-start",), ("kafka-close",), ("job-stop", "job-1")]
+    assert events[1:] == [
+        ("kafka-start",),
+        ("kafka-close",),
+        ("job-final-checkpoint", "job-1"),
+        ("commit-wait",),
+        ("job-stop", "job-1"),
+    ]
+
+
+def test_pipeline_stops_job_after_final_checkpoint_failure(monkeypatch):
+    events = []
+
+    class Jobs:
+        async def final_checkpoint(self, job_id):
+            events.append(("job-final-checkpoint", job_id))
+            raise RuntimeError("最终 Checkpoint 失败")
+
+        async def stop(self, job_id):
+            events.append(("job-stop", job_id))
+            return "file:///savepoint"
+
+    async def kafka_close(self):
+        events.append(("kafka-close",))
+
+    monkeypatch.setattr(KafkaReplayPipeline, "close", kafka_close)
+
+    async def scenario():
+        pipeline = FlinkReplayPipeline("session", (date(2024, 1, 1),), None, KAFKA_SETTINGS, FLINK_SETTINGS)
+        pipeline.jobs = Jobs()
+        pipeline.flink_job_id = "job-1"
+        pipeline.stats["produced_events"] = 1
+        pipeline.stats["consumed_events"] = 1
+        with pytest.raises(RuntimeError, match="最终 Checkpoint 失败"):
+            await pipeline.close()
+        assert pipeline.savepoint_path == "file:///savepoint"
+
+    asyncio.run(scenario())
+    assert events == [
+        ("kafka-close",),
+        ("job-final-checkpoint", "job-1"),
+        ("job-stop", "job-1"),
+    ]
+
+
+def test_flink_pipeline_waits_for_committed_input_offsets(monkeypatch):
+    created = []
+
+    class Admin:
+        def __init__(self, **kwargs):
+            assert kwargs == {"bootstrap_servers": "kafka:9092"}
+            self.calls = 0
+            self.closed = False
+            created.append(self)
+
+        async def start(self):
+            pass
+
+        async def list_consumer_group_offsets(self, group_id):
+            assert group_id == "marketlens-flink-run-1"
+            self.calls += 1
+            return {TopicPartition("input", 0): SimpleNamespace(offset=1 if self.calls == 1 else 2)}
+
+        async def close(self):
+            self.closed = True
+
+    monkeypatch.setattr("app.services.flink.AIOKafkaAdminClient", Admin)
+    pipeline = FlinkReplayPipeline("session", (date(2024, 1, 1),), None, KAFKA_SETTINGS, FLINK_SETTINGS)
+    pipeline.run_id = "run-1"
+    pipeline.produced_next_offsets = {TopicPartition("input", 0): 2}
+    asyncio.run(pipeline._wait_for_input_commits())
+    assert created[0].calls == 2
+    assert created[0].closed is True
 
 
 def test_stale_job_cleanup_is_scoped_to_the_exact_session_and_run():

@@ -7,6 +7,8 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from aiokafka.admin import AIOKafkaAdminClient
+
 from app.services.kafka import KafkaReplayPipeline
 
 
@@ -119,11 +121,34 @@ class FlinkJobManager:
             sleep(0.25)
         raise TimeoutError("等待 Flink Savepoint 停止超时")
 
+    def _final_checkpoint_sync(self, job_id: str) -> None:
+        state = self._request_sync(f"/jobs/{job_id}").get("state")
+        if state in {"CANCELED", "FAILED", "FINISHED"}:
+            return
+        response = self._request_sync(f"/jobs/{job_id}/checkpoints", {}, "POST")
+        trigger_id = response.get("request-id")
+        if not trigger_id:
+            raise RuntimeError("Flink 最终 Checkpoint 未返回 trigger id")
+        deadline = monotonic() + int(self.settings.get("job_stop_timeout_ms", 60000)) / 1000
+        while monotonic() < deadline:
+            result = self._request_sync(f"/jobs/{job_id}/checkpoints/{trigger_id}")
+            status = result.get("status")
+            status_id = status.get("id") if isinstance(status, dict) else status
+            if status_id == "COMPLETED":
+                return
+            if status_id == "FAILED":
+                raise RuntimeError("Flink 最终 Checkpoint 失败")
+            sleep(0.25)
+        raise TimeoutError("等待 Flink 最终 Checkpoint 超时")
+
     async def start(self, session_id: str, run_id: str, kafka: dict[str, Any], savepoint_path: str | None = None) -> str:
         return await asyncio.to_thread(self._start_sync, session_id, run_id, kafka, savepoint_path)
 
     async def stop(self, job_id: str) -> str | None:
         return await asyncio.to_thread(self._stop_sync, job_id)
+
+    async def final_checkpoint(self, job_id: str) -> None:
+        await asyncio.to_thread(self._final_checkpoint_sync, job_id)
 
     async def stop_stale(self, session_id: str, run_id: str) -> list[dict[str, Any]]:
         return await asyncio.to_thread(self._stop_stale_sync, session_id, run_id)
@@ -170,11 +195,40 @@ class FlinkReplayPipeline(KafkaReplayPipeline):
                 if self.flink_job_id:
                     await self.jobs.ensure_running(self.flink_job_id)
 
+    async def _wait_for_input_commits(self) -> None:
+        if not self.produced_next_offsets:
+            return
+        group_id = f"marketlens-flink-{self.run_id}"
+        admin = AIOKafkaAdminClient(bootstrap_servers=self.settings["bootstrap_servers"])
+        await admin.start()
+        deadline = monotonic() + int(self.jobs.settings.get("job_stop_timeout_ms", 60000)) / 1000
+        try:
+            while monotonic() < deadline:
+                committed = await admin.list_consumer_group_offsets(group_id)
+                if all(
+                    committed.get(partition) is not None and committed[partition].offset >= target
+                    for partition, target in self.produced_next_offsets.items()
+                ):
+                    return
+                await asyncio.sleep(0.25)
+            raise TimeoutError("等待 Flink 输入消费组提交最终位点超时")
+        finally:
+            await admin.close()
+
     async def close(self) -> None:
+        completed_input = (
+            self.stats.get("produced_events", 0) >= len(self.dates)
+            and self.stats.get("consumed_events", 0) >= len(self.dates)
+        )
         try:
             await super().close()
         finally:
             if self.flink_job_id:
-                started = monotonic()
-                self.savepoint_path = await self.jobs.stop(self.flink_job_id)
-                self.timing["job_stop_ms"] = (monotonic() - started) * 1000
+                try:
+                    if completed_input:
+                        await self.jobs.final_checkpoint(self.flink_job_id)
+                        await self._wait_for_input_commits()
+                finally:
+                    started = monotonic()
+                    self.savepoint_path = await self.jobs.stop(self.flink_job_id)
+                    self.timing["job_stop_ms"] = (monotonic() - started) * 1000

@@ -2,7 +2,9 @@
 
 更新日期：2026-12-15。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
-2026-12-15 当前整理批次为 v0.6.30 测试版：最新状态预警复用同一规则实现，回放只在产生新状态时计算预警，动量与相关性按 `output_start` 精确裁剪；1000ms 检查点与最小暂停调参全部排除。专项 43 项、Flink/Kafka 契约 17 项、完整后端 **389 项通过、1 项跳过、分支覆盖率 81.79%**，两套 Compose、八处版本声明和 `git diff --check` 通过。2026-12-15 按原验收标准复核材料，补齐 ER 图、存储分层与应用效果边界，恢复 P7-02 原要求；`v0.6.30` 标签已创建并推送。候选准确提交 `a1b2faf6527869610a53971e1edaaed6e540185d` 的 P1 全量通过（Node 22 前端 83 项与 652 模块构建、固定端口 Chrome E2E 1 项、两套 Compose、flink/Dockerfile 6 项 Java 测试与镜像构建），证据索引 `complete=true`；远端 CI 运行 `49340019468` 五项均成功。候选 P2 已于 2026-12-15 在唯一隔离项目和全新卷完成（证据索引 `complete=true`）。同日后续在唯一隔离项目 `marketlens-v090-p3-a1b2faf` 与全新卷上重跑 P3 剩余项：P3-01～P3-03 通过（v0.3.4 升级样本、v0.6.24/v0.6.25/a1b2faf 升级兼容、四类事实源冷备份与独立项目回退），P3-07 慢消费者、连接租约和全局回放容量通过，但 Kafka/Flink backlog 因 Flink 输入消费组最终 offset 未提交（原始/业务数据 LAG=12）失败，P3-07 保持未勾选、P3 未整体关闭，P3 剩余项索引与合并 P3 索引均 `complete=false`。先读 `docs/releases/v0.6.30.md` 与 `docs/v0.9.0-candidate-acceptance-checklist.md`。
+2026-12-15 当前整理批次为 v0.7.0 测试版：用户要求升版并授权修改 Flink 作业关闭路径及服务端调用、新增回归测试。正常完成的 Flink 回放现在在 Savepoint 停止前触发并等待最终 Checkpoint，并等待输入消费组 `marketlens-flink-{run_id}` 的已提交位点覆盖本运行输入；最终 Checkpoint 或位点提交失败会使回放关闭失败但仍执行停止清理，暂停、租约丢失等未完成关闭保持原语义。本批实际验证为 Flink/Kafka 专项 22 项、完整后端 **394 项通过、1 项跳过、分支覆盖率 81.81%**，Node 22.14.0 前端 83 项与 652 模块构建、固定端口 Chrome E2E 1 项、两套 Compose、本地 Java 6 项和八处版本声明通过。未运行真实 Kafka/Flink 候选复验；用户已授权本地提交 `0.7.0`、创建并推送 `0.7.0` 标签，P3-07 仍未勾选，需新候选重新冻结并重跑 P1/P2/P3。先读 `docs/releases/v0.7.0.md` 与 `docs/v0.9.0-candidate-acceptance-checklist.md`。
+
+此前 v0.6.30 测试版与候选 `a1b2faf6527869610a53971e1edaaed6e540185d` 的 P1、P2 与 P3-01～P3-06 已有证据，远端 CI 运行 `49340019468` 五项成功；P3-07 因 Flink 输入消费组最终 offset 未提交（原始/业务数据 LAG=12）失败，仍保持未勾选、P3 未整体关闭，P3 剩余项索引与合并 P3 索引均 `complete=false`。旧证据保留，但不能替代本批修复后的新候选复验。详见 `docs/releases/v0.6.30.md`。
 
 2026-12-13 此前发布基线为 v0.6.29 测试版：完成 P6-05 文本时间审查和 `context-time-v1` 防护，新闻、脱敏指标、研究摘要和社媒继续排除在核心判断之外。独立候选后端 **387 项通过、0 项跳过、分支覆盖率 81.75%**，前端 **20 文件／83 项**、Node 22 干净安装审计 0 漏洞、652 模块生产构建、完整前后端镜像和两套 Compose 配置通过。准确代码提交与标签均为 `3b405c3d5b44f8782378e9fb7d8960e364c25a0b`，工作流 `49117903648` 第一次运行五项 CI 均成功。先读 `docs/releases/v0.6.29.md` 与 `docs/p6-text-time-acceptance-2026-12-13.md`。
 
@@ -27,9 +29,9 @@ P6-06 纯文档职责审查已提交：冻结 `flink-python-responsibility-v1`�
 ## 1. 可直接复制给接手模型
 
 ```text
-你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.6.30.md、docs/releases/v0.6.29.md、docs/p6-flink-responsibility-2026-12-13.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
+你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.7.0.md、docs/releases/v0.6.30.md、docs/releases/v0.6.29.md、docs/p6-flink-responsibility-2026-12-13.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前整理批次是 v0.6.30 测试版：最新状态预警复用同一规则实现，回放只在产生新状态时计算预警，动量与相关性按 output_start 精确裁剪；1000ms 检查点与最小暂停调参全部排除。专项 43 项、Flink/Kafka 契约 17 项、完整后端 389 项通过、1 项跳过、分支覆盖率 81.79%，两套 Compose、八处版本声明和 git diff --check 通过。2026-12-15 按原验收标准复核材料，补齐 ER 图、存储分层与应用效果边界，恢复 P7-02 原要求；v0.6.30 标签已创建并推送。候选准确提交 a1b2faf6527869610a53971e1edaaed6e540185d 的 P1 全量通过（Node 22 前端 83 项与 652 模块构建、固定端口 Chrome E2E 1 项、两套 Compose、flink/Dockerfile 6 项 Java 测试与镜像构建），证据索引 complete=true；远端 CI 运行 49340019468 五项均成功。候选 P2 已于 2026-12-15 在唯一隔离项目和全新卷完成（证据索引 complete=true）。同日后续在唯一隔离项目 marketlens-v090-p3-a1b2faf 与全新卷上重跑 P3 剩余项：P3-01～P3-03 通过，P3-07 慢消费者、连接租约和全局回放容量通过，但 Kafka/Flink backlog 因 Flink 输入消费组最终 offset 未提交（原始/业务数据 LAG=12）失败，P3-07 保持未勾选、P3 未整体关闭，P3 剩余项与合并 P3 索引均 complete=false。2026-12-10 性能数字仅为历史测量。此前 v0.6.29 准确提交 3b405c3d5b44f8782378e9fb7d8960e364c25a0b 的工作流 49117903648 第一次运行五项 CI 均成功，该历史结果不替代当前批或候选复验。
+当前整理批次是 v0.7.0 测试版：用户要求升版并授权修改 Flink 作业关闭路径及服务端调用、新增回归测试。正常完成的 Flink 回放在 Savepoint 停止前触发并等待最终 Checkpoint，再等待输入消费组 marketlens-flink-{run_id} 的已提交位点覆盖本运行输入；最终 Checkpoint 或位点提交失败会使回放关闭失败但仍执行停止清理，暂停、租约丢失等未完成关闭保持原语义。本批实际验证：Flink/Kafka 专项 22 项、完整后端 394 项通过、1 项跳过、分支覆盖率 81.81%，Node 22.14.0 前端 83 项与 652 模块构建、固定端口 Chrome E2E 1 项、两套 Compose、本地 Java 6 项和八处版本声明通过。未运行真实 Kafka/Flink 候选复验；用户已授权本地提交 0.7.0、创建并推送 0.7.0 标签，P3-07 仍未勾选，需新候选重新冻结并重跑 P1/P2/P3。此前 v0.6.30 候选 a1b2faf 的 P1、P2 与 P3-01～P3-06 已有证据，P3-07 因 Flink 输入消费组最终 offset 未提交（原始/业务数据 LAG=12）失败，P3 未整体关闭；旧证据不能替代新候选。2026-12-10 性能数字仅为历史测量。此前 v0.6.29 准确提交 3b405c3d5b44f8782378e9fb7d8960e364c25a0b 的工作流 49117903648 第一次运行五项 CI 均成功，该历史结果不替代当前批或候选复验。
 
 此前发布基线是 v0.6.26 测试版：受限资产账号前端只加载授权资产和序列，隐藏全市场入口，服务端权限策略不变。独立候选后端 363 项通过、1 项跳过、分支覆盖率 81.52%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建和官方审计 0 漏洞通过。准确业务镜像七组 API／存储检查及真实 Chrome 导出通过，500 行 CSV 与授权 API 序列逐行一致，P6-01／P6-02 已勾选。准确代码提交与标签均为 36171898af0e66c18e03ede6ce5ec06b55bb2b77；工作流 48554130306 第二次运行五项 CI 均成功。
 
@@ -115,10 +117,10 @@ P6-06 纯文档职责审查已提交：冻结 `flink-python-responsibility-v1`�
 
 ### 下阶段强制缺口
 
-- **API 客户端冷轮次与 p95 / 混合读写 / 持续吞吐 / 端到端 / 资源矩阵；候选 P3-07 慢消费者、连接租约和全局回放容量已通过，但 Kafka/Flink backlog 因 Flink 输入消费组最终 offset 未提交（原始/业务数据 LAG=12）失败，未通过；均不代表性能达标**
+- **API 客户端冷轮次与 p95 / 混合读写 / 持续吞吐 / 端到端 / 资源矩阵；候选 P3-07 的慢消费者、连接租约和全局回放容量已通过，Kafka/Flink backlog 旧失败记录保留；v0.7.0 已本地修复关闭路径并通过单元回归，真实候选复验未跑，P3-07 仍未勾选；均不代表性能达标**
 - **Redis 热特征 <10ms / 合成单 Redis 已测并通过 / 真实缓存损坏、TTL 和 Redis 停止已验 / 多进程、多节点与性能仍待复验**
 - **真实 Nginx 生产页面和移动端截图已复核 / 冷/热性能、慢 CPU、慢网络和公网仍待复验**
-- **干净源码、空卷 Compose 和 Savepoint 故障恢复已验 / P3-01～P3-03 升级、四类事实源冷备份与独立项目回退已在新隔离项目通过 / P3-07 backlog 与候选部署、正式版复验仍待完成**
+- **干净源码、空卷 Compose 和 Savepoint 故障恢复已验 / P3-01～P3-03 升级、四类事实源冷备份与独立项目回退已在新隔离项目通过 / P3-07 backlog 仍需在新候选上真实复验，候选部署与正式版复验仍待完成**
 - **真实金融事件标注、独立复核、episode 回测和误报报告 / 不得自动生成标注**
 - **P6-03～P6-05 来源质量、生命周期和文本时间审查已完成 / 未核实文本不得进入核心判断，新输入仍须时间核验与消融**
 - **Flink 与 Python 工程职责已冻结 / Java 不另写金融算法 / 竞赛方对混合实现的可追溯认可仍缺，正式版合规继续阻塞**
