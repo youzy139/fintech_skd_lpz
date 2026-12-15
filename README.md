@@ -2,7 +2,9 @@
 
 2026 年上海科技大学第一届金融科技竞赛参赛项目，产品名 MarketLens。
 
-当前整理批次：**v0.7.0 测试版**，修复 Flink 正常完成路径在 Savepoint 停止前未完成最终 Checkpoint 和输入消费组位点提交的问题。正常完成的 Flink 回放现在先触发并等待最终 Checkpoint，确认输入消费组 `marketlens-flink-{run_id}` 已提交本运行全部输入（含 end-of-input），再执行 Savepoint 停止；最终 Checkpoint 或位点提交失败会使回放关闭失败，但仍清理活动作业。暂停、租约丢失等未完成关闭保持原语义。八处版本声明已同步为 `0.7.0`。本批实际验证：Flink/Kafka 专项 22 项、完整后端 **394 项通过、1 项跳过、分支覆盖率 81.81%**，Node 22.14.0 前端 83 项与 652 模块构建、固定端口 Chrome E2E 1 项、两套 Compose 和本地 Java 6 项通过，详见 [v0.7.0 发布说明](docs/releases/v0.7.0.md)。用户已授权本地提交 `0.7.0`、创建并推送 `0.7.0` 标签；本批未运行真实 Kafka/Flink 候选复验，P3-07 保持未勾选，需重新冻结候选并重跑受影响 P1/P2/P3。
+**当前候选复验（2026-12-15）：** `v0.7.0` 提交 `fb53abf12bc720d713d44901e6d2019c6db31fd4` 已重新冻结候选，并完成 P1、P2、P3-01～P3-07 全流程真实验收；远端 [MarketLens CI 运行 49541592374](https://github.com/youzy139/fintech_skd_lpz/actions/runs/49541592374) 第 1 次运行五项均成功。P3-01～P3-03 升级/备份/回退、P3-04～P3-06 故障矩阵和真实 Nginx/Kafka/Flink 的 P3-07 backlog 均通过，输入消费组最终原始/业务 LAG 均为 0；P3-07 已勾选，P3 整体关闭。P4/P5/P6/P7 未关闭项仍阻塞 `v1.0.0`；旧 `a1b2faf` 失败证据保留。详见 [候选验收清单](docs/v0.9.0-candidate-acceptance-checklist.md)。
+
+当前整理批次：**v0.7.0 测试版**，修复 Flink 正常完成路径在 Savepoint 停止前未完成最终 Checkpoint 和输入消费组位点提交的问题。正常完成的 Flink 回放现在先触发并等待最终 Checkpoint，确认输入消费组 `marketlens-flink-{run_id}` 已提交本运行全部输入（含 end-of-input），再执行 Savepoint 停止；最终 Checkpoint 或位点提交失败会使回放关闭失败，但仍清理活动作业。暂停、租约丢失等未完成关闭保持原语义。八处版本声明已同步为 `0.7.0`。本批实际验证：Flink/Kafka 专项 22 项、完整后端 **394 项通过、1 项跳过、分支覆盖率 81.81%**，Node 22.14.0 前端 83 项与 652 模块构建、固定端口 Chrome E2E 1 项、两套 Compose 和本地 Java 6 项通过，详见 [v0.7.0 发布说明](docs/releases/v0.7.0.md)。用户已授权本地提交 `0.7.0`、创建并推送 `0.7.0` 标签；上述为 v0.7.0 开发批次的本地回归；2026-12-15 已在提交 `fb53abf` 上完成候选重新冻结、P1/P2/P3 与 P3-07 真实复验，当前结论见上段和 [候选验收清单](docs/v0.9.0-candidate-acceptance-checklist.md)。
 
 此前 v0.6.30 测试版与候选 `a1b2faf6527869610a53971e1edaaed6e540185d` 的 P1、P2 与 P3-01～P3-06 已有证据，远端 CI 运行 `49340019468` 五项成功；P3-07 因 Flink 输入消费组最终 offset 未提交（原始/业务数据 LAG=12）失败，仍保持未勾选、P3 未整体关闭，P3 剩余项与合并 P3 索引均为 `complete=false`。旧候选证据保留，但不能替代本批修复后的新候选复验。详见 [候选验收清单](docs/v0.9.0-candidate-acceptance-checklist.md)和 [v0.6.30 发布说明](docs/releases/v0.6.30.md)。P4/P5/P6/P7 与正式版阻塞项仍待完成，历史性能数字不是本批复测。
 

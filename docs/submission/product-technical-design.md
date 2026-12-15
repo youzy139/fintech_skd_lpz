@@ -170,6 +170,8 @@ StandardScaler、PCA、KMeans 只拟合市场收益、波动率、动量和相�
 
 v0.6.29 准确发布提交的五项远端 CI 已成功；`v0.6.30` 标签指向 `1772a83` 并已推送。候选准确提交 `a1b2faf` 的 `MarketLens CI` 运行 `49340019468`（第 1 次运行）中 backend、frontend、browser-e2e、flink、containers 五项均成功。候选的 P2 全新卷、全量导入、三通道、升级回退与故障矩阵未在该提交重新执行，不能用历史结果替代。
 
+2026-12-15 随后以准确提交 `fb53abf12bc720d713d44901e6d2019c6db31fd4` 重新冻结 `v0.7.0` 候选：远端 `MarketLens CI` 运行 `49541592374` 第 1 次运行五项均成功；本次在新项目和新卷上完成 P2、P3-01～P3-03、P3-04～P3-06 与 P3-07 复验。真实 Nginx、Kafka 与 Flink 的 11 日 backlog 通过，输入消费组最终原始/业务 LAG 均为 0，Savepoint、作业终态和结果完整性检查通过，P3-07 已勾选；P1/P2/P3 证据索引均 `complete=true`。旧 `a1b2faf` 失败证据保留，P4/P5/P6/P7 未关闭项继续阻塞 `v1.0.0`。逐项结果以 `docs/v0.9.0-candidate-acceptance-checklist.md` 和对应证据索引为准。
+
 2026-12-06 已完成全新卷 up --build、全量导入、首次管理员、Nginx 与三业务服务验收；另一全新卷完成三通道、普通 down 后恢复和 Redis 故障专项。预置管理员追加后没有重跑完整空卷，最终源码仍需候选版完整复验。
 
 ---
