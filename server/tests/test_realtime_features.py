@@ -1,0 +1,91 @@
+import asyncio
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+from aiokafka import TopicPartition
+
+from market_core.domain.events import MarketDayEvent
+from server.benchmarks.realtime_features import (
+    BenchmarkJob, SESSION, check_drained, competition_days, finish_job, reference, verify_features,
+    verify_window, workload,
+)
+
+
+def test_only_explicit_feature_job_changes_arguments():
+    manager = BenchmarkJob(dict(rest_url="http://unused", output_topic="output", late_topic="late",
+                                checkpoint_interval_ms=5000, checkpoint_dir="checkpoints", features=False))
+    kafka = dict(topic="input", bootstrap_servers="kafka")
+    baseline = manager._program_args(SESSION, "run", kafka)
+    assert "5000" in baseline and "--benchmarkFeatures" not in baseline
+    manager.settings["features"] = True
+    assert manager._program_args(SESSION, "run", kafka) == baseline + ["--benchmarkFeatures", "true"]
+
+
+def test_reference_matches_model_and_excludes_invalid_pairs():
+    rows, complete = reference([workload(i, 4) for i in range(100)])
+    assert complete == 20
+    assert [rows[i]["sample_count"] for i in (0, 1, 5, 6, 8, 9, 10)] == [0, 4, 3, 3, 3, 3, 4]
+    verify_features({"market_return": None, "sample_count": 0, "volatility": None}, rows[0])
+    for key, bad in (("market_return", None), ("sample_count", -1), ("volatility", float("nan"))):
+        with pytest.raises(ValueError):
+            verify_features({**rows[20], key: bad}, rows[20])
+
+
+def test_window_rejects_wrong_run_modified_values_and_wrong_bounds():
+    event = MarketDayEvent.from_batch(SESSION, "r", workload(0, 3)).to_dict()
+    start = (date(2000, 1, 1) - date(1970, 1, 1)).days * 86400000
+    result = dict(event, window_start=start, window_end=start + 86400000, asset_count=3, input_records=3)
+    verify_window(result, event)
+    for change in (dict(run_id="other"), dict(window_end=start), dict(payload={"observations": []})):
+        with pytest.raises(ValueError):
+            verify_window({**result, **change}, event)
+
+
+def test_final_checkpoint_and_offset_barrier_include_control():
+    calls = []
+
+    class Manager:
+        async def ensure_running(self, job):
+            calls.append("running")
+
+        async def final_checkpoint(self, job):
+            calls.append("checkpoint")
+
+    class Admin:
+        async def list_consumer_group_offsets(self, group):
+            calls.append(group)
+            return {TopicPartition("source", 0): SimpleNamespace(offset=len(calls))}
+
+    stages = {}
+    asyncio.run(finish_job(Manager(), "j", Admin(), "r", "source", 4, stages))
+    assert calls == ["running", "checkpoint", "marketlens-flink-r", "marketlens-flink-r"]
+    assert stages["input_committed"] == stages["input_target"] == 4
+
+
+def test_drain_rejects_extra_committed_messages():
+    class Consumer:
+        async def end_offsets(self, partitions):
+            return {partitions[0]: 2}
+
+        async def getmany(self, timeout_ms):
+            return {"output": ["unexpected"]}
+
+    with pytest.raises(ValueError, match="extra"):
+        asyncio.run(check_drained(Consumer(), ["output"]))
+
+
+def test_real_input_filters_yields_and_aligns_by_price_dates(tmp_path):
+    root = tmp_path / "目标资产价格变量"
+    root.mkdir()
+    (root / "代码对照.csv").write_text(
+        "状态,名称,大类,Wind代码,字段,交易日历,起始,结束,条数\n"
+        "ok,price,test,C,close,all,2020-01-01,2020-01-03,2\n"
+        "ok,rate,test,R,yield,all,2020-01-02,2020-01-02,1\n", encoding="utf8")
+    (root / "price.csv").write_text("date,close\n2020-01-01,5\n2020-01-03,-13.1\n", encoding="utf8")
+    (root / "rate.csv").write_text("date,yield\n2020-01-02,2\n", encoding="utf8")
+    batches = competition_days(tmp_path, date(2020, 1, 2), 1)
+    assert batches[0].event_date == date(2020, 1, 3)
+    assert [(o.code, o.value) for o in batches[0].observations] == [("C", -13.1)]
+    with pytest.raises(ValueError, match="not enough"):
+        competition_days(tmp_path, date(2020, 1, 2), 2)

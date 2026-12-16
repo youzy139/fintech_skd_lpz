@@ -199,6 +199,8 @@ LLM 不得直接修改原始行情、特征、状态标签、已触发预警或�
 
 ### Flink v0.3.2 窗口与容错
 
+**v0.7.2 测试版**　[独立实时计算基准](realtime-features.md)通过专用主题验证 Flink 收盘价特征。生产回放仍用 Python，P4 和 P6-06 保持开放。代码对照为 v0.7.1（d03ef40），完整候选证据仍绑定 fb53abf。
+
 - `flink/` 是独立 Java 17 源码和 Maven 工程，运行环境为 Flink 2.2.1 + Kafka Connector 5.0.0，不改变 `market_core` 的算法边界。
 - 每次 `run_id` 由后端通过 Flink REST 启动独立作业和消费者组。source 先过滤当前会话与运行，再分配事件时间和水位线，避免其他历史回放或旧控制事件推进本运行的时间。后端等待作业进入 RUNNING 且首个检查点完成后才生产行情，防止 latest 位点尚未建立时丢失首日。
 - Kafka source 使用事件时间和最多 2 天乱序的水位线，1d 滚动事件时间窗口按 `session_id + run_id + event_date` 分组，允许迟到 2 天，更晚事件写入 `marketlens.replay.late.v1`。不同频率或没有观测的资产日期不补齐。

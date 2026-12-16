@@ -92,7 +92,14 @@ public class DailyWindowJob {
                 .sideOutputLateData(lateEvents)
                 .process(new DailyDedupWindow(dedupCacheEntries)).uid("daily-dedup-window");
 
-        DataStream<String> output = windows.map(new JsonMapper()).uid("window-json");
+        DataStream<String> output;
+        if (params.getBoolean("benchmarkFeatures", false)) {
+            BenchmarkCloseFeatures.requireIsolated(sessionId, runId, inputTopic, outputTopic, lateTopic);
+            output = windows.keyBy(event -> event.runId)
+                    .map(new BenchmarkCloseFeatures()).uid("rt-close-features-v1");
+        } else {
+            output = windows.map(new JsonMapper()).uid("window-json");
+        }
         output.sinkTo(kafkaSink(brokers, outputTopic, "marketlens-day-window-v1-" + runId + "-")).uid("window-sink");
         windows.getSideOutput(lateEvents)
                 .map(new JsonMapper()).uid("late-json")
