@@ -151,6 +151,56 @@ async def check_drained(consumer, partitions):
                 return {part.topic: ends[part] for part in partitions}
 
 
+def burst_plan(days, count, interval, hint):
+    if count == 1 and not hint:
+        return [(0, days, 0.0)]
+    if not 2 <= count <= min(days // 8, 100) or not 5 <= interval <= 60:
+        raise ValueError("require 2..100 bursts, at least 8 days each and interval of 5..60s")
+    return [(i * days // count, (i + 1) * days // count, i * interval) for i in range(count)]
+
+
+def eligible_counts(batches, plan):
+    # Window end is midnight after the event. With two days of allowed
+    # disorder, the first qualifying observation is at least three days later.
+    from bisect import bisect_right
+    dates = [batch.event_date for batch in batches]
+    return [len(dates) if end == len(dates) else bisect_right(dates, dates[end - 1] - timedelta(days=3))
+            for _, end, _ in plan]
+
+
+def window_delays(batches, sent, control_sent, received):
+    next_day = 0
+    waiting, remaining = [], []
+    for index, batch in enumerate(batches):
+        threshold = batch.event_date + timedelta(days=3)
+        while next_day < len(batches) and batches[next_day].event_date < threshold:
+            next_day += 1
+        eligible = sent[next_day] if next_day < len(sent) else control_sent
+        if received[index] < eligible:
+            raise ValueError("window visible before qualifying event")
+        waiting.append((eligible - sent[index]) * 1000)
+        remaining.append((received[index] - eligible) * 1000)
+    return distribution(waiting), distribution(remaining)
+
+
+async def run_bursts(plan, counts, produce, manager, job, verified, hint, records):
+    start = monotonic()
+    for (begin, end, delay), eligible in zip(plan, counts, strict=True):
+        await asyncio.sleep(max(0, start + delay - monotonic()))
+        record = dict(begin=begin, end=end, start_lag_ms=(monotonic() - start - delay) * 1000)
+        records.append(record)
+        target = await produce(begin, end)
+        # Three trailing daily windows can still be waiting for a later watermark.
+        record["eligible"] = eligible
+        if hint:
+            await asyncio.sleep(0.5)
+            if verified() < eligible:
+                await manager.ensure_running(job)
+                record["requested_at"] = monotonic()
+                await manager.request_output_checkpoint(job)
+    return target
+
+
 async def measure(args, report, log):
     run = report["run"]
     topics = [f"marketlens.rt.{run}.{suffix}" for suffix in ("input", "output", "late")]
@@ -171,6 +221,7 @@ async def measure(args, report, log):
     report["workload_sha256"] = sha256(repr(batches).encode()).hexdigest()
     partitions = [TopicPartition(topic, 0) for topic in (output, late)]
     sent, received, ack, results = [], [], [], []
+    plan = burst_plan(args.days, args.bursts, args.burst_interval, args.output_hint)
     events = []
     producer = AIOKafkaProducer(bootstrap_servers=BROKER, acks="all", enable_idempotence=True)
     consumer = AIOKafkaConsumer(bootstrap_servers=BROKER, group_id=None, isolation_level="read_committed",
@@ -210,6 +261,7 @@ async def measure(args, report, log):
         if end == len(batches):
             control = MarketDayEvent.end_of_input(SESSION, run, batches[-1].event_date).to_dict()
             control["source"] = origin
+            report["control_sent"] = monotonic()
             meta = await producer.send_and_wait(source, json.dumps(control).encode())
             report["control_ack"] = monotonic()
         return meta.offset + 1
@@ -235,8 +287,14 @@ async def measure(args, report, log):
                 stages.update(job=job, ready_ms=(monotonic() - started) * 1000)
                 try:
                     paced = (end - begin) / args.days_per_second if args.days_per_second else 0
-                    async with asyncio.timeout(120 + paced):
-                        target = await produce(begin, end)
+                    async with asyncio.timeout(120 + paced + plan[-1][2]):
+                        if args.bursts > 1:
+                            report["bursts"] = []
+                            target = await run_bursts(plan, eligible_counts(batches, plan), produce, manager, job,
+                                                      lambda: report["verified_days"],
+                                                      args.output_hint, report["bursts"])
+                        else:
+                            target = await produce(begin, end)
                         if end == args.days:
                             await reader
                         else:
@@ -244,6 +302,9 @@ async def measure(args, report, log):
                             while len(received) < end - 3:
                                 await asyncio.sleep(0.05)
                     await finish_job(manager, job, admin, run, source, target, stages)
+                    if args.bursts > 1:
+                        stats = await asyncio.to_thread(manager._request_sync, f"/jobs/{job}/checkpoints")
+                        stages["checkpoint_counts"] = stats["counts"]
                 finally:
                     stop = monotonic()
                     resume = await manager.stop(job)
@@ -252,6 +313,15 @@ async def measure(args, report, log):
                     raise RuntimeError("missing Savepoint")
         report["output_end_offsets"] = await check_drained(consumer, partitions)
     elapsed = received[-1] - sent[0]
+    if args.bursts > 1:
+        for item in report["bursts"]:
+            first = item["begin"]
+            item["first_ms"] = (received[first] - sent[first]) * 1000
+            item["eligible_ms"] = (received[item["eligible"] - 1] - sent[first]) * 1000
+            item["last_ms"] = (received[item["end"] - 1] - sent[first]) * 1000
+        report["warm_first_ms"] = distribution([b["first_ms"] for b in report["bursts"][1:]])
+        report["wait_for_input_ms"], report["eligible_to_visible_ms"] = window_delays(
+            batches, sent, report["control_sent"], received)
     report.update(send_span_s=sent[-1] - sent[0], elapsed_s=elapsed,
                   drain_s=received[-1] - report["control_ack"],
                   observations_per_s=report["observations"] / elapsed, windows_per_s=args.days / elapsed,
@@ -284,7 +354,16 @@ def main():
     mode.add_argument("--features", action="store_true", help="v0.7.2 three-column benchmark")
     mode.add_argument("--full-features", action="store_true", help="also compute momentum, trend and correlation")
     parser.add_argument("--restore", action="store_true")
+    parser.add_argument("--bursts", type=int, default=1, help="consecutive bursts in a single resident job")
+    parser.add_argument("--burst-interval", type=float, default=6.5, help="seconds between scheduled burst starts")
+    parser.add_argument("--output-hint", action="store_true", help="one optional checkpoint request per stalled burst")
     args = parser.parse_args()
+    if args.bursts != 1 and (args.restore or args.days_per_second or not args.full_features):
+        parser.error("bursts require --full-features without restore or pacing")
+    try:
+        burst_plan(args.days, args.bursts, args.burst_interval, args.output_hint)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not args.real_start and args.assets is None:
         args.assets = 40
     if not 8 <= args.days <= 20000 or (args.assets is not None and not 3 <= args.assets <= 500) or args.days_per_second < 0:

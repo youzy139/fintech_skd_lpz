@@ -7,8 +7,8 @@ from aiokafka import TopicPartition
 
 from market_core.domain.events import MarketDayEvent
 from server.benchmarks.realtime_features import (
-    BenchmarkJob, SESSION, check_drained, competition_days, finish_job, reference, verify_features,
-    verify_window, workload,
+    BenchmarkJob, SESSION, burst_plan, check_drained, competition_days, finish_job, reference, run_bursts, verify_features,
+    eligible_counts, verify_window, window_delays, workload,
 )
 
 
@@ -22,6 +22,50 @@ def test_only_explicit_feature_job_changes_arguments():
     assert manager._program_args(SESSION, "run", kafka) == baseline + ["--benchmarkFeatures", "true"]
     manager.settings.update(features=False, full_features=True)
     assert manager._program_args(SESSION, "run", kafka) == baseline + ["--benchmarkFullFeatures", "true"]
+
+
+@pytest.mark.parametrize("args", [(8, 1, 6, True), (15, 2, 6, False), (16, 2, 1, True), (100, 0, 6, False)])
+def test_rejects_invalid_burst_schedule(args):
+    with pytest.raises(ValueError):
+        burst_plan(*args)
+
+
+def test_resident_hints_skip_open_windows_and_keep_final_target(monkeypatch):
+    plan = burst_plan(25, 3, 6.5, True)
+    assert plan == [(0, 8, 0), (8, 16, 6.5), (16, 25, 13)]
+    calls = []
+    records = []
+    counts = iter([5, 12, 24])
+
+    async def sleep(delay):
+        assert delay >= 0
+
+    async def produce(begin, end):
+        calls.append((begin, end))
+        return end + (end == 25)
+
+    class Manager:
+        async def ensure_running(self, job):
+            assert job == "resident"
+
+        async def request_output_checkpoint(self, job):
+            calls.append(job)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    eligible = eligible_counts([workload(i, 4) for i in range(25)], plan)
+    result = asyncio.run(run_bursts(plan, eligible, produce, Manager(), "resident", lambda: next(counts), True, records))
+    assert result == 26
+    assert calls == [(0, 8), (8, 16), "resident", (16, 25), "resident"]
+    assert [row["eligible"] for row in records] == [5, 13, 25]
+
+
+def test_event_time_gaps_and_trailing_control_use_the_first_qualifying_send():
+    batches = [workload(i, 3) for i in (0, 1, 4, 5)]
+    assert eligible_counts(batches, [(0, 3, 0), (3, 4, 6)]) == [2, 4]
+    wait, visible = window_delays(batches, [0, 1, 4, 5], 6, [5, 5, 7, 7])
+    assert wait["max"] == 4000 and visible["max"] == 1000
+    with pytest.raises(ValueError, match="before"):
+        window_delays(batches, [0, 1, 4, 5], 6, [3, 5, 7, 7])
 
 
 def test_six_columns_use_only_available_history_and_preserve_nulls():

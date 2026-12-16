@@ -1,6 +1,6 @@
 # MarketLens 项目接手关键词
 
-**v0.7.3 测试版**　[独立实时计算基准](realtime-features.md)通过专用主题验证 Flink 收盘价特征。生产回放仍用 Python，P4 和 P6-06 保持开放。代码对照为 v0.7.1（d03ef40），完整候选证据仍绑定 fb53abf。
+**v0.7.4 测试版**　[独立实时计算基准](realtime-features.md)通过专用主题验证 Flink 收盘价特征。生产回放仍用 Python，P4 和 P6-06 保持开放。代码对照为 v0.7.1（d03ef40），完整候选证据仍绑定 fb53abf。
 
 更新日期：2026-12-16。本文供下一位接手模型快速建立上下文，不能替代 `AGENTS.md`、`CLAUDE.md` 和实际代码。复制关键词后仍须阅读链接文档、检查 Git 工作区和复核当前数据，不能把本文数字当作未来批次的复验结果。
 
@@ -37,7 +37,7 @@ P6-06 纯文档职责审查已提交：冻结 `flink-python-responsibility-v1`�
 ```text
 你正在接手 MarketLens（2026 年上海科技大学金融科技竞赛）。先读 AGENTS.md、CLAUDE.md、README.md、docs/roadmap.md、docs/release-readiness.md、docs/releases/v0.7.1.md、docs/releases/v0.7.0.md、docs/releases/v0.6.30.md、docs/releases/v0.6.29.md、docs/p6-flink-responsibility-2026-12-13.md、docs/v0.9.0-candidate-acceptance-checklist.md，再运行 git status、git log 和 scripts/check_versions.py 核对实际状态。
 
-当前版本见 docs/releases/v0.7.3.md。此前 v0.7.1 三通道单日含首轮各 21 次，local/Kafka/Flink p95 为 188/469/5531ms，P4-02 未通过，P4-03 未复测。保留最终 Checkpoint、输入位点屏障、Savepoint 和事务输出。本轮停止调参。旧候选 a1b2faf 失败证据保留。v0.7.0 的 fb53abf 已完成 P1/P2/P3 全流程，P3-07 已勾选。若重新冻结候选须绑定新提交并重跑受影响项。
+当前版本见 docs/releases/v0.7.4.md。此前 v0.7.1 三通道单日含首轮各 21 次，local/Kafka/Flink p95 为 188/469/5531ms，P4-02 未通过，P4-03 未复测。保留最终 Checkpoint、输入位点屏障、Savepoint 和事务输出。本轮停止调参。旧候选 a1b2faf 失败证据保留。v0.7.0 的 fb53abf 已完成 P1/P2/P3 全流程，P3-07 已勾选。若重新冻结候选须绑定新提交并重跑受影响项。
 
 此前发布基线是 v0.6.26 测试版：受限资产账号前端只加载授权资产和序列，隐藏全市场入口，服务端权限策略不变。独立候选后端 363 项通过、1 项跳过、分支覆盖率 81.52%，前端 83 项、Node 22 生产构建、完整前后端 Docker 构建和官方审计 0 漏洞通过。准确业务镜像七组 API／存储检查及真实 Chrome 导出通过，500 行 CSV 与授权 API 序列逐行一致，P6-01／P6-02 已勾选。准确代码提交与标签均为 36171898af0e66c18e03ede6ce5ec06b55bb2b77；工作流 48554130306 第二次运行五项 CI 均成功。
 
