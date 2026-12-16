@@ -20,6 +20,24 @@ def test_only_explicit_feature_job_changes_arguments():
     assert "5000" in baseline and "--benchmarkFeatures" not in baseline
     manager.settings["features"] = True
     assert manager._program_args(SESSION, "run", kafka) == baseline + ["--benchmarkFeatures", "true"]
+    manager.settings.update(features=False, full_features=True)
+    assert manager._program_args(SESSION, "run", kafka) == baseline + ["--benchmarkFullFeatures", "true"]
+
+
+def test_six_columns_use_only_available_history_and_preserve_nulls():
+    import math
+
+    batches = [workload(i, 4) for i in range(100)]
+    rows, complete = reference(batches, six_columns=True)
+    assert complete == 40
+    assert math.isnan(rows[18]["trend"]) and math.isfinite(rows[19]["trend"])
+    assert math.isnan(rows[19]["correlation"]) and math.isfinite(rows[20]["correlation"])
+    assert math.isnan(rows[59]["momentum"]) and math.isfinite(rows[60]["momentum"])
+    prefix, _ = reference(batches[:61], six_columns=True)
+    assert prefix[-1] == rows[60]
+    for key in ("trend", "momentum", "correlation"):
+        with pytest.raises(ValueError, match=key):
+            verify_features({**rows[60], key: rows[60][key] + 1e-9}, rows[60])
 
 
 def test_reference_matches_model_and_excludes_invalid_pairs():

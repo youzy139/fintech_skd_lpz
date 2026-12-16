@@ -93,10 +93,12 @@ public class DailyWindowJob {
                 .process(new DailyDedupWindow(dedupCacheEntries)).uid("daily-dedup-window");
 
         DataStream<String> output;
-        if (params.getBoolean("benchmarkFeatures", false)) {
+        boolean fullFeatures = params.getBoolean("benchmarkFullFeatures", false);
+        if (fullFeatures || params.getBoolean("benchmarkFeatures", false)) {
             BenchmarkCloseFeatures.requireIsolated(sessionId, runId, inputTopic, outputTopic, lateTopic);
             output = windows.keyBy(event -> event.runId)
-                    .map(new BenchmarkCloseFeatures()).uid("rt-close-features-v1");
+                    .map(new BenchmarkCloseFeatures(fullFeatures))
+                    .uid(fullFeatures ? "rt-full-close-features-v1" : "rt-close-features-v1");
         } else {
             output = windows.map(new JsonMapper()).uid("window-json");
         }

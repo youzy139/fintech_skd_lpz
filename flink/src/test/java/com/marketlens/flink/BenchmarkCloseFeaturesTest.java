@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class BenchmarkCloseFeaturesTest {
     private static MarketDayEvent panel(int day, double... prices) {
         MarketDayEvent event = new MarketDayEvent();
-        event.eventTime = "2000-01-%02d".formatted(day);
+        event.eventTime = java.time.LocalDate.of(2000, 1, 1).plusDays(day - 1).toString();
         event.source = "synthetic.close.v1";
         event.payload = new MarketDayEvent.Payload();
         event.payload.observations = new ArrayList<>();
@@ -61,6 +61,36 @@ class BenchmarkCloseFeaturesTest {
         next.source = "competition.close.v1";
         assertThrows(IllegalArgumentException.class,
                 () -> BenchmarkCloseFeatures.advance(panel(1, 10), next, new double[20]));
+    }
+
+    @Test
+    void requiresCompleteTrendAndUsesSixtyDateLagEvenWithGaps() {
+        var rows = new ArrayList<MarketDayEvent>();
+        for (int i = 1; i <= 61; i++) rows.add(panel(i, i, 2 * i));
+        assertNull(RollingCloseFeatures.compute(rows.subList(0, 19)).trend());
+        assertNull(RollingCloseFeatures.compute(rows.subList(0, 60)).momentum());
+        rows.set(50, panel(51, 51));
+        rows.set(0, panel(1, -1, 2));
+        var features = RollingCloseFeatures.compute(rows);
+        assertEquals((-62.0 + 60.0) / 2, features.momentum(), 1e-12);
+        assertEquals(61 / 51.5 - 1, features.trend(), 1e-12);
+        assertEquals(1, features.correlation(), 1e-12);
+    }
+
+    @Test
+    void countsOnlyOverlappingReturnsAndIgnoresConstantPairs() {
+        var rows = new ArrayList<MarketDayEvent>();
+        for (int i = 1; i <= 23; i++) rows.add(panel(i, i, 1.0 / i, 2));
+        rows.set(10, panel(11, 11, -1, 2));
+        assertNull(RollingCloseFeatures.compute(rows.subList(0, 22)).correlation());
+        assertEquals(-1.0, RollingCloseFeatures.compute(rows).correlation(), 1e-12);
+    }
+
+    @Test
+    void refusesInfiniteMomentumInsteadOfEmittingAnInvalidNumber() {
+        var rows = new ArrayList<MarketDayEvent>();
+        for (int i = 0; i <= 60; i++) rows.add(panel(i + 1, i));
+        assertThrows(ArithmeticException.class, () -> RollingCloseFeatures.compute(rows));
     }
 
     @Test

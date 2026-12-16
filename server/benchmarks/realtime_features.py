@@ -22,19 +22,22 @@ from app.services.flink import FlinkJobManager
 from market_core.domain.events import MarketDayEvent
 from market_core.domain.replay import AssetObservation, ReplayDayInput
 from market_core.ingestion.assets import AssetRepository
-from market_core.models.features import build_features_from_panels
+from market_core.models.features import average_correlation, build_features_from_panels
 
 SESSION = "rt-close-v1"
 SOURCE = "synthetic.close.v1"
 START = date(2000, 1, 1)
 BROKER = "kafka:9092"
 WINDOW = 20
+LOOKBACK = 60
 
 
 class BenchmarkJob(FlinkJobManager):
     def _program_args(self, session_id, run_id, kafka):
         args = super()._program_args(session_id, run_id, kafka)
-        if self.settings["features"]:
+        if self.settings.get("full_features"):
+            args.extend(["--benchmarkFullFeatures", "true"])
+        elif self.settings["features"]:
             args.extend(["--benchmarkFeatures", "true"])
         return args
 
@@ -72,7 +75,7 @@ def competition_days(root, start, days):
             for day in sorted(panels)[:days]]
 
 
-def reference(batches, *, full=False):
+def reference(batches, *, full=False, six_columns=False):
     close = pd.DataFrame([{item.code: item.value for item in batch.observations} for batch in batches],
                          index=pd.DatetimeIndex([batch.event_date for batch in batches]))
     positive = close.where(close > 0)
@@ -80,10 +83,13 @@ def reference(batches, *, full=False):
     market = returns.mean(axis=1)
     frame = pd.DataFrame({"market_return": market, "sample_count": returns.count(axis=1),
                           "volatility": market.rolling(WINDOW).std() * np.sqrt(252)})
-    # Also compare to the actual model path where complete feature rows exist.
-    # Bound the quadratic correlation work independently of the load size.
-    size = len(close) if full else 80
-    sample = build_features_from_panels(close.iloc[:size], returns.iloc[:size], WINDOW, 60,
+    if six_columns:
+        frame["momentum"] = (close / close.shift(LOOKBACK) - 1).mean(axis=1)
+        frame["trend"] = (close / close.rolling(WINDOW).mean() - 1).mean(axis=1)
+        frame["correlation"] = average_correlation(returns, LOOKBACK, close.index[0])
+    # The production model omits incomplete rows, including the warm-up period.
+    size = len(close) if full or six_columns else 80
+    sample = build_features_from_panels(close.iloc[:size], returns.iloc[:size], WINDOW, LOOKBACK,
                                         batches[0].event_date.isoformat())
     pd.testing.assert_frame_equal(frame.loc[sample.index, frame.columns], sample[frame.columns],
                                   check_dtype=False, atol=1e-12, rtol=0)
@@ -151,7 +157,7 @@ async def measure(args, report, log):
     source, output, late = topics
     manager = BenchmarkJob(dict(rest_url="http://jobmanager:8081", output_topic=output, late_topic=late,
                                 checkpoint_interval_ms=5000, checkpoint_dir="file:///opt/flink/checkpoints",
-                                features=args.features))
+                                features=args.features, full_features=args.full_features))
     if args.real_start:
         batches = competition_days(Path("/data/competition"), date.fromisoformat(args.real_start), args.days)
         origin = "competition.close.v1"
@@ -179,9 +185,10 @@ async def measure(args, report, log):
                 raise ValueError("late or unexpected output")
             result = json.loads(message.value)
             log.write(json.dumps(dict(day=index, offset=message.offset, sent=sent[index],
-                                      received=received[index], features=result.get("features"))) + "\n")
+                                      received=received[index], features=result.get("features"),
+                                      compute_ns=result.get("compute_ns"))) + "\n")
             verify_window(result, events[index])
-            if args.features:
+            if args.features or args.full_features:
                 results.append((result["features"], result["compute_ns"] / 1e6))
             elif "features" in result:
                 raise ValueError("baseline received feature output")
@@ -250,11 +257,18 @@ async def measure(args, report, log):
                   observations_per_s=report["observations"] / elapsed, windows_per_s=args.days / elapsed,
                   input_ack_ms=distribution([(a - s) * 1000 for a, s in zip(ack, sent)]),
                   committed_ms=distribution([(r - s) * 1000 for r, s in zip(received, sent)]))
-    if args.features:
-        expected, model_rows = reference(batches, full=bool(args.real_start))
-        report.update(model_reference_rows=model_rows, verified_features=0)
-        for (features, _), row in zip(results, expected, strict=True):
-            verify_features(features, row)
+    if args.features or args.full_features:
+        expected, model_rows = reference(batches, full=bool(args.real_start), six_columns=args.full_features)
+        errors = {key: 0.0 for key in expected[0]}
+        report.update(model_reference_rows=model_rows, verified_features=0, max_absolute_error=errors)
+        for batch, (features, _), row in zip(batches, results, expected, strict=True):
+            try:
+                verify_features(features, row)
+            except ValueError as exc:
+                raise ValueError(f"{batch.event_date}: {exc}") from exc
+            for key, value in row.items():
+                if not pd.isna(value):
+                    errors[key] = max(errors[key], abs(features[key] - value))
             report["verified_features"] += 1
         report["feature_operator_ms"] = distribution([duration for _, duration in results])
 
@@ -266,7 +280,9 @@ def main():
     data.add_argument("--assets", type=int, help="synthetic asset count (default 40)")
     data.add_argument("--real-start", help="first ISO date of read-only competition close panels")
     parser.add_argument("--days-per-second", type=int, default=0, help="0 for unpaced input")
-    parser.add_argument("--features", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--features", action="store_true", help="v0.7.2 three-column benchmark")
+    mode.add_argument("--full-features", action="store_true", help="also compute momentum, trend and correlation")
     parser.add_argument("--restore", action="store_true")
     args = parser.parse_args()
     if not args.real_start and args.assets is None:
