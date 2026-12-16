@@ -2,7 +2,7 @@ x-flink-image: &flink-image
   build:
     context: .
     dockerfile: flink/Dockerfile
-  image: marketlens-flink:0.7.0
+  image: marketlens-flink:0.7.1
   networks: [marketlens]
 
 services:
@@ -24,8 +24,10 @@ services:
     <<: *flink-image
     command: ["jobmanager"]
     environment:
+      # 首检查点状态缓存与启动探测间隔一致，不改变作业检查点周期。
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
+        rest.cache.checkpoint-statistics.timeout: 250 ms
         state.checkpoints.dir: file:///opt/flink/checkpoints
     ports:
       - "8081:8081"

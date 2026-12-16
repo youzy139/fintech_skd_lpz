@@ -15,9 +15,13 @@ from market_core.domain.replay import ReplayDayInput
 
 
 class KafkaReplayPipeline:
-    def __init__(self, session_id: str, dates: tuple[date, ...], catalog, settings: dict[str, Any]):
+    def __init__(
+        self, session_id: str, dates: tuple[date, ...], catalog, settings: dict[str, Any],
+        *, fresh_run: bool = False,
+    ):
         self.session_id = session_id
         self.run_id = uuid4().hex
+        self.fresh_run = fresh_run
         self.dates = dates
         self.catalog = catalog
         self.settings = settings
@@ -36,6 +40,15 @@ class KafkaReplayPipeline:
         if metadata is None:
             return
         partition = TopicPartition(metadata.topic, metadata.partition)
+        # Only a new direct Kafka run has no earlier deliveries of its own.
+        # Seek to the first acknowledged record, never past it. Recovery and
+        # Flink's separate output topic retain their broker-selected positions.
+        if (
+            self.fresh_run and metadata.topic == self.settings["topic"]
+            and partition not in self.produced_next_offsets
+            and partition in self.consumer.assignment()
+        ):
+            self.consumer.seek(partition, metadata.offset)
         next_offset = int(metadata.offset) + 1
         self.produced_next_offsets[partition] = max(self.produced_next_offsets.get(partition, 0), next_offset)
 

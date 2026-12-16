@@ -73,6 +73,58 @@ def test_job_start_timeout_cancels_only_the_new_job():
     assert calls[-1] == ("/jobs/job-timeout", "PATCH")
 
 
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_stalled_first_output_requests_at_most_one_checkpoint_and_still_reads_kafka(monkeypatch, unavailable):
+    settings = {**KAFKA_SETTINGS, "emit_end_of_input": True, "read_committed": True}
+    pipe = FlinkReplayPipeline("s", (date(2024, 1, 1),), None, settings, FLINK_SETTINGS)
+    pipe.flink_job_id = "job-1"
+    pipe.stats["produced_events"] = 1
+    calls = []
+    messages = iter([None, None, "committed", None, "next"])
+
+    async def receive(self):
+        value = next(messages)
+        if value is None:
+            raise TimeoutError
+        return value
+
+    def request(path, payload=None, method=None):
+        if path == "/jobs/job-1":
+            return {"state": "RUNNING"}
+        calls.append((path, payload, method))
+        if unavailable:
+            raise RuntimeError("unavailable")
+        return {"request-id": "requested"}
+
+    monkeypatch.setattr(KafkaReplayPipeline, "_get_message", receive)
+    pipe.jobs._request_sync = request
+    assert asyncio.run(pipe._get_message()) == "committed"
+    assert asyncio.run(pipe._get_message()) == "next"
+    assert calls == [("/jobs/job-1/checkpoints", {}, "POST")]
+    assert "--checkpointInterval" in pipe.jobs._program_args("s", "run", settings)
+    assert pipe.jobs._program_args("s", "run", settings)[9] == "5000"
+
+
+@pytest.mark.parametrize("produced,consumed", [(0, 0), (1, 1)])
+def test_no_output_checkpoint_before_production_or_after_consumption(monkeypatch, produced, consumed):
+    settings = {**KAFKA_SETTINGS, "emit_end_of_input": True}
+    pipe = FlinkReplayPipeline("s", (date(2024, 1, 1),), None, settings, FLINK_SETTINGS)
+    pipe.flink_job_id = "job-1"
+    pipe.stats.update(produced_events=produced, consumed_events=consumed)
+    messages = iter([None, "output"])
+
+    async def receive(self):
+        value = next(messages)
+        if value is None:
+            raise TimeoutError
+        return value
+
+    monkeypatch.setattr(KafkaReplayPipeline, "_get_message", receive)
+    pipe.jobs._request_sync = lambda path: {"state": "RUNNING"}
+    assert asyncio.run(pipe._get_message()) == "output"
+    assert not pipe.output_checkpoint_requested
+
+
 def test_job_stop_returns_savepoint_location():
     manager = FlinkJobManager(FLINK_SETTINGS)
 

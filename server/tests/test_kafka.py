@@ -207,6 +207,40 @@ def test_producer_uses_date_keys_and_manual_consumer_commit(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_fresh_run_seeks_first_produced_offset_per_partition_without_committing():
+    async def scenario():
+        first, second = date(2024, 1, 1), date(2024, 1, 2)
+        pipe = KafkaReplayPipeline("session", (first, second), None, SETTINGS, fresh_run=True)
+        consumer = FakeConsumer([message(event(pipe, first), 42), message(event(pipe, second), 44)])
+        pipe.consumer = consumer
+        partitions = [TopicPartition(SETTINGS["topic"], i) for i in range(2)]
+        seeks = []
+        consumer.assignment = lambda: set(partitions)
+        consumer.seek = lambda tp, offset: seeks.append((tp, offset))
+        for partition, offset in [(0, 42), (1, 7), (0, 44), (1, 8)]:
+            pipe._record_produced(SimpleNamespace(topic=SETTINGS["topic"], partition=partition, offset=offset))
+        assert seeks == [(partitions[0], 42), (partitions[1], 7)]
+        assert consumer.commits == []
+        batch = await pipe.next(first)
+        assert consumer.commits == []
+        await pipe.ack(batch)
+        assert consumer.commits == [{partitions[0]: 43}]
+
+    asyncio.run(scenario())
+
+
+def test_recovery_and_unassigned_partitions_keep_consumer_position():
+    metadata = SimpleNamespace(topic=SETTINGS["topic"], partition=0, offset=17)
+    recovered = pipeline()
+    recovered.run_id = "original-run"
+    recovered.consumer = FakeConsumer()
+    recovered._record_produced(metadata)
+    fresh = KafkaReplayPipeline("session", recovered.dates, None, SETTINGS, fresh_run=True)
+    fresh.consumer = SimpleNamespace(assignment=lambda: set())
+    fresh._record_produced(metadata)
+    assert fresh.produced_next_offsets == recovered.produced_next_offsets == {TopicPartition(SETTINGS["topic"], 0): 18}
+
+
 def test_kafka_api_requires_enabled_channel(monkeypatch):
     config = replace(load_config(), kafka={**SETTINGS, "enabled": False})
     monkeypatch.setattr(main_module, "load_config", lambda: config)

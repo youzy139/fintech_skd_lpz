@@ -485,7 +485,10 @@ class ReplaySession:
                 settings = {**self.config.kafka, "topic": self.config.flink["output_topic"], "produce_topic": self.config.kafka["topic"], "read_committed": True, "emit_end_of_input": True}
                 pipeline = FlinkReplayPipeline(self.id, remaining_dates, self.catalog, settings, self.config.flink)
             elif self.mode == "kafka":
-                pipeline = KafkaReplayPipeline(self.id, remaining_dates, self.catalog, self.config.kafka)
+                pipeline = KafkaReplayPipeline(
+                    self.id, remaining_dates, self.catalog, self.config.kafka,
+                    fresh_run=self.run_id is None,
+                )
             else:
                 pipeline = LocalReplayPipeline(remaining_dates, self.catalog)
             if self.run_id and hasattr(pipeline, "run_id"):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from time import monotonic, sleep
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -159,6 +160,14 @@ class FlinkJobManager:
         if state != "RUNNING":
             raise RuntimeError(f"Flink 回放作业已停止，状态为 {state}")
 
+    async def request_output_checkpoint(self, job_id: str) -> None:
+        # A trigger is only a hint. The read_committed consumer still waits
+        # for actual window output, even if this checkpoint misses the window.
+        try:
+            await asyncio.to_thread(self._request_sync, f"/jobs/{job_id}/checkpoints", {}, "POST")
+        except (RuntimeError, OSError, json.JSONDecodeError):
+            logging.getLogger(__name__).warning("flink_output_checkpoint_unavailable job_id=%s", job_id)
+
 
 class FlinkReplayPipeline(KafkaReplayPipeline):
     def __init__(self, session_id: str, dates, catalog, settings: dict[str, Any], flink_settings: dict[str, Any]):
@@ -166,6 +175,7 @@ class FlinkReplayPipeline(KafkaReplayPipeline):
         self.jobs = FlinkJobManager(flink_settings)
         self.flink_job_id: str | None = None
         self.savepoint_path: str | None = None
+        self.output_checkpoint_requested = False
         self.stats["stale_jobs_stopped"] = 0
         self.timing.update({"stale_job_stop_ms": 0.0, "job_start_ms": 0.0, "job_stop_ms": 0.0})
 
@@ -194,6 +204,16 @@ class FlinkReplayPipeline(KafkaReplayPipeline):
             except TimeoutError:
                 if self.flink_job_id:
                     await self.jobs.ensure_running(self.flink_job_id)
+                    # At most once after end-of-input, on the first stalled read.
+                    # Do not change periodic scheduling or the final barrier.
+                    if (
+                        not self.output_checkpoint_requested
+                        and self.settings.get("emit_end_of_input")
+                        and self.stats["produced_events"] == len(self.dates)
+                        and not self.stats["consumed_events"]
+                    ):
+                        self.output_checkpoint_requested = True
+                        await self.jobs.request_output_checkpoint(self.flink_job_id)
 
     async def _wait_for_input_commits(self) -> None:
         if not self.produced_next_offsets:

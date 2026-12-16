@@ -192,7 +192,7 @@ LLM 不得直接修改原始行情、特征、状态标签、已触发预警或�
 ### Kafka v0.3.1 事件口径
 
 - 主题为 `marketlens.replay.days.v1`，当前单分区、单副本；key 为 `event_date`，value 为 `market.replay.day.v1` JSON。每个事件包含一个交易日全部资产观测，以及 `schema_version`、`event_id`、`session_id`、`run_id`、`event_time`、`replay_time`、`source` 和 payload。
-- `aiokafka` 生产者使用 `acks=all` 和幂等发送；消费者组按会话和运行标识隔离，从最早位点读取并过滤当前运行，关闭自动提交。
+- `aiokafka` 生产者使用 `acks=all` 和幂等发送；消费者组按会话和运行标识隔离，关闭自动提交并过滤当前运行。全新 Kafka 直通会话对已分配分区定位到本运行首条确认消息的实际 offset，定位时不提交。恢复会话、未分配分区和 Flink 输出仍沿用原有消费位置。
 - 消费者按 `event_id` 去重，非当前期望日期的消息先缓存；临时 `KafkaError` 按配置退避重试。模型处理成功后调用 `ack`，只提交各分区已连续处理完成的偏移，乱序缓存不会提前提交。
 - 重开产生新的 `run_id` 和消费者组并重新发送所选历史，防止旧位点导致新回放无数据。Kafka 仅承担事件传输，SQLite 继续保存原始档案；会话、逐日结果、恢复状态和幂等操作由 `ReplayStore` 持久化，内存只保留当前运行对象。
 - 共享主题中的其他运行消息会跳过并提交，因此页面“位点提交”次数可能大于当前会话消费事件数；它不是当前模型的处理天数。
@@ -204,7 +204,8 @@ LLM 不得直接修改原始行情、特征、状态标签、已触发预警或�
 - Kafka source 使用事件时间和最多 2 天乱序的水位线，1d 滚动事件时间窗口按 `session_id + run_id + event_date` 分组，允许迟到 2 天，更晚事件写入 `marketlens.replay.late.v1`。不同频率或没有观测的资产日期不补齐。
 - 窗口按 `event_id` 去重，同日不同 ID 冲突和同资产重复直接报错；输出保留原始观测并增加窗口起止、输入记录数和资产数。日窗口不计算跨资产均值，滚动收益、波动率、动量、相关性及 PCA/KMeans 继续由 Python 执行。
 - 每轮回放结束发送 `market.replay.control.v1`。控制事件以最后事件日期加 3 天作为内部控制时间，在最多 2 天乱序口径下推进水位线并关闭最后窗口；它在窗口前过滤，不构造额外行情或交易日，也不把历史行情时间改为处理时间。
-- 每 5 秒执行 Exactly-Once 检查点，Kafka sink 使用事务输出；后端以 `read_committed` 读取 `marketlens.features.days.v1`。算子具有稳定 UID，检查点和 Savepoint 均保存在项目运行目录。正常完成的运行在 Savepoint 停止前触发并等待最终 Checkpoint，并等待输入消费组提交本运行输入位点，再按作业 ID 停止本运行并生成 Savepoint，不取消其他会话；最终 Checkpoint 或位点提交失败会使回放失败但仍执行停止清理。暂停、租约丢失等未完成关闭保持原停止语义。
+- JobManager 将 `rest.cache.checkpoint-statistics.timeout` 设为 250ms，与启动探测间隔一致。全部输入和结束事件发出后，若读取超时、作业仍在运行且尚未消费本运行输出，每个管道最多额外请求一次检查点。请求失败时继续等待周期检查点。
+- 每 5 秒执行 Exactly-Once 检查点，Kafka sink 使用事务输出；后端以 `read_committed` 读取 `marketlens.features.days.v1`。算子具有稳定 UID，检查点和 Savepoint 均保存在项目运行目录。正常完成的运行在 Savepoint 停止前触发并等待最终 Checkpoint，并等待输入消费组提交本运行输入位点，再按作业 ID 停止本运行并生成 Savepoint，不取消其他会话；最终 Checkpoint 或位点提交失败会使回放失败但仍执行停止清理。暂停、租约丢失等未完成关闭保持原停止语义。 Flink 延迟对照见 [v0.7.1 专项](releases/v0.7.1.md)。
 - 已验证同一集群连续运行、相同与不同日期范围、暂停继续、同会话重开、四日三通道 `1e-12` 容差一致性、乱序去重、超迟分流和 Savepoint 恢复。当前仅为单 JobManager/TaskManager 验证环境，不是高可用集群，也未形成竞赛性能验收报告。
 
 ### v0.3.4 首批契约与观测（实施中）
