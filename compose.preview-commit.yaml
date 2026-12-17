@@ -1,0 +1,8 @@
+# Only for a new, isolated compose.realtime + compose.preview project.
+services:
+  driver:
+    volumes:
+      - preview-journal:/journal
+    entrypoint: ["python", "-m", "benchmarks.preview_commit"]
+volumes:
+  preview-journal:

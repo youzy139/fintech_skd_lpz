@@ -1,0 +1,28 @@
+# Overlay for compose.realtime.yaml. Use a fresh project and an isolated JAR.
+services:
+  kafka:
+    environment:
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_SEGMENT_BYTES: "8388608"
+  upload:
+    volumes:
+      - type: bind
+        source: ${PREVIEW_JAR:?Set PREVIEW_JAR to the isolated package}
+        target: /opt/marketlens/marketlens-flink.jar
+        read_only: true
+        bind:
+          create_host_path: false
+  driver:
+    image: ${PREVIEW_DRIVER_IMAGE:?Set PREVIEW_DRIVER_IMAGE to a compatible local backend image}
+    environment:
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    volumes: !override
+      - ./server/app:/app/server/app:ro
+      - ./market_core:/app/market_core:ro
+      - ./server/benchmarks:/app/server/benchmarks:ro
+      - ./server/config.example.json:/app/server/config.example.json:ro
+      - ./上科大数据合集/目标资产价格变量:/data/competition/目标资产价格变量:ro
+      - ${PREVIEW_RESULTS:?Use a new ignored directory}:/results
+    entrypoint: ["python","-m","benchmarks.preview_stream"]

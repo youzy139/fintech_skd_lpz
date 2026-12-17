@@ -1,5 +1,7 @@
 # 金融市场状态监控平台
 
+[v0.7.12 实时预览基准](docs/releases/v0.7.12.md)在独立环境验证按资产分区的 Flink 计算、模型批量推断和可补读的持久化结果。参见[从 Nginx 输入到 WebSocket 可见的复现说明](docs/p4-realtime.md)和[增量计算和缓存对照](docs/incremental-preview.md)。正式回放三通道保持原有配置，P4 仍开放。
+
 [v0.7.11 交付实验基准](docs/releases/v0.7.11.md)保留原三通道、独立决策与发件箱实验。详见[双路输入对照](docs/pipeline-smoke.md)和[结果交付对照](docs/compact-delivery.md)。
 
 [常驻模型池和增量特征冒烟](docs/model-pool.md)通过独立 Kafka、Flink 和提交进程验证跨任务复用、窗口计算与故障接管。仅在实验栈使用 `python -m benchmarks.pool_smoke`，未启用在 5174。

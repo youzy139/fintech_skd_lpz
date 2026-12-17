@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
+from time import monotonic
 
 from .confirmation_store import _validate_plan
 
@@ -156,7 +157,9 @@ class Authority:
     @contextmanager
     def _fenced(self, run, owner, epoch, *, renew_ms=None):
         with self._db as db:
+            started = monotonic()
             db.execute("BEGIN IMMEDIATE")
+            self.lock_ms = (monotonic() - started) * 1000
             yield self._lease(run, owner, epoch, self._now())
             now = self._now()
             self._lease(run, owner, epoch, now)

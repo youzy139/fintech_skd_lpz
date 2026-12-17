@@ -253,10 +253,18 @@ def isolated_topics(lanes, visibility, today, compute_ahead=False):
     return topics
 
 
-def archive_journal(directory, root):
+def archive_journal(directory, root, shard_runs=()):
     # Called only after the worker exited and both SQLite connections closed.
     hashes = {}
-    for name in ("contract.txt", "runs.json", "authority.sqlite", "inbox.sqlite"):
+    names = ["contract.txt", "runs.json", "inbox.sqlite"]
+    if shard_runs:
+        if len(set(shard_runs)) != 2 or any(len(r) != 32 or not set(r) <= set("0123456789abcdef") for r in shard_runs):
+            raise ValueError("invalid shard archive plan")
+        names.append("shards.json")
+        names.extend(f"authority-{run}.sqlite" for run in shard_runs)
+    else:
+        names.append("authority.sqlite")
+    for name in names:
         data = (directory / name).read_bytes()
         target = root / name
         with target.open("xb") as stream:
@@ -313,7 +321,10 @@ async def measure(lanes, restore, report, log, trace=None, snapshot=None, pool=N
             authority = AuthorityClient(journal or Path(log.name).parent, lanes, report["contract"], report["authority"],
                                         report["fault"], snapshot, pool, report.get("incremental", False),
                                         compact=report.get("compact", False), subscribe=report.get("subscribe", False),
-                                        merge_only=report.get("merge_only", False))
+                                        merge_only=report.get("merge_only", False),
+                                        partitioned=report.get("partitioned", False),
+                                        single_writer=report.get("single_writer", False),
+                                        sharded=report.get("sharded", False), owned=report.get("owned", False))
             stack.push_async_callback(authority.close)
             await authority.start()
         savepoint = None
@@ -385,7 +396,16 @@ async def measure(lanes, restore, report, log, trace=None, snapshot=None, pool=N
 
 async def main(restore, visibility=None, chain_windows=False, compute_ahead=False, confirm=False, crash=None,
                authority=False, fault=None, warm_authority=False, *, pool=None, incremental=False, shared=None,
-               pipeline=False, journal=None, compact=False, subscribe=False, merge_only=False):
+               pipeline=False, journal=None, compact=False, subscribe=False, merge_only=False, partitioned=False,
+               single_writer=False, sharded=False, owned=False):
+    if owned and not sharded:
+        raise ValueError("journal owners require per-run storage")
+    if sharded and (not partitioned or not subscribe or single_writer or journal is None):
+        raise ValueError("per-run storage requires partitioned publication, subscription and a journal")
+    if single_writer and not partitioned:
+        raise ValueError("single writer requires partitioned publication")
+    if partitioned and (not compact or merge_only):
+        raise ValueError("partitioned publication requires compact async delivery")
     if merge_only and not compact:
         raise ValueError("merge-only requires compact delivery")
     if (compact or subscribe) and (not pipeline or pool is None):
@@ -422,7 +442,8 @@ async def main(restore, visibility=None, chain_windows=False, compute_ahead=Fals
         from .authority_worker import contract_for, history_versions, prewarm
         plans = {lane.run: [event["event_time"] for event in lane.events] for lane in lanes}
         report.update(authority={}, fault=fault, pipeline=pipeline, compact=compact, subscribe=subscribe,
-                      merge_only=merge_only,
+                      merge_only=merge_only, partitioned=partitioned, single_writer=single_writer, sharded=sharded,
+                      owned=owned,
                       contract=contract_for(history_versions(catalog, plans), config, plans))
         if pool:
             report.update(incremental=incremental, pool=dict(pool.stats))
@@ -440,9 +461,10 @@ async def main(restore, visibility=None, chain_windows=False, compute_ahead=Fals
         async with AsyncExitStack() as files:
             log = files.enter_context((root / "events.jsonl").open("x"))
             trace = files.enter_context((root / "trace.jsonl").open("x")) if visibility else None
-            await measure(lanes, restore, report, log, trace, snapshot, pool, journal)
+            async with asyncio.timeout(180 if compact or subscribe else None):
+                await measure(lanes, restore, report, log, trace, snapshot, pool, journal)
         if journal is not None:
-            report["archive_sha256"] = archive_journal(journal, root)
+            report["archive_sha256"] = archive_journal(journal, root, [l.run for l in lanes] if sharded else ())
         report["complete"] = True
     finally:
         with (root / "report.json").open("x") as file:

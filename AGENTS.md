@@ -1,5 +1,9 @@
 # AGENTS.md
 
+2026-12-18 [v0.7.12 实时预览基准](docs/releases/v0.7.12.md)包含[独立 Nginx 压测](docs/p4-realtime.md)。仅在无宿主端口的新项目中依次叠加 compose.realtime、preview、preview-commit、p4，使用新卷、匹配的 JAR、唯一 driver 和新证据目录。独立订阅区分 PREVIEW 与单日 FINAL，不接入 5174 或正式回放。5000 ms 周期、最终 Checkpoint、全分区提交位点和 Savepoint 均须验证。P4 仍开放，旧候选证据不迁移。
+
+2026-12-18 [增量预览实验](docs/incremental-preview.md)使用 compose.realtime.yaml 与 compose.preview.yaml、新项目、新卷和隔离 JAR。仅验证逐资产单日预览，保留正式事务与位点屏障。交付读取缓存未获稳定收益，不接入生产。v0.7.11 基准与 5174 未变。
+
 2026-12-17 [v0.7.11 交付实验基准](docs/releases/v0.7.11.md)封存独立确认、提交、常驻增量模型、双路调度和交付对照。后续队列专项以 delivery_smoke --merge-only 为优先对照，保留旧交付、异步发布与全部失败记录。5174 不切换，P4 仍开放。
 
 本地 v0.7.10 后续的[常驻模型池和增量窗口](docs/model-pool.md)仅用于隔离基准。两进程常驻起始日前的私有原型，禁止复用已推进游标。192 个日窗口与原链路逐位一致，模型耗时下降，送达 p95 未稳定下降。不能据此关闭 P4。5174 及生产均未改动。

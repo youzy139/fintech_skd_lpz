@@ -46,8 +46,12 @@ def test_delivery_abba_and_separate_failover(tmp_path, monkeypatch, failure):
         report.update(compact=kwargs["compact"], subscribe=kwargs["subscribe"])
         stats = report["authority"]
         stats["first_to_direct_ms"] = 8000 if restore else 110
-        for row in stats["rows"]:
-            row.update(direct_ms=[85, 80, 100, 105, 7000][index], committed_ms=55)
+        for tick, row in enumerate(stats["rows"]):
+            row.update(direct_ms=[85, 80, 100, 105, 7000][index], committed_ms=55,
+                       offer_wait_ms=0, queue_wait_ms=0, outbox_read_ms=1, kafka_ack_ms=8,
+                       mark_ms=1, inbox_ms=4, commit_lock_ms=0, mark_lock_ms=0, inbox_lock_ms=0,
+                       queued=int(kwargs["compact"]), oldest_ms=0, offered_at=tick, admitted_at=tick,
+                       started_at=tick, finished_at=tick + 0.01)
         if restore:
             stats["rows"][0]["committed_ms"] = None
             if failure == "takeover":
@@ -83,6 +87,8 @@ def test_delivery_abba_and_separate_failover(tmp_path, monkeypatch, failure):
         assert len(calls) == (5 if failure == "takeover" else 2)
         return
     assert summary["complete"] and all(case["complete"] for case in cases)
+    assert [case["diagnostics"]["counts"]["synchronous"] for case in cases[:-1]] == [32, 0, 0, 32]
+    assert "diagnostics" not in cases[-1]
     assert [c["compact"] for c in calls] == [False, True, True, False, True]
     assert [c["fault"] for c in calls] == [None] * 4 + ["published"]
     assert [c["restore"] for c in calls] == [False] * 4 + [True]

@@ -1,0 +1,242 @@
+"""One private driver per isolated stack. Both the load client and result reader use Nginx."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from hashlib import sha256
+import json
+from time import perf_counter as clock
+import urllib.request
+
+from fastapi import WebSocket
+import uvicorn
+import websockets
+
+from .adaptive_batch import adaptive_group
+from .p4_partitioned import verify_quote
+from .preview_batch import BatchPreview
+from .preview_commit import _infer
+from .preview_result_service import create_app
+from .preview_stream import _encode
+from .realtime_features import verify_features
+
+
+def require_entry(headers):
+    if headers.get("X-MarketLens-Entry") != "p4-nginx-v1":
+        raise RuntimeError("expected private Nginx gateway")
+
+
+def page(base, run, kind, after=0):
+    url = f"{base}/results/{run}?kind={kind}&after={after}&limit=100"
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=10) as response:
+        require_entry(response.headers)
+        return json.load(response)
+
+
+@asynccontextmanager
+async def gateway(services, streams):
+    # The read-only result app has no write endpoint. Only this isolated harness
+    # accepts an exact, predeclared workload, once, on the internal network.
+    app = create_app(services)
+
+    @app.websocket("/ingest/{run}")
+    async def ingest(socket: WebSocket, run: str):
+        await socket.accept()
+        stream = streams.pop(run, None)
+        if stream is None:
+            await socket.close(1008)
+            return
+        try:
+            async with asyncio.timeout(stream.timeout):
+                await stream.ingest(socket)
+            await socket.send_json({"acknowledged": stream.end})
+            await socket.close()
+        except Exception as exc:
+            stream.failure = exc
+            await socket.close(1011)
+
+    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=8001, ws="websockets",
+                                          access_log=False, log_level="warning", timeout_graceful_shutdown=5))
+    task = asyncio.create_task(server.serve())
+    try:
+        async with asyncio.timeout(10):
+            while not server.started:
+                if task.done():
+                    await task
+                    raise RuntimeError("result API exited before startup")
+                await asyncio.sleep(0.02)
+        yield
+    finally:
+        server.should_exit = True
+        await task
+
+
+@asynccontextmanager
+async def connect(base, path):
+    async with websockets.connect("ws" + base[4:] + path, proxy=None, open_timeout=10,
+                                  compression=None, max_queue=32, close_timeout=3) as socket:
+        require_entry(socket.response.headers)
+        yield socket
+
+
+def check_item(item, run, contract, seq, kind, source):
+    if (item.get("kind"), item.get("run_id"), item.get("contract"), item.get("seq"),
+            item.get("source_seq"), item["payload"]["seq"]) != (kind, run, contract, seq, source, source):
+        raise ValueError("unmatched WebSocket result")
+
+
+class Stream:
+    """One phase. Bounded admission, ordered per-run inference and mandatory Flink join."""
+    def __init__(self, client, service, lease, policy, quotes, samples, start, end, prefix, engine, config):
+        self.client, self.run = client, client.run
+        self.service, self.lease, self.policy = service, lease, policy
+        self.quotes, self.samples, self.start, self.end = quotes, samples, start, end
+        self.arrived, self.digest = prefix
+        self.model = BatchPreview(engine)
+        self.config = config
+        self.timeout = config.seconds + 90
+        self.pending = asyncio.Queue(32)
+        self.predictions = asyncio.Queue(4)
+        self.acknowledged = asyncio.Queue(64)
+        self.admission = asyncio.BoundedSemaphore(128)
+        self.failure = None
+        self.sent = self.received = start
+        self.max_backlog = 0
+        self.max_oldest_ms = 0
+        self.raw = []
+        self.visible = []
+
+    async def ingest(self, socket):
+        for i in range(self.start, self.end):
+            raw = await socket.receive_bytes()
+            quote = self.quotes[i]
+            if raw != _encode(quote):
+                raise ValueError("input differs from the planned run")
+            await self.client.offer(quote)
+            now = clock()
+            self.samples[i]["ack_ms"] = (now - self.samples[i]["sent"]) * 1000
+            await self.acknowledged.put(i)
+
+    async def send(self, socket, barrier):
+        await barrier.wait()
+        origin = clock()
+        for i in range(self.start, self.end):
+            if not self.config.restore:
+                due = origin + (i // self.config.burst) * self.config.interval_ms / 1000
+                if due > clock():
+                    await asyncio.sleep(due - clock())  # pacing only, never used to assert delivery
+            await self.admission.acquire()
+            now = clock()
+            self.samples[i].update(sent=now, schedule_lag_ms=0 if self.config.restore else (now - due) * 1000)
+            self.sent += 1
+            self.max_backlog = max(self.max_backlog, self.sent - self.received)
+            await socket.send(_encode(self.quotes[i]))
+        if json.loads(await socket.recv()) != {"acknowledged": self.end}:
+            raise ValueError("incomplete ingress")
+
+    async def source(self):
+        # Validate the exact Kafka bytes and the source position before any Journal append.
+        for i in range(self.start, self.end):
+            if await self.acknowledged.get() != i:
+                raise ValueError("unexpected ACK order")
+            q = self.quotes[i]
+            p, offset = self.client.positions[i + 1]
+            await self.client.read_through(p, offset)
+            self.digest = sha256(self.digest + _encode(q)).digest()
+            now = clock()
+            self.samples[i].update(source_ms=(now - self.samples[i]["sent"]) * 1000,
+                                   partition=p, offset=offset, depth=self.pending.qsize())
+            await self.pending.put(((q, self.digest.hex()), now))
+
+    async def infer(self):
+        i = self.start
+        while i < self.end:
+            group, waited, strategy = await adaptive_group(self.pending, None, i, self.end, self.policy)
+            inputs = [(q, digest, ready) for (q, digest), ready in group]
+            facts, begin, end = await asyncio.to_thread(_infer, self.model, self.arrived, inputs)
+            for row, (_, _, ready) in zip(self.samples[i:i + len(group)], inputs, strict=True):
+                row.update(batch=len(group), strategy=strategy, batch_wait_ms=waited, queue_ms=(begin - ready) * 1000,
+                           model_ms=(end - begin) * 1000)
+            await self.predictions.put((i, facts, end))
+            i += len(group)
+        await self.predictions.put(None)
+
+    async def capture(self, preview):
+        part = self.client.outputs[0 if preview else 1]
+        values = []
+        for i in range(self.start, self.end):
+            record = await self.client.next_record(part)
+            now = clock()
+            row = self.samples[i]
+            row["preview_ms" if preview else "transaction_ms"] = (now - row["sent"]) * 1000
+            if preview:
+                await self.windows.put(record.value)
+            values.append(record.value)
+        return values
+
+    async def commit(self):
+        while (chunk := await self.predictions.get()) is not None:
+            first, facts, computed = chunk
+            for i, fact in enumerate(facts, first):
+                pos = self.client.positions[i + 1]
+                window = verify_quote(await self.windows.get(), self.quotes[i], pos)
+                verify_features(window["features"], fact["features"])
+                fact.update(features=window["features"], kafka_partition=pos[0], kafka_offset=pos[1])
+                self.samples[i]["feature_compute_ms"] = window["compute_ns"] / 1e6
+            begin = clock()
+            added = self.service.append_preview(self.lease.owner, self.lease.epoch, facts)
+            durable = clock()
+            if added != len(facts):
+                raise ValueError("unexpected duplicate journal append")
+            for row in self.samples[first:first + added]:
+                row.update(durable=durable, join_ms=(begin - computed) * 1000, journal_ms=(durable - begin) * 1000,
+                           durable_ms=(durable - row["sent"]) * 1000)
+
+    async def receive(self, socket):
+        for i in range(self.start, self.end):
+            raw = await socket.recv()
+            now = clock()
+            item = json.loads(raw)
+            check_item(item, self.run, self.service.contract, i + 1, "PREVIEW", i + 1)
+            row = self.samples[i]
+            row.update(visible=now, input_to_visible_ms=(now - row["sent"]) * 1000,
+                       websocket_ms=(now - row["durable"]) * 1000)
+            self.visible.append(sha256(_encode(item["payload"])).digest())
+            self.received += 1
+            self.admission.release()
+
+    async def observe(self, done, trace):
+        while not done.is_set():
+            now = clock()
+            oldest = (now - self.samples[self.received]["sent"]) * 1000 if self.sent > self.received else 0
+            self.max_oldest_ms = max(oldest, self.max_oldest_ms)
+            trace.write(json.dumps(dict(at=now, sent=self.sent, visible=self.received,
+                                        backlog=self.sent - self.received, oldest_ms=oldest,
+                                        model_queue=self.pending.qsize(), predictions=self.predictions.qsize())) + "\n")
+            try:
+                await asyncio.wait_for(done.wait(), 0.25)
+            except TimeoutError:
+                continue
+
+    async def exchange(self, base, barrier, stage, trace):
+        self.windows = asyncio.Queue(64)
+        done = asyncio.Event()
+        try:
+            async with (asyncio.timeout(self.timeout), connect(base, f"/ingest/{self.run}") as writer,
+                        connect(base, f"/ws/{self.run}?after={self.start}") as reader, asyncio.TaskGroup() as group):
+                group.create_task(self.observe(done, trace))
+                for work in (self.source(), self.infer(), self.commit(), self.send(writer, barrier)):
+                    group.create_task(work)
+                preview = group.create_task(self.capture(True))
+                committed = group.create_task(self.capture(False))
+                await self.receive(reader)
+                done.set()
+            if preview.result() != committed.result():
+                raise ValueError("transactional Kafka output differs from preview")
+            self.raw = preview.result()
+            stage.update(matched=len(self.raw), scalar=self.model.fallback_count, backlog_max=self.max_backlog,
+                         backlog_final=self.sent - self.received, oldest_observed_ms=self.max_oldest_ms)
+        except BaseException as exc:
+            if self.failure:
+                raise self.failure from exc
+            raise

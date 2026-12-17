@@ -31,7 +31,8 @@ def delivery_times(lane, index, delivered):
 
 class AuthorityClient:
     def __init__(self, directory, lanes, contract, stats, crash, snapshot=None, pool=None, incremental=False,
-                 *, compact=False, subscribe=False, merge_only=False):
+                 *, compact=False, subscribe=False, merge_only=False, partitioned=False, single_writer=False,
+                 sharded=False, owned=False):
         self.root = directory
         self.lanes = lanes
         self.plans = {lane.run: [e["event_time"] for e in lane.events] for lane in lanes}
@@ -41,10 +42,16 @@ class AuthorityClient:
         self.incremental = incremental
         self.compact, self.subscribe = compact, subscribe
         self.merge_only = merge_only
+        self.partitioned = partitioned
+        self.single_writer = single_writer
+        self.sharded = sharded
+        self.owned = owned
         self.changed = threading.Event()
         self.direct = {}
         self.subscription = None
         self.timing = {}
+        self.publications = {}
+        self.receipts = {}
         self.stats = stats
         stats.update(crash=crash, complete=False, exits=[], epochs=[], duplicates=0)
         self.topics = {TopicPartition(f"marketlens.resident.{run}.decisions", 0): run for run in self.plans}
@@ -58,6 +65,9 @@ class AuthorityClient:
         for name, text in (("runs.json", json.dumps(self.plans)), ("contract.txt", self.contract)):
             with (self.root / name).open("x", encoding="utf-8") as f:
                 f.write(text)
+        if self.sharded:
+            from .shard_store import initialize_shards
+            initialize_shards(self.root, self.plans, self.contract)
         self.inbox = DecisionInbox(self.root / "inbox.sqlite", self.plans, self.contract)
         self.consumer = AIOKafkaConsumer(bootstrap_servers="kafka:9092", group_id=None, enable_auto_commit=False,
                                          isolation_level="read_committed", auto_offset_reset="none", fetch_max_wait_ms=25)
@@ -95,16 +105,24 @@ class AuthorityClient:
                 self.stats.setdefault("checkouts", []).append(event)
             elif "publisher" in event:
                 self.stats["publisher"] = event["publisher"]
+            elif "publication" in event:
+                publication = event["publication"]
+                key = publication["run"], publication["day"]
+                if key in self.publications:
+                    raise ValueError("duplicate publication telemetry")
+                self.publications[key] = {k: v for k, v in publication.items() if k not in ("run", "day")}
             else:
                 key = event["run"], event["day"]
                 self.commits[key] = event["committed_at"]
-                self.timing[key] = {field: event[field] for field in ("proof_ms", "model_ms", "storage_ms")}
+                self.timing[key] = {field: event[field] for field in ("proof_ms", "model_ms", "storage_ms", "commit_lock_ms")}
                 self.changed.set()
 
         for attempt in range(2):
             if self.pool:
                 rc = await self.pool.submit(self.root, crash if not attempt else None, self.incremental, record,
-                                            compact=self.compact, merge_only=self.merge_only)
+                                            compact=self.compact, merge_only=self.merge_only,
+                                            partitioned=self.partitioned, single_writer=self.single_writer,
+                                            sharded=self.sharded, owned=self.owned)
             else:
                 rc = await self._spawn(context, spawn_writer, crash if not attempt else None, record)
             self.stats["exits"].append(rc)
@@ -150,7 +168,11 @@ class AuthorityClient:
 
     def _read_subscription(self, stop, finished):
         from .authority_store import DecisionReader
-        source = DecisionReader(self.root / "authority.sqlite", self.plans, self.contract)
+        if self.sharded:
+            from .shard_store import ShardGroup
+            source = ShardGroup(self.root, self.plans, self.contract, readonly=True)
+        else:
+            source = DecisionReader(self.root / "authority.sqlite", self.plans, self.contract)
         counts = dict.fromkeys(self.plans, 0)
         try:
             while not stop.is_set():
@@ -180,8 +202,12 @@ class AuthorityClient:
             for part, records in batches.items():
                 run = self.topics[part]
                 for msg in records:
+                    start = monotonic()
                     if self.inbox.accept(run, msg.offset, msg.value):
-                        self.delivery[run, json.loads(msg.value)["day"]] = monotonic()
+                        end = monotonic()
+                        key = run, json.loads(msg.value)["day"]
+                        self.delivery[key] = end
+                        self.receipts[key] = dict(inbox_ms=(end - start) * 1000, inbox_lock_ms=self.inbox.lock_ms)
                         self.delivered.set()
                     else:
                         self.stats["duplicates"] += 1
@@ -238,7 +264,11 @@ class AuthorityClient:
         if len(original) != len(events) or original.keys() != self.delivery.keys():
             raise ValueError("missing or duplicate day")
         rows = self.stats["rows"] = []
-        store = Authority(self.root / "authority.sqlite", self.plans, self.contract)
+        if self.sharded:
+            from .shard_store import ShardGroup
+            store = ShardGroup(self.root, self.plans, self.contract)
+        else:
+            store = Authority(self.root / "authority.sqlite", self.plans, self.contract)
         try:
             partitions = {TopicPartition(l.candidate, 0): l.run for l in self.lanes}
             ends = await candidates.end_offsets(list(partitions))
@@ -271,6 +301,7 @@ class AuthorityClient:
                     rows.append(dict(run=lane.run, day=day, matched=_same(base["result"], actual),
                                      **subscribed,
                                      **self.timing.get(key, {}),
+                                     **self.publications.get(key, {}), **self.receipts[key],
                                      exact=base["result"] == actual,
                                      committed_ms=(self.commits[key] - start) * 1000 if key in self.commits else None,
                                      **delivery_times(lane, i, self.delivery[key]),

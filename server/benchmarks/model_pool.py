@@ -56,7 +56,9 @@ def _resident(pipe, snapshot, plans):
             engines = templates.checkout(current, contract, request["incremental"])
             emit(dict(checkout_ms=(monotonic() - started) * 1000, worker=os.getpid()))
             asyncio.run(run_service(root, request["crash"], None, emit, private=(contract, engines),
-                                    compact=request["compact"], merge_only=request["merge_only"]))
+                                    compact=request["compact"], merge_only=request["merge_only"],
+                                    partitioned=request["partitioned"], single_writer=request["single_writer"],
+                                    sharded=request["sharded"], owned=request["owned"]))
             del engines
             emit(dict(finished=True))
 
@@ -93,12 +95,14 @@ class ModelPool:
             await self.close()
             raise
 
-    async def submit(self, root, crash, incremental, callback, *, compact=False, merge_only=False):
+    async def submit(self, root, crash, incremental, callback, *, compact=False, merge_only=False,
+                     partitioned=False, single_writer=False, sharded=False, owned=False):
         async with asyncio.timeout(15):
             proc, pipe = await self.idle.get()
         self.stats["assignments"] += 1
         request = dict(directory=str(root), crash=crash, incremental=incremental,
-                       compact=compact, merge_only=merge_only)
+                       compact=compact, merge_only=merge_only, partitioned=partitioned, single_writer=single_writer,
+                       sharded=sharded, owned=owned)
         try:
             pipe.send_bytes(json.dumps(request).encode())
             while True:

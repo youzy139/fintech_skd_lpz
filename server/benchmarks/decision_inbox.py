@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from time import monotonic
 
 from .authority_store import canonical, event_id
 from .confirmation_store import _validate_plan
@@ -102,7 +103,9 @@ class DecisionInbox:
         item = self._decode(run, value)
         day = item["day"]
         with self._db as db:
+            started = monotonic()
             db.execute("BEGIN IMMEDIATE")
+            self.lock_ms = (monotonic() - started) * 1000
             expected = self.position(run)
             if offset > expected:
                 raise ValueError("decision topic offset gap")

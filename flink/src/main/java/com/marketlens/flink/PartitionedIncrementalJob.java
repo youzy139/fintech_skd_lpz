@@ -1,0 +1,400 @@
+package com.marketlens.flink;
+
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.functions.OpenContext;
+import org.apache.flink.api.common.functions.RichFlatMapFunction;
+import org.apache.flink.api.common.state.ListState;
+import org.apache.flink.api.common.state.ListStateDescriptor;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.configuration.CheckpointingOptions;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.configuration.ExternalizedCheckpointRetention;
+import org.apache.flink.connector.base.DeliveryGuarantee;
+import org.apache.flink.connector.kafka.sink.KafkaSink;
+import org.apache.flink.connector.kafka.source.KafkaSource;
+import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
+import org.apache.flink.connector.kafka.source.reader.deserializer.KafkaRecordDeserializationSchema;
+import org.apache.flink.metrics.Counter;
+import org.apache.flink.runtime.state.FunctionInitializationContext;
+import org.apache.flink.runtime.state.FunctionSnapshotContext;
+import org.apache.flink.streaming.api.CheckpointingMode;
+import org.apache.flink.streaming.api.checkpoint.CheckpointedFunction;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.util.Collector;
+import org.apache.flink.util.ParameterTool;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.utils.Utils;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.Set;
+
+/** One isolated market day per job. Different runs have independent sources, state and transactions. */
+public final class PartitionedIncrementalJob {
+    static final ObjectMapper JSON = new ObjectMapper()
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    static final String GROUP = "marketlens-flink-partitioned-";
+    static final String SESSION = "rt-incremental-partitioned-v1";
+
+    private PartitionedIncrementalJob() {}
+
+    static void requireIsolated(ParameterTool params) {
+        String run = params.getRequired("runId");
+        String prefix = "marketlens.rt." + run + ".inc-partitioned-";
+        int count = params.getInt("partitionCount", 0);
+        int readers = params.getInt("parallelism", 1);
+        int buffer = params.getInt("bufferMs", 100);
+        if (!run.matches("[a-f0-9]{32}") || !SESSION.equals(params.getRequired("sessionId"))
+                || !params.getRequired("inputTopic").equals(prefix + "in")
+                || !params.getRequired("previewTopic").equals(prefix + "preview")
+                || !params.getRequired("outputTopic").equals(prefix + "out")
+                || !params.getRequired("groupId").equals(GROUP + run)
+                || params.getLong("checkpointInterval", 5000) != 5000
+                || count < 1 || count > 256 || readers < 1 || readers > Math.min(count, 4)
+                || buffer != 100 && buffer != 5) {
+            throw new IllegalArgumentException("Expected isolated partitioned incremental benchmark");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        ParameterTool params = ParameterTool.fromArgs(args);
+        requireIsolated(params);
+        String run = params.getRequired("runId");
+        String brokers = params.getRequired("bootstrapServers");
+        int count = params.getInt("partitionCount");
+        Configuration conf = new Configuration();
+        conf.set(CheckpointingOptions.CHECKPOINT_STORAGE, "filesystem");
+        conf.set(CheckpointingOptions.CHECKPOINTS_DIRECTORY, params.getRequired("checkpointDir"));
+        var env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.configure(conf);
+        env.setParallelism(1);
+        env.setBufferTimeout(params.getInt("bufferMs", 100));
+        env.enableCheckpointing(5000, CheckpointingMode.EXACTLY_ONCE);
+        env.getCheckpointConfig().setMinPauseBetweenCheckpoints(1000);
+        env.getCheckpointConfig().setExternalizedCheckpointRetention(ExternalizedCheckpointRetention.RETAIN_ON_CANCELLATION);
+
+        Set<TopicPartition> partitions = new HashSet<>();
+        String topic = params.getRequired("inputTopic");
+        for (int i = 0; i < count; i++) partitions.add(new TopicPartition(topic, i));
+        var source = KafkaSource.<Input>builder()
+                .setBootstrapServers(brokers)
+                .setPartitions(partitions)
+                .setGroupId(GROUP + run)
+                .setStartingOffsets(OffsetsInitializer.earliest())
+                .setDeserializer(new Decode(run, topic, count))
+                .setProperty("commit.offsets.on.checkpoint", "true")
+                .setProperty("enable.auto.commit", "false")
+                .setProperty("isolation.level", "read_committed")
+                .build();
+        var watermarks = WatermarkStrategy.<Input>forBoundedOutOfOrderness(Duration.ofDays(2))
+                .withTimestampAssigner((item, timestamp) -> item.timestamp)
+                .withIdleness(Duration.ofSeconds(30));
+        // Each Kafka split gets its own time progression. Idle splits never stand in for explicit seals.
+        var results = env.fromSource(source, watermarks, "Partitioned incremental source")
+                .setParallelism(params.getInt("parallelism", 1)).uid("inc-partitioned-source-v1")
+                .global().flatMap(new Cursor(run, count)).setParallelism(1)
+                .name("partitioned-incremental-aggregate").uid("inc-partitioned-v1");
+        results.sinkTo(KafkaSink.<String>builder()
+                .setBootstrapServers(brokers)
+                .setRecordSerializer(DailyWindowJob.daySerializer(params.getRequired("previewTopic")))
+                .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
+                .setProperty("enable.idempotence", "true")
+                .setProperty("acks", "all")
+                .build()).uid("inc-partitioned-preview-v1");
+        results.sinkTo(KafkaSink.<String>builder()
+                .setBootstrapServers(brokers)
+                .setRecordSerializer(DailyWindowJob.daySerializer(params.getRequired("outputTopic")))
+                .setDeliveryGuarantee(DeliveryGuarantee.EXACTLY_ONCE)
+                .setTransactionalIdPrefix("marketlens-inc-partitioned-v1-" + run + "-")
+                .setProperty("transaction.timeout.ms", "60000")
+                .build()).uid("inc-partitioned-transaction-v1");
+        env.execute("MarketLens partitioned incremental preview " + run);
+    }
+
+    /** Flink POJO. Preserve exact Kafka bytes for the partition digest and Savepoint replay. */
+    public static final class Input {
+        public int partition;
+        public long offset;
+        public long timestamp;
+        public byte[] raw;
+    }
+
+    static final class Decode implements KafkaRecordDeserializationSchema<Input> {
+        private final String run, topic;
+        private final int count;
+
+        Decode(String run, String topic, int count) {
+            this.run = run;
+            this.topic = topic;
+            this.count = count;
+        }
+
+        @Override
+        public TypeInformation<Input> getProducedType() { return TypeInformation.of(Input.class); }
+
+        @Override
+        public void deserialize(ConsumerRecord<byte[], byte[]> record, Collector<Input> out) throws IOException {
+            if (!topic.equals(record.topic()) || record.partition() < 0 || record.partition() >= count
+                    || record.offset() < 0 || record.value() == null || record.value().length > 900_000) {
+                throw new IllegalArgumentException("Invalid Kafka record");
+            }
+            Input item = new Input();
+            item.partition = record.partition();
+            item.offset = record.offset();
+            item.raw = record.value();
+            ObjectNode event = decode(item, run);
+            LocalDate day = LocalDate.parse(event.path("day").asText(""));
+            item.timestamp = day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
+            switch (event.path("kind").asText("")) {
+                case "seed" -> {
+                    if (item.offset != 0 || event.size() != 8 || integer(event, "seq") != 0) {
+                        throw new IllegalArgumentException("Expected initial partition seed");
+                    }
+                }
+                case "seal" -> {
+                    if (event.size() != 8 || integer(event, "partition") != item.partition) {
+                        throw new IllegalArgumentException("Misrouted partition seal");
+                    }
+                    item.timestamp += Duration.ofDays(3).toMillis();
+                }
+                case "quote" -> {
+                    String code = event.path("code").asText("");
+                    byte[] key = code.getBytes(StandardCharsets.UTF_8);
+                    if (event.size() != 9 || code.isBlank() || !event.path("code").isTextual()
+                            || !Arrays.equals(record.key(), key) || Utils.toPositive(Utils.murmur2(key)) % count != item.partition
+                            || integer(event, "revision") <= 0 || !event.path("value").isNumber()
+                            || !Double.isFinite(event.get("value").doubleValue())) {
+                        throw new IllegalArgumentException("Invalid or misrouted asset");
+                    }
+                    Instant timestamp = Instant.parse(event.path("event_time").asText(""));
+                    if (!day.equals(LocalDate.ofInstant(timestamp, ZoneOffset.UTC))) {
+                        throw new IllegalArgumentException("Quote outside its UTC day");
+                    }
+                    item.timestamp = timestamp.toEpochMilli();
+                }
+                default -> throw new IllegalArgumentException("Unknown record kind");
+            }
+            out.collect(item);
+        }
+    }
+
+    private static ObjectNode decode(Input item, String run) throws IOException {
+        JsonNode node = JSON.readTree(item.raw);
+        if (!(node instanceof ObjectNode event) || integer(event, "schema_version") != 1
+                || !run.equals(event.path("run_id").textValue())
+                || !event.path("day").isTextual()
+                || !"seed".equals(event.path("kind").textValue()) && item.raw.length > 2048) {
+            throw new IllegalArgumentException("Invalid event or run");
+        }
+        return event;
+    }
+
+    private static long integer(JsonNode node, String key) {
+        JsonNode value = node.path(key);
+        if (!value.isIntegralNumber() || !value.canConvertToLong()) throw new IllegalArgumentException(key);
+        return value.longValue();
+    }
+
+    /** Append once in the same mailbox turn. Rebuild the prefix only on restore, never per event. */
+    static final class Cursor extends RichFlatMapFunction<Input, String> implements CheckpointedFunction {
+        private final String run;
+        private final int count;
+        private transient ListState<Input> ledger;
+        private transient PartitionedDay day;
+        private transient Counter late, duplicates;
+
+        Cursor(String run, int count) {
+            this.run = run;
+            this.count = count;
+        }
+
+        @Override
+        public void initializeState(FunctionInitializationContext context) throws Exception {
+            ledger = context.getOperatorStateStore().getListState(
+                    new ListStateDescriptor<>("inc-partitioned-input-v1", Input.class));
+            day = new PartitionedDay(run, count);
+            if (context.isRestored()) {
+                for (Input item : ledger.get()) day.accept(item, null);
+            }
+        }
+
+        @Override
+        public void open(OpenContext context) {
+            late = getRuntimeContext().getMetricGroup().counter("partitionedLate");
+            duplicates = getRuntimeContext().getMetricGroup().counter("partitionedDuplicates");
+            late.inc(day.late);
+            duplicates.inc(day.duplicates);
+        }
+
+        @Override
+        public void snapshotState(FunctionSnapshotContext context) {
+            // Flink snapshots the managed input list with the Kafka offsets and sink transactions.
+        }
+
+        @Override
+        public void flatMap(Input item, Collector<String> out) throws Exception {
+            long oldLate = day.late, oldDuplicates = day.duplicates;
+            day.accept(item, out);
+            ledger.add(item);
+            late.inc(day.late - oldLate);
+            duplicates.inc(day.duplicates - oldDuplicates);
+        }
+    }
+
+    private static final class Partition {
+        final MessageDigest digest;
+        long offset = -1, lastAccepted = -1;
+        int count;
+        byte[] seal;
+
+        Partition() {
+            try {
+                digest = MessageDigest.getInstance("SHA-256");
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
+    /** Each run has an independent ordered prefix. Only a sealed, contiguous prefix is complete. */
+    static final class PartitionedDay {
+        private final BenchmarkIncrementalJob.Day day;
+        private final String run;
+        private final Partition[] partitions;
+        private final Map<Long, byte[]> seen = new HashMap<>();
+        private final Map<Long, Input> pending = new HashMap<>();
+        private byte[] seed;
+        private String date;
+        private JsonNode latest;
+        private long bytes, records, next = 1;
+        private int sealed;
+        long duplicates, late;
+
+        PartitionedDay(String run, int count) {
+            this.run = run;
+            day = new BenchmarkIncrementalJob.Day(run);
+            partitions = new Partition[count];
+            Arrays.setAll(partitions, i -> new Partition());
+        }
+
+        void accept(Input item, Collector<String> out) throws IOException {
+            bytes += item.raw.length;
+            if (++records > 1_000_000 || bytes > 256L * 1024 * 1024) {
+                throw new IllegalArgumentException("Single-day ledger limit");
+            }
+            Partition p = partitions[item.partition];
+            ObjectNode event = decode(item, run);
+            if (item.offset <= p.offset || p.offset < 0 && item.offset != 0) {
+                throw new IllegalArgumentException("Invalid partition offset");
+            }
+            p.offset = item.offset;
+            if (item.offset == 0) {
+                if (!"seed".equals(event.path("kind").textValue())) throw new IllegalArgumentException("Seed required");
+                if (seed == null) {
+                    seed = item.raw;
+                    date = event.path("day").textValue();
+                    JsonNode vector = event.remove("partitions");
+                    if (vector == null || !vector.isArray() || vector.size() != partitions.length) {
+                        throw new IllegalArgumentException("Missing partition");
+                    }
+                    for (int i = 0; i < partitions.length; i++) {
+                        if (!vector.get(i).isIntegralNumber() || !vector.get(i).canConvertToInt()
+                                || vector.get(i).intValue() != i) throw new IllegalArgumentException("Invalid partition vector");
+                    }
+                    day.accept(event.toString(), false);
+                } else if (!Arrays.equals(seed, item.raw)) throw new IllegalArgumentException("Changed seed");
+                return;
+            }
+            if (!date.equals(event.path("day").textValue())) throw new IllegalArgumentException("Changed day");
+            switch (event.path("kind").asText("")) {
+                case "quote" -> quote(item, p, event, out);
+                case "seal" -> seal(item, p, event, out);
+                default -> throw new IllegalArgumentException("Invalid kind after seed");
+            }
+        }
+
+        private void quote(Input item, Partition p, ObjectNode event, Collector<String> out) throws IOException {
+            long seq = integer(event, "seq");
+            if (seq <= 0 || seq > 1_000_000) throw new IllegalArgumentException("Invalid sequence");
+            byte[] previous = seen.get(seq);
+            if (previous != null) {
+                if (!Arrays.equals(previous, item.raw)) throw new IllegalArgumentException("Conflicting retry");
+                duplicates++;
+                return;
+            }
+            if (p.seal != null) {
+                // A new post-seal revision cannot reopen a partition or mutate the preview prefix.
+                late++;
+                return;
+            }
+            if (seq - next > 8192) throw new IllegalArgumentException("Reorder limit exceeded");
+            seen.put(seq, item.raw);
+            p.digest.update(item.raw);
+            p.lastAccepted = item.offset;
+            p.count++;
+            if (seq != next) {
+                pending.put(seq, item);
+                return;
+            }
+            emitOrdered(event, item, out);
+            Input buffered;
+            while ((buffered = pending.remove(next)) != null) emitOrdered(decode(buffered, run), buffered, out);
+        }
+
+        private void emitOrdered(ObjectNode event, Input item, Collector<String> out) throws IOException {
+            // Reuse the single-partition cache/validation, including history cutoff and revision checks.
+            JsonNode time = event.remove("event_time");
+            ObjectNode result = (ObjectNode) JSON.readTree(day.accept(event.toString(), true));
+            latest = result.get("features");
+            next++;
+            if (out != null) {
+                result.set("event_time", time);
+                result.put("partition", item.partition).put("offset", item.offset).put("complete", false);
+                out.collect(result.toString());
+            }
+        }
+
+        private void seal(Input item, Partition p, ObjectNode event, Collector<String> out) {
+            if (p.seal != null) {
+                if (!Arrays.equals(p.seal, item.raw)) throw new IllegalArgumentException("Conflicting seal");
+                return;
+            }
+            if (integer(event, "count") != p.count || integer(event, "last_offset") != p.lastAccepted
+                    || !HexFormat.of().formatHex(p.digest.digest()).equals(event.path("digest").textValue())) {
+                throw new IllegalArgumentException("Invalid partition seal");
+            }
+            p.seal = item.raw;
+            if (++sealed != partitions.length) return;
+            if (!pending.isEmpty() || latest == null || next != seen.size() + 1L) {
+                throw new IllegalArgumentException("Incomplete sealed prefix");
+            }
+            // The completion marker is evidence, not authorization to publish FINAL on the preview path.
+            if (out != null) {
+                ObjectNode marker = JSON.createObjectNode().put("schema_version", 1).put("run_id", run)
+                        .put("day", date).put("kind", "final").put("complete", true)
+                        .put("partition_count", partitions.length).put("accepted_quotes", seen.size())
+                        .put("duplicates", duplicates).put("late", late);
+                marker.set("features", latest);
+                out.collect(marker.toString());
+            }
+        }
+    }
+}

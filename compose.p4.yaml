@@ -1,0 +1,18 @@
+# Only on the private network of a fresh realtime + preview + preview-commit stack.
+services:
+  gateway:
+    image: nginxinc/nginx-unprivileged:1.27.4-alpine
+    volumes:
+      - ./deploy/p4-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 3s
+      retries: 20
+  driver:
+    entrypoint: ["python", "-m", "benchmarks.p4_realtime"]
+    environment:
+      MARKETLENS_GIT_REVISION: ${MARKETLENS_GIT_REVISION:?Supply the base Git revision}
+    volumes:
+      - ${PREVIEW_JAR:?Supply the current JAR}:/package.jar:ro
+    depends_on:
+      gateway: {condition: service_healthy}

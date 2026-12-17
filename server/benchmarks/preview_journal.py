@@ -1,0 +1,173 @@
+"""Durable, single-writer quote previews for the independent streaming benchmark."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import date
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import sqlite3
+from threading import RLock
+from uuid import uuid4
+
+
+_FEATURES = {"market_return", "volatility", "momentum", "trend", "correlation", "sample_count"}
+
+
+def _hex(value, size=64):
+    return isinstance(value, str) and len(value) == size and re.fullmatch("[0-9a-f]+", value)
+
+
+def _encode(row, run):
+    if not isinstance(row, dict) or row.get("run_id") != run or not _hex(row.get("source_digest")):
+        raise ValueError("invalid run or source digest")
+    for key, minimum in (("seq", 1), ("revision", 1), ("input_offset", 0)):
+        if type(row.get(key)) is not int or not minimum <= row[key] < 2**63:
+            raise ValueError(f"invalid {key}")
+    day, code = row.get("day"), row.get("code")
+    if (not isinstance(day, str) or date.fromisoformat(day).isoformat() != day
+            or not isinstance(code, str) or not code.strip() or type(row.get("value")) not in (float, int)):
+        raise ValueError("invalid quote")
+    features = row.get("features")
+    if (not isinstance(features, dict) or features.keys() != _FEATURES
+            or type(features["sample_count"]) is not int or features["sample_count"] < 0
+            or any(v is not None and type(v) not in (int, float) for v in features.values())
+            or "state" not in row or row["state"] is not None and not isinstance(row["state"], dict)
+            or not isinstance(row.get("alerts"), (list, tuple))):
+        raise ValueError("invalid preview")
+    return json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+class Journal:
+    """Reopen fences standalone writers. Managed journals transfer on lease acquisition."""
+
+    def __init__(self, path: Path, run: str, contract: str, *, create: bool):
+        if not _hex(run, 32) or not _hex(contract) or type(create) is not bool:
+            raise ValueError("invalid journal binding")
+        self._run = run
+        self._binding = sha256(f"preview-v1:{run}:{contract}".encode()).digest()
+        self._owner = uuid4().hex
+        if create:
+            with path.open("xb"):
+                pass
+        elif not path.is_file():
+            raise FileNotFoundError(path)
+        self._lock = RLock()
+        self._db = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True,
+                                   isolation_level=None, check_same_thread=False)
+        try:
+            with self._db as db:
+                mode = db.execute("PRAGMA journal_mode=WAL" if create else "PRAGMA journal_mode").fetchone()[0]
+                if mode != "wal":
+                    raise ValueError("journal requires WAL")
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE")
+                if create:
+                    db.execute("""CREATE TABLE progress(
+                        id INTEGER PRIMARY KEY CHECK(id=1), binding BLOB NOT NULL, owner TEXT NOT NULL,
+                        seq INTEGER NOT NULL, offset INTEGER NOT NULL, digest BLOB NOT NULL)""")
+                    db.execute("""CREATE TABLE previews(
+                        seq INTEGER PRIMARY KEY, day TEXT NOT NULL, code TEXT NOT NULL, revision INTEGER NOT NULL,
+                        payload BLOB NOT NULL, UNIQUE(day, code, revision))""")
+                    db.execute("INSERT INTO progress VALUES(1, ?, ?, 0, -1, ?)",
+                               (self._binding, self._owner, self._binding))
+                else:
+                    self._verified(takeover=True)
+                    if not self._managed():
+                        db.execute("UPDATE progress SET owner=? WHERE id=1", (self._owner,))
+        except BaseException:
+            self.close()
+            raise
+
+    @contextmanager
+    def _transaction(self, *, write=False):
+        with self._lock, self._db as db:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield db
+
+    def _managed(self):
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        attached = self._db.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('service_state','service_checks')"
+        ).fetchone()[0]
+        if (version, attached) not in ((0, 0), (1, 2)):
+            raise ValueError("damaged result service schema")
+        return version == 1
+
+    def _progress(self, takeover=False):
+        state = self._db.execute("SELECT binding,owner,seq,offset,digest FROM progress WHERE id=1").fetchone()
+        if not state or state[0] != self._binding:
+            raise ValueError("run or contract changed")
+        if not takeover and state[1] != self._owner:
+            raise RuntimeError("journal writer superseded")
+        return state[2:]
+
+    def _verified(self, takeover=False, *, indexed=False):
+        end = self._progress(takeover)
+        seq, offset, digest = 0, -1, self._binding
+        revisions, rows = {}, []
+        query = ("SELECT p.seq,p.day,p.code,p.revision,p.payload,c.digest FROM previews p "
+                 "LEFT JOIN service_checks c ON p.seq=c.seq ORDER BY p.seq" if indexed else
+                 "SELECT seq,day,code,revision,payload,NULL FROM previews ORDER BY seq")
+        for index, day, code, revision, raw, checksum in self._db.execute(query):
+            item = json.loads(raw)
+            if (_encode(item, self._run) != raw or index != seq + 1
+                    or (index, day, code, revision) != (item["seq"], item["day"], item["code"], item["revision"])
+                    or revision <= revisions.get((day, code), 0) or item["input_offset"] <= offset):
+                raise ValueError("damaged preview sequence")
+            revisions[day, code] = revision
+            rows.append(item)
+            seq, offset, digest = index, item["input_offset"], sha256(digest + raw).digest()
+            if indexed and checksum != digest:
+                raise ValueError("damaged journal page index")
+        if (seq, offset, digest) != end:
+            raise ValueError("damaged journal progress or digest")
+        return rows
+
+    def commit(self, rows: list[dict]) -> int:
+        with self._transaction(write=True):
+            if self._managed():
+                raise RuntimeError("managed journal requires a result service lease")
+            return self._append(rows)
+
+    def _append(self, rows: list[dict], *, indexed=False) -> int:
+        """Called within the same write transaction as the lease/phase check."""
+        db = self._db
+        seq, offset, digest = self._progress()
+        previous, added = None, 0
+        for item in rows:
+            raw = _encode(item, self._run)
+            index = item["seq"]
+            if previous is not None and index != previous + 1:
+                raise ValueError("noncontiguous batch")
+            previous = index
+            if index <= seq:
+                stored = db.execute("SELECT payload FROM previews WHERE seq=?", (index,)).fetchone()
+                if stored != (raw,):
+                    raise ValueError("conflicting replay")
+                continue
+            if index != seq + 1 or item["input_offset"] <= offset:
+                raise ValueError("out of order preview or offset")
+            asset = item["day"], item["code"]
+            revision = item["revision"]
+            prior = db.execute("SELECT MAX(revision) FROM previews WHERE day=? AND code=?", asset).fetchone()[0]
+            if prior is not None and revision <= prior:
+                raise ValueError("non-increasing asset revision")
+            db.execute("INSERT INTO previews VALUES(?,?,?,?,?)", (index, *asset, revision, raw))
+            seq, offset, digest = index, item["input_offset"], sha256(digest + raw).digest()
+            if indexed:
+                db.execute("INSERT INTO service_checks VALUES(?,?)", (seq, digest))
+            added += 1
+        if added:
+            db.execute("UPDATE progress SET seq=?, offset=?, digest=? WHERE id=1", (seq, offset, digest))
+        return added
+
+    def read(self) -> list[dict]:
+        with self._transaction():
+            managed = self._managed()
+            return self._verified(takeover=managed, indexed=managed)
+
+    def close(self):
+        with self._lock:
+            self._db.close()

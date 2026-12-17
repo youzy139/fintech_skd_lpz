@@ -1,0 +1,237 @@
+"""Transport for the private, per-run Flink quote benchmark."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager, AsyncExitStack
+from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
+import json
+from time import perf_counter as clock
+from types import SimpleNamespace
+
+from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, TopicPartition
+from aiokafka.admin import AIOKafkaAdminClient, NewTopic
+from aiokafka.errors import GroupCoordinatorNotAvailableError
+
+from app.services.flink import FlinkJobManager
+from .asset_ticks import partition_for
+from .preview_stream import _encode
+from .realtime_features import BROKER, check_drained, finish_job, verify_features
+
+SESSION = "rt-incremental-partitioned-v1"
+ENTRY = "com.marketlens.flink.PartitionedIncrementalJob"
+
+
+def workload(base, size):
+    """Synthetic updates around a real daily panel. Last revision restores actual closes."""
+    if size < len(base) or size > 100_000 or not base:
+        raise ValueError("invalid quote count")
+    for i in range(size):
+        cycle, pos = divmod(i, len(base))
+        item = base[pos]
+        factor = 1 if not cycle or i + len(base) >= size else 1 + (cycle % 11 - 5) / 10000
+        # Simulated exchange clock, not a claim about the source files.
+        stamp = datetime.fromisoformat(item["day"] + "T09:30:00+00:00")
+        stamp += timedelta(milliseconds=i ^ 1)
+        yield dict(item, seq=i + 1, revision=cycle + 1, value=item["value"] * factor,
+                   event_time=stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+
+
+class Job(FlinkJobManager):
+    def _program_args(self, session_id, run_id, kafka):
+        args = dict(sessionId=session_id, runId=run_id, bootstrapServers=BROKER,
+                    checkpointDir=self.settings["checkpoint_dir"], checkpointInterval=5000,
+                    groupId=f"marketlens-flink-partitioned-{run_id}", inputTopic=kafka["topic"],
+                    previewTopic=self.settings["preview"], outputTopic=self.settings["out"],
+                    partitionCount=self.settings["partitions"], parallelism=2, bufferMs=self.settings["buffer"])
+        return [part for key, value in args.items() for part in (f"--{key}", str(value))]
+
+    def _request_sync(self, path, payload=None, method=None):
+        if path.startswith("/jars/") and path.endswith("/run"):
+            payload = {**payload, "entryClass": ENTRY}
+        return super()._request_sync(path, payload, method)
+
+
+def verify_quote(raw, quote, position):
+    item = json.loads(raw)
+    expected = {k: v for k, v in quote.items() if k != "kind"}
+    expected.update(complete=False, partition=position[0], offset=position[1])
+    if (not isinstance(item, dict) or item.keys() != expected.keys() | {"compute_ns", "features"}
+            or any(type(item[k]) is not type(v) or item[k] != v for k, v in expected.items())
+            or type(item["compute_ns"]) is not int or item["compute_ns"] < 0
+            or type(item["features"].get("sample_count")) is not int):
+        raise ValueError("Flink result differs from the acknowledged input")
+    return item
+
+
+class Partitioned:
+    """Exactly one new group and one set of topics for the lifetime of a run."""
+    def __init__(self, seed, buffer_ms):
+        self.run, self.day = seed["run_id"], seed["day"]
+        self.parts = seed["partitions"]
+        self.topics = {k: f"marketlens.rt.{self.run}.inc-partitioned-{k}" for k in ("in", "preview", "out")}
+        self.manager = Job(dict(rest_url="http://jobmanager:8081", checkpoint_dir="file:///opt/flink/checkpoints",
+                                partitions=len(self.parts), buffer=buffer_ms, **self.topics))
+        self.targets = dict.fromkeys(self.parts, 0)
+        self.counts = dict.fromkeys(self.parts, 0)
+        self.tails = dict.fromkeys(self.parts, -1)
+        self.hashes = [sha256() for _ in self.parts]
+        self.positions = {}
+        self.audit = {p: [] for p in self.parts}
+        self.outputs = [TopicPartition(self.topics[k], 0) for k in ("preview", "out")]
+        self.inputs = [TopicPartition(self.topics["in"], p) for p in self.parts]
+
+    async def open(self, stack: AsyncExitStack):
+        self.admin = AIOKafkaAdminClient(bootstrap_servers=BROKER)
+        self.producer = AIOKafkaProducer(bootstrap_servers=BROKER, acks="all", enable_idempotence=True)
+        for client, stop in ((self.admin, self.admin.close), (self.producer, self.producer.stop)):
+            stack.push_async_callback(stop)
+            await client.start()
+        days = (datetime.now(timezone.utc).date() - date.fromisoformat(self.day)).days
+        configs = {"retention.ms": str((max(0, days) + 7) * 86400000)}
+        created = await self.admin.create_topics([
+            NewTopic(t, len(self.parts) if k == "in" else 1, 1, topic_configs=configs)
+            for k, t in self.topics.items()])
+        if any(error[1] for error in created.topic_errors):
+            raise RuntimeError("dedicated topic creation failed")
+        self.consumer = AIOKafkaConsumer(bootstrap_servers=BROKER, group_id=None, enable_auto_commit=False,
+                                         isolation_level="read_committed", auto_offset_reset="earliest",
+                                         fetch_max_wait_ms=10)
+        stack.push_async_callback(self.consumer.stop)
+        await self.consumer.start()
+        self.consumer.assign(self.inputs + self.outputs)
+        await self.consumer.seek_to_beginning()
+
+    async def barrier(self, stage):
+        async def offsets(group):
+            for attempt in range(6):
+                try:
+                    return await self.admin.list_consumer_group_offsets(group)
+                except GroupCoordinatorNotAvailableError:
+                    stage["coordinator_retries"] = attempt + 1
+                    if attempt == 5:
+                        raise
+                    await asyncio.sleep(0.1 * 2**attempt)
+
+        admin = SimpleNamespace(list_consumer_group_offsets=offsets)
+        await finish_job(self.manager, self.job, admin, "partitioned-" + self.run,
+                         self.topics["in"], self.targets.copy(), stage)
+        if stage["input_committed"] != self.targets:
+            raise ValueError("unexpected committed partition vector")
+        state = await asyncio.to_thread(self.manager._request_sync, f"/jobs/{self.job}/checkpoints")
+        stage["checkpoints"] = state["counts"]
+        if state["counts"]["failed"]:
+            raise RuntimeError("failed checkpoint")
+
+    @asynccontextmanager
+    async def phase(self, stage, savepoint=None):
+        begin = clock()
+        self.job = await self.manager.start(SESSION, self.run, {"topic": self.topics["in"]}, savepoint)
+        stage.update(job=self.job, ready_ms=(clock() - begin) * 1000)
+        try:
+            details = await asyncio.to_thread(self.manager._request_sync, f"/jobs/{self.job}")
+            stage["vertices"] = {v["name"]: v["parallelism"] for v in details["vertices"]}
+            if 2 not in stage["vertices"].values():
+                raise RuntimeError("parallel source not running")
+            yield
+            await self.barrier(stage)
+            if savepoint and not stage["checkpoints"].get("restored", 0):
+                raise RuntimeError("Flink did not report restoring the supplied Savepoint")
+        finally:
+            begin = clock()
+            stage.update(savepoint=await self.manager.stop(self.job), stop_ms=(clock() - begin) * 1000)
+        if not stage["savepoint"]:
+            raise RuntimeError("missing Savepoint")
+        stage["tails"] = await check_drained(self.consumer, self.inputs + self.outputs)
+
+    async def send(self, message, p, *, unique=False):
+        raw = _encode(message)
+        key = message["code"].encode() if "code" in message else None
+        meta = await self.producer.send_and_wait(self.topics["in"], raw, key=key, partition=p)
+        if (meta.partition, meta.offset) != (p, self.targets[p]):
+            raise ValueError("unexpected source offset")
+        self.targets[p] += 1
+        self.audit[p].append((key, raw))
+        if unique:
+            self.positions[message["seq"]] = (p, meta.offset)
+            self.counts[p] += 1
+            self.tails[p] = meta.offset
+            self.hashes[p].update(raw)
+
+    async def offer(self, quote):
+        p = partition_for(quote["code"], len(self.parts))
+        await self.send(quote, p, unique=True)
+
+    async def read_through(self, p, offset):
+        while self.read[p] <= offset:
+            key, raw = self.audit[p][self.read[p]]
+            record = await self.next_record(self.inputs[p])
+            if (record.offset, record.key, record.value) != (self.read[p], key, raw):
+                raise ValueError("Kafka input audit failed")
+            self.read[p] += 1
+
+    async def next_record(self, part):
+        if getattr(self, "queues", None) is None:
+            return await self.consumer.getone(part)
+        return await self.queues[part].get()
+
+    @asynccontextmanager
+    async def fetching(self, mode):
+        if mode == "ordered":
+            yield
+            return
+        # Drain the broker's ready partitions together. A pending record for a different
+        # partition can otherwise hold the same broker's prefetch backoff for 100 ms.
+        self.queues = {part: asyncio.Queue(160) for part in self.inputs + self.outputs}
+
+        async def pump():
+            while True:
+                batches = await self.consumer.getmany(timeout_ms=100, max_records=128)
+                for part, messages in batches.items():
+                    for message in messages:
+                        await self.queues[part].put(message)
+
+        async with asyncio.TaskGroup() as tasks:
+            reader = tasks.create_task(pump())
+            try:
+                yield
+            finally:
+                reader.cancel()
+        if any(not q.empty() for q in self.queues.values()):
+            raise ValueError("unread prefetched record")
+        self.queues = None
+
+    async def verify_source(self):
+        await asyncio.gather(*(self.read_through(p, self.targets[p] - 1) for p in self.parts))
+        if self.read != self.targets:
+            raise ValueError("input tail not reached")
+
+    async def initialize(self, seed):
+        self.read = dict.fromkeys(self.parts, 0)
+        await asyncio.gather(*(self.send(seed, p) for p in self.parts))
+
+    async def seal(self, stage, fault):
+        async def close(p):
+            message = dict(schema_version=1, kind="seal", run_id=self.run, day=self.day, partition=p,
+                           count=self.counts[p], last_offset=self.tails[p], digest=self.hashes[p].hexdigest())
+            await self.send(message, p)
+        remaining = self.parts.copy()
+        if fault:
+            p = partition_for(fault["code"], len(self.parts))
+            remaining.remove(p)
+            await close(p)
+            await self.send(dict(fault, seq=len(self.positions) + 1, revision=fault["revision"] + 1), p)
+            stage["post_seal_barrier"] = {}
+            await self.barrier(stage["post_seal_barrier"])
+        await asyncio.gather(*(close(p) for p in remaining))
+        stage["partition_quotes"] = self.counts.copy()
+
+    def marker(self, raw, latest, recovery):
+        item = json.loads(raw)
+        verify_features(item.pop("features"), latest)
+        expected = dict(schema_version=1, run_id=self.run, day=self.day, kind="final", complete=True,
+                        partition_count=len(self.parts), accepted_quotes=len(self.positions),
+                        duplicates=int(recovery), late=int(recovery))
+        if _encode(item) != _encode(expected):
+            raise ValueError("incomplete or inconsistent partition proof")
+        return item
