@@ -1,5 +1,9 @@
 # AGENTS.md
 
+2026-12-17 [v0.7.10 本地实验基准](docs/releases/v0.7.10.md)封存计算与事务确认分离实验。严格比对的差异保留，未部署到 5174。下一阶段的独立确认协议单独验证。
+
+2026-12-17 本地与远端 v0.7.9 为 897a347，CI 50032633484 首次五项成功。随后[模型计算与事务确认分离](docs/compute-ahead.md)为独立工作区实验，只在专用主题使用 `--compute-ahead`，正式输出仍需 read_committed。两轮各有一个交易日置信度差一个浮点间隔，两份严格比对报告均为 complete=false。不要启用为默认或对外发布候选。前端维持验收状态。
+
 2026-12-17 已验收工作区按用户要求同步为 [v0.7.9 测试版](docs/releases/v0.7.9.md)。前端保持现状。5174 仍运行验收时的独立镜像，不能用版本声明推断该站点已重新部署。下阶段的实时计算与事务持久化解耦单独验证，未纳入此版本。
 
 2026-12-17 [预警复盘与终端细节](docs/terminal-search.md)已在 5174 的 ml-live076-d16 验证。本次仅 frontend、feature-service 更新至 review2-d17，主后端和数据服务保留 search-d17。沿用原编排文件顺序，在 search.yaml 之后叠加本地 server/data/delivery-ui-d17/review2.yaml。保留所有原卷、身份、历史和作业配置。[作业级事务交付协调器](docs/transaction-delivery.md)仅用于独立基准，未启用在 5174，P4 继续开放。当前工作区尚未发布。

@@ -42,6 +42,10 @@ public class DailyWindowJob {
     public static void main(String[] args) throws Exception {
         ParameterTool params = ParameterTool.fromArgs(args);
         boolean transactionVisibility = params.getBoolean("benchmarkTransactionVisibility", false);
+        if (params.getBoolean("benchmarkComputeAhead", false)
+                && (!transactionVisibility || !params.getBoolean("benchmarkChainWindows", false))) {
+            throw new IllegalArgumentException("Compute ahead requires the chained transaction visibility benchmark");
+        }
         if (params.getBoolean("benchmarkChainWindows", false) && !transactionVisibility) {
             throw new IllegalArgumentException("Forwarded windows require the isolated transaction benchmark");
         }
@@ -164,19 +168,33 @@ public class DailyWindowJob {
             output = windows.map(new JsonMapper()).uid(uid + "window-json");
         }
         output.sinkTo(kafkaSink(brokers, outputTopic, "marketlens-day-window-v1-" + runId + "-")).uid(uid + "window-sink");
+        if (params.getBoolean("benchmarkComputeAhead", false)) {
+            // Fork the exact same serialized event. Only the original transactional sink is authoritative.
+            output.sinkTo(KafkaSink.<String>builder()
+                    .setBootstrapServers(brokers)
+                    .setRecordSerializer(daySerializer("marketlens.resident." + runId + ".candidate"))
+                    .setDeliveryGuarantee(org.apache.flink.connector.base.DeliveryGuarantee.AT_LEAST_ONCE)
+                    .setProperty("enable.idempotence", "true")
+                    .setProperty("acks", "all")
+                    .build()).uid(uid + "benchmark-window-candidate-v1");
+        }
         windows.getSideOutput(lateEvents)
                 .map(new JsonMapper()).uid(uid + "late-json")
                 .sinkTo(kafkaSink(brokers, lateTopic, "marketlens-late-window-v1-" + runId + "-")).uid(uid + "late-sink");
 
     }
 
+    static KafkaRecordSerializationSchema<String> daySerializer(String topic) {
+        return KafkaRecordSerializationSchema.<String>builder()
+                .setTopic(topic)
+                .setValueSerializationSchema(new SimpleStringSchema())
+                .build();
+    }
+
     private static KafkaSink<String> kafkaSink(String brokers, String topic, String transactionalPrefix) {
         return KafkaSink.<String>builder()
                 .setBootstrapServers(brokers)
-                .setRecordSerializer(KafkaRecordSerializationSchema.<String>builder()
-                        .setTopic(topic)
-                        .setValueSerializationSchema(new SimpleStringSchema())
-                        .build())
+                .setRecordSerializer(daySerializer(topic))
                 .setDeliveryGuarantee(org.apache.flink.connector.base.DeliveryGuarantee.EXACTLY_ONCE)
                 .setTransactionalIdPrefix(transactionalPrefix)
                 .setProperty("transaction.timeout.ms", "60000")
