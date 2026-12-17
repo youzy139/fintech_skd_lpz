@@ -11,7 +11,9 @@ from market_core.models.features import FEATURE_COLUMNS, build_price_panels
 
 
 class ReplayFeatureShadow:
-    def __init__(self, engine, first: date):
+    def __init__(self, engine, first: date, rolling: bool = False):
+        self.rolling = rolling
+        self.previous = None
         settings = engine.model_settings
         self.supported = settings["volatility_window"] == 20 and settings["momentum_window"] == 60
         self.start = date.fromisoformat(settings["analysis_start"])
@@ -25,13 +27,23 @@ class ReplayFeatureShadow:
         if not self.supported:
             return
         stamp = event.event_date.isoformat()
-        if (self.history and self.history[-1]["date"] >= stamp):
+        if (self.previous and self.previous >= stamp) or (self.history and self.history[-1]["date"] >= stamp):
             raise ValueError("Shadow history must precede the current day")
-        data = {"codes": self.codes, "history": list(self.history)}
+        if self.rolling and self.previous:
+            # Link every event, including dates without closes. A missing window
+            # must never silently shorten the rolling price history.
+            data = {"rolling": 1, "previous": self.previous}
+        else:
+            data = {"codes": self.codes, "history": list(self.history)}
+            if self.rolling:
+                data["rolling"] = 1
         context = json.dumps(data, separators=(",", ":"), allow_nan=False)
         # Bound the optional part well below the standard Kafka record limit.
         if len(context) <= 256_000:
             payload["shadow_context"] = context
+        if self.rolling:
+            self.previous = stamp
+            return
         prices = {o.code: o.value for o in event.observations if o.code in self.codes}
         if prices:
             self.history.append({"date": stamp, "prices": prices})

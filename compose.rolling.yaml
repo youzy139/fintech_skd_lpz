@@ -1,0 +1,18 @@
+# Overlay for a fresh compose.realtime.yaml project only, with the local Maven package.
+services:
+  kafka:
+    environment:
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_SEGMENT_BYTES: "8388608"
+  upload:
+    volumes:
+      - ./flink/target/marketlens-flink.jar:/opt/marketlens/marketlens-flink.jar:ro
+  driver:
+    image: ${ROLLING_DRIVER_IMAGE:?Set ROLLING_DRIVER_IMAGE to a compatible local backend image}
+    volumes:
+      - ./server/app:/app/server/app:ro
+      - ./market_core:/app/market_core:ro
+      - ./server/config.example.json:/app/server/config.example.json:ro
+      - ./上科大数据合集/目标资产价格变量:/data/competition/目标资产价格变量:ro
+      - ./server/data/rolling:/results
+    entrypoint: ["python","-m","benchmarks.replay_rolling"]

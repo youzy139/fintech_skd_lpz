@@ -61,6 +61,8 @@ class FlinkJobManager:
         }
         if self.settings.get("replay_shadow"):
             arguments["replayFeatureShadow"] = "true"
+            if self.settings.get("replay_rolling"):
+                arguments["replayRolling"] = "true"
         return [part for key, value in arguments.items() for part in (f"--{key}", str(value))]
 
     @staticmethod

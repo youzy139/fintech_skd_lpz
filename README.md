@@ -1,5 +1,7 @@
 # 金融市场状态监控平台
 
+历史回放新增可选的 [Flink 滚动价格历史](docs/replay-rolling.md)。在同版作业与后端上，启用六列核对或供给后可为新运行设置 `FLINK_REPLAY_ROLLING=true`，按运行保存 60 个价格日，减少 Kafka 重复传输。默认关闭。请勿在已有保存点的会话中切换模式。
+
 完整环境下的历史回放支持直连、Kafka 事件队列和 Flink 事件时间窗口。合成预览只启用直连。默认由 Python 计算特征。新版完整栈可用 `FLINK_REPLAY_SHADOW=true` 做[六列逐日核对](docs/replay-feature-shadow.md)，或用 `FLINK_REPLAY_FEATURES=true` 让 [Flink 特征参与状态推断和风险预警](docs/replay-feature-feed.md)。后者自动开启核对，保留 Python 对照和逐日回退。两项开关都只影响 Flink 回放。
 
 **v0.7.5 测试版**　[独立实时计算基准](docs/realtime-features.md)通过专用主题验证 Flink 收盘价特征。生产回放仍用 Python，P4 和 P6-06 保持开放。代码对照为 v0.7.1（d03ef40），完整候选证据仍绑定 fb53abf。

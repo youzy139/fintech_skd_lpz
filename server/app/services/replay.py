@@ -542,7 +542,7 @@ class ReplaySession:
                         self.feature_shadow.setdefault("python_fallback", 0)
                     try:
                         pipeline.shadow = await self.compute(
-                            ReplayFeatureShadow, self.engine, remaining_dates[0]
+                            ReplayFeatureShadow, self.engine, remaining_dates[0], self.config.flink.get("replay_rolling", False)
                         )
                     except (TypeError, ValueError, KeyError, OverflowError):
                         log_event(shadow_logger, "flink_feature_shadow", session_id=self.id,
