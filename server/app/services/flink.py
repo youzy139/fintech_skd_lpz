@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 from aiokafka.admin import AIOKafkaAdminClient
 
 from app.services.kafka import KafkaReplayPipeline
+from app.services.replay_shadow import ReplayFeatureShadow
 
 
 class FlinkJobManager:
@@ -58,6 +59,8 @@ class FlinkJobManager:
             "runId": run_id,
             "groupId": f"marketlens-flink-{run_id}",
         }
+        if self.settings.get("replay_shadow"):
+            arguments["replayFeatureShadow"] = "true"
         return [part for key, value in arguments.items() for part in (f"--{key}", str(value))]
 
     @staticmethod
@@ -176,8 +179,27 @@ class FlinkReplayPipeline(KafkaReplayPipeline):
         self.flink_job_id: str | None = None
         self.savepoint_path: str | None = None
         self.output_checkpoint_requested = False
+        self.shadow: ReplayFeatureShadow | None = None
         self.stats["stale_jobs_stopped"] = 0
         self.timing.update({"stale_job_stop_ms": 0.0, "job_start_ms": 0.0, "job_stop_ms": 0.0})
+
+    def _input_value(self, event) -> bytes:
+        if self.shadow is None:
+            return super()._input_value(event)
+        data = event.to_dict()
+        try:
+            self.shadow.attach(event, data["payload"])
+        except (TypeError, ValueError, KeyError, OverflowError):
+            self.shadow.supported = False
+            return super()._input_value(event)
+        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        return raw if len(raw) < 900_000 else super()._input_value(event)
+
+    def compare_shadow(self, batch, result) -> dict:
+        # Use the exact committed message selected by next(), including buffered dates.
+        message = self.pending[batch.event_id]
+        actual = json.loads(message.value).get("shadow_features")
+        return self.shadow.compare(result.features, actual, result.event_time)
 
     async def start(self) -> None:
         cleanup_started = monotonic()

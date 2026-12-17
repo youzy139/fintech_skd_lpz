@@ -1,5 +1,7 @@
 # 金融市场状态监控平台
 
+完整栈中使用 FLINK_REPLAY_SHADOW=true 开启 [Flink 六列逐日核对](docs/replay-feature-shadow.md)，状态和预警继续使用 Python。
+
 **v0.7.5 测试版**　[独立实时计算基准](docs/realtime-features.md)通过专用主题验证 Flink 收盘价特征。生产回放仍用 Python，P4 和 P6-06 保持开放。代码对照为 v0.7.1（d03ef40），完整候选证据仍绑定 fb53abf。
 
 v0.7.3 测试版增加独立基准选项 `--full-features`，在原三列上计算动量、趋势和平均相关性。原 `--features` 保留三列口径，生产回放不启用这两个选项。

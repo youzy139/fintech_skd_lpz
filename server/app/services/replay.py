@@ -22,6 +22,7 @@ from app.core.serialization import json_compatible
 from app.services.flink import FlinkReplayPipeline
 from app.services.kafka import KafkaReplayPipeline
 from app.services.replay_store import ReplayStore
+from app.services.replay_shadow import ReplayFeatureShadow
 from app.services.replay_capacity import ReplayLeaseLost, acquire, lease_call, serialized_control
 from market_core.domain.replay import AssetObservation, ReplayClock, ReplayDayInput, ReplayDayResult
 from market_core.models.replay import HistoricalMarketReplay
@@ -29,6 +30,7 @@ from market_core.models.regime import LEGACY_IDENTITY, REGIME_IDENTITY
 from market_core.models.feature_contracts import content_version, feature_contract, market_input_version, model_parameters
 
 replay_logger = logging.getLogger("marketlens.replay")
+shadow_logger = logging.getLogger("uvicorn.error.marketlens.shadow")
 
 
 class LocalReplayPipeline:
@@ -132,6 +134,7 @@ class ReplaySession:
         self.run_id: str | None = None
         self.flink_job_id: str | None = None
         self.savepoint_path: str | None = None
+        self.feature_shadow: dict[str, int | str] | None = None
         self.event_stats = {"produced_events": 0, "consumed_events": 0, "duplicate_events": 0, "retry_count": 0, "commit_count": 0}
         self.latest_result: ReplayDayResult | None = None
         self.latest_sequence = 0
@@ -255,6 +258,7 @@ class ReplaySession:
                 "rebuild_ms": round(self.rebuild_ms, 3) if self.rebuild_ms is not None else None,
             },
             "event_stats": dict(self.event_stats),
+            **({"feature_shadow": dict(self.feature_shadow)} if self.feature_shadow is not None else {}),
             "timing": {
                 "engine_start_ms": round(self.engine_start_ms, 3) if self.engine_start_ms is not None else None,
                 "pipeline_start_ms": round(self.pipeline_start_ms, 3) if self.pipeline_start_ms is not None else None,
@@ -284,6 +288,7 @@ class ReplaySession:
         self.flink_job_id = stored.get("flink_job_id")
         self.savepoint_path = stored.get("savepoint_path")
         self.event_stats = stored.get("event_stats", self.event_stats)
+        self.feature_shadow = stored.get("feature_shadow")
         timing = stored.get("timing", {})
         self.pipeline_timing = timing.get("pipeline", {})
         self.engine_start_ms = timing.get("engine_start_ms")
@@ -421,6 +426,7 @@ class ReplaySession:
                 self.flink_job_id = None
                 self.savepoint_path = None
                 self.event_stats = {key: 0 for key in self.event_stats}
+                self.feature_shadow = None
                 self.latest_result = None
                 self.latest_sequence = 0
                 self.pipeline_timing = {}
@@ -508,6 +514,17 @@ class ReplaySession:
                     self.recovery_pending = False
                     if self.recovery_state == "rebuilding":
                         self.recovery_state = "completed"
+                if self.mode == "flink" and self.config.flink.get("replay_shadow"):
+                    if self.feature_shadow is None:
+                        self.feature_shadow = {"matched": 0, "mismatched": 0, "skipped": 0}
+                    try:
+                        pipeline.shadow = await self.compute(
+                            ReplayFeatureShadow, self.engine, remaining_dates[0]
+                        )
+                    except (TypeError, ValueError, KeyError, OverflowError):
+                        log_event(shadow_logger, "flink_feature_shadow", session_id=self.id,
+                                  run_id=self.run_id, status="initialization_failed")
+                    self.require_lease()
                 pipeline_started = monotonic()
                 await pipeline.start()
                 self.require_lease()
@@ -527,11 +544,24 @@ class ReplaySession:
                     batch = await pipeline.next(event_date)
                     input_finished = monotonic()
                     self.require_lease()
+                    comparison = None
                     self.latest_result = await self.compute(self.engine.advance, batch)
                     self.require_lease()
+                    if self.feature_shadow is not None:
+                        try:
+                            comparison = (pipeline.compare_shadow(batch, self.latest_result)
+                                          if getattr(pipeline, "shadow", None) is not None
+                                          else {"status": "unavailable"})
+                        except (TypeError, ValueError, KeyError, OverflowError):
+                            comparison = {"status": "invalid"}
                     model_finished = monotonic()
                     await pipeline.ack(batch)
                     self.require_lease()
+                    if comparison is not None:
+                        key = {"matched": "matched", "mismatch": "mismatched"}.get(comparison["status"], "skipped")
+                        self.feature_shadow[key] += 1
+                        log_event(shadow_logger, "flink_feature_shadow", session_id=self.id,
+                                  run_id=self.run_id, event_time=event_date.isoformat(), **comparison)
                     day_finished = monotonic()
                     self.last_day_timing = {
                         "event_date": event_date.isoformat(),

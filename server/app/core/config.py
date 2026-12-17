@@ -98,6 +98,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         "job_stop_timeout_ms": 60000,
     })
     enabled("FLINK", flink)
+    flink["replay_shadow"] = os.getenv("FLINK_REPLAY_SHADOW", "false").lower() == "true"
     override("FLINK", flink, "rest_url", "output_topic", "late_topic", "checkpoint_interval_ms", "checkpoint_dir", "request_timeout_seconds", "job_start_timeout_ms", "job_stop_timeout_ms")
     mysql = raw.get("mysql", {"enabled": False, "host": "127.0.0.1", "port": 3307, "database": "marketlens", "user": "root", "password": ""})
     enabled("MYSQL", mysql)

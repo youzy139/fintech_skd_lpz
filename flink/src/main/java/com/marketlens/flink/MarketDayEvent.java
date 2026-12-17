@@ -21,6 +21,8 @@ public class MarketDayEvent {
 
     public static class Payload {
         public List<AssetObservation> observations;
+        @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
+        public String shadowContext;
 
         public Payload() {}
     }

@@ -103,6 +103,8 @@ public class DailyWindowJob {
             output = windows.keyBy(event -> event.runId)
                     .map(new BenchmarkCloseFeatures(fullFeatures))
                     .uid(fullFeatures ? "rt-full-close-features-v1" : "rt-close-features-v1");
+        } else if (params.getBoolean("replayFeatureShadow", false)) {
+            output = windows.map(new ReplayFeatureShadow()).uid("window-json");
         } else {
             output = windows.map(new JsonMapper()).uid("window-json");
         }

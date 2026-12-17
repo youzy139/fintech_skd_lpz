@@ -52,6 +52,9 @@ class KafkaReplayPipeline:
         next_offset = int(metadata.offset) + 1
         self.produced_next_offsets[partition] = max(self.produced_next_offsets.get(partition, 0), next_offset)
 
+    def _input_value(self, event: MarketDayEvent) -> bytes:
+        return json.dumps(event.to_dict(), ensure_ascii=False).encode("utf-8")
+
     async def start(self) -> None:
         if not self.settings.get("enabled", False):
             raise RuntimeError("Kafka 事件通道尚未启用")
@@ -83,7 +86,7 @@ class KafkaReplayPipeline:
             metadata = await self.producer.send_and_wait(
                 self.settings.get("produce_topic", self.settings["topic"]),
                 key=event.event_date.isoformat().encode("utf-8"),
-                value=json.dumps(event.to_dict(), ensure_ascii=False).encode("utf-8"),
+                value=self._input_value(event),
             )
             self._record_produced(metadata)
             self.stats["produced_events"] += 1

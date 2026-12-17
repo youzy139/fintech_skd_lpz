@@ -55,6 +55,10 @@ final class BenchmarkCloseFeatures extends RichMapFunction<MarketDayEvent, Strin
         if (!"synthetic.close.v1".equals(current.source) && !"competition.close.v1".equals(current.source)) {
             throw new IllegalArgumentException("Only benchmark close panels are supported");
         }
+        return advanceClose(before, current, history);
+    }
+
+    static Features advanceClose(MarketDayEvent before, MarketDayEvent current, double[] history) {
         Map<String, Double> prior = new HashMap<>();
         if (before != null) {
             if (!current.source.equals(before.source)
