@@ -23,6 +23,7 @@ from app.services.flink import FlinkReplayPipeline
 from app.services.kafka import KafkaReplayPipeline
 from app.services.replay_store import ReplayStore
 from app.services.replay_shadow import ReplayFeatureShadow
+from app.services.replay_feed import advance_checked
 from app.services.replay_capacity import ReplayLeaseLost, acquire, lease_call, serialized_control
 from market_core.domain.replay import AssetObservation, ReplayClock, ReplayDayInput, ReplayDayResult
 from market_core.models.replay import HistoricalMarketReplay
@@ -480,6 +481,19 @@ class ReplaySession:
             engine.advance(self.catalog.read(event_date))
         return engine
 
+    async def _prepare_feed(self, pipeline) -> None:
+        # Cancellation cannot interrupt a submitted REST request. Wait until
+        # the job ID is known so finish_run can stop it even on engine failure.
+        task = asyncio.create_task(pipeline.prepare_job())
+        try:
+            started = monotonic()
+            self.engine = await self.compute(self._build_engine)
+            self.engine_start_ms = (monotonic() - started) * 1000
+            await asyncio.shield(task)
+        finally:
+            with CancelScope(shield=True):
+                await asyncio.gather(task, return_exceptions=True)
+
     async def _run(self) -> None:
         self.cleaning_up = False
         pipeline = None
@@ -504,6 +518,11 @@ class ReplaySession:
             self.pipeline = pipeline
             self.run_id = getattr(pipeline, "run_id", None) or self.run_id or uuid4().hex
             async with self.lock:
+                use_flink = self.mode == "flink" and self.config.flink.get("replay_features", False)
+                pipeline_started = monotonic()
+                if use_flink and self.engine is None and not self.clock.position:
+                    await self._prepare_feed(pipeline)
+                    self.require_lease()
                 if self.engine is None:
                     engine_started = monotonic()
                     self.engine = await self.compute(self._build_engine)
@@ -514,9 +533,13 @@ class ReplaySession:
                     self.recovery_pending = False
                     if self.recovery_state == "rebuilding":
                         self.recovery_state = "completed"
-                if self.mode == "flink" and self.config.flink.get("replay_shadow"):
+                if self.mode == "flink" and (self.config.flink.get("replay_shadow")
+                                             or self.config.flink.get("replay_features")):
                     if self.feature_shadow is None:
                         self.feature_shadow = {"matched": 0, "mismatched": 0, "skipped": 0}
+                    if use_flink:
+                        self.feature_shadow.setdefault("fed", 0)
+                        self.feature_shadow.setdefault("python_fallback", 0)
                     try:
                         pipeline.shadow = await self.compute(
                             ReplayFeatureShadow, self.engine, remaining_dates[0]
@@ -525,7 +548,8 @@ class ReplaySession:
                         log_event(shadow_logger, "flink_feature_shadow", session_id=self.id,
                                   run_id=self.run_id, status="initialization_failed")
                     self.require_lease()
-                pipeline_started = monotonic()
+                if not use_flink:
+                    pipeline_started = monotonic()
                 await pipeline.start()
                 self.require_lease()
                 self.pipeline_start_ms = (monotonic() - pipeline_started) * 1000
@@ -545,9 +569,14 @@ class ReplaySession:
                     input_finished = monotonic()
                     self.require_lease()
                     comparison = None
-                    self.latest_result = await self.compute(self.engine.advance, batch)
+                    if use_flink:
+                        self.latest_result, comparison = await self.compute(
+                            advance_checked, self.engine, batch, pipeline.shadow, pipeline.committed_features(batch)
+                        )
+                    else:
+                        self.latest_result = await self.compute(self.engine.advance, batch)
                     self.require_lease()
-                    if self.feature_shadow is not None:
+                    if self.feature_shadow is not None and not use_flink:
                         try:
                             comparison = (pipeline.compare_shadow(batch, self.latest_result)
                                           if getattr(pipeline, "shadow", None) is not None
@@ -560,6 +589,12 @@ class ReplaySession:
                     if comparison is not None:
                         key = {"matched": "matched", "mismatch": "mismatched"}.get(comparison["status"], "skipped")
                         self.feature_shadow[key] += 1
+                        if use_flink:
+                            source = "fed" if comparison["source"] == "flink" else "python_fallback"
+                            self.feature_shadow[source] = self.feature_shadow.get(source, 0) + 1
+                            self.feature_shadow["last_source"] = comparison["source"]
+                        elif "fed" in self.feature_shadow:
+                            self.feature_shadow["last_source"] = "python"
                         log_event(shadow_logger, "flink_feature_shadow", session_id=self.id,
                                   run_id=self.run_id, event_time=event_date.isoformat(), **comparison)
                     day_finished = monotonic()

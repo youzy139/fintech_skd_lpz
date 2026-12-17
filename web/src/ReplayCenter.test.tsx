@@ -215,7 +215,14 @@ describe('ReplayCenter', () => {
     expect(screen.getByText('作业与首检查点就绪')).toBeInTheDocument()
     expect(screen.getByText('Savepoint 停止')).toBeInTheDocument()
     expect(screen.getByText('状态与预警仍使用 Python 结果')).toBeInTheDocument()
-
+    act(() => MockWebSocket.instances[0].emit({
+      type: 'replay_status',
+      session: { ...session, mode: 'flink', feature_shadow: { matched: 3, mismatched: 1, skipped: 0, fed: 3, python_fallback: 1, last_source: 'python' } },
+    }))
+    const stats = screen.getByLabelText('Flink 六列特征核对')
+    expect(stats).toHaveTextContent('Flink 供给 3 日')
+    expect(stats).toHaveTextContent('Python 回退 1 日')
+    expect(stats).toHaveTextContent('最近一日状态与预警来源 · Python')
   })
 
   it('backfills missed results and ignores stale sequences', async () => {

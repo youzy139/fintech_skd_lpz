@@ -1,6 +1,6 @@
 # 金融市场状态监控平台
 
-完整栈中使用 FLINK_REPLAY_SHADOW=true 开启 [Flink 六列逐日核对](docs/replay-feature-shadow.md)，状态和预警继续使用 Python。
+完整环境下的历史回放支持直连、Kafka 事件队列和 Flink 事件时间窗口。合成预览只启用直连。默认由 Python 计算特征。新版完整栈可用 `FLINK_REPLAY_SHADOW=true` 做[六列逐日核对](docs/replay-feature-shadow.md)，或用 `FLINK_REPLAY_FEATURES=true` 让 [Flink 特征参与状态推断和风险预警](docs/replay-feature-feed.md)。后者自动开启核对，保留 Python 对照和逐日回退。两项开关都只影响 Flink 回放。
 
 **v0.7.5 测试版**　[独立实时计算基准](docs/realtime-features.md)通过专用主题验证 Flink 收盘价特征。生产回放仍用 Python，P4 和 P6-06 保持开放。代码对照为 v0.7.1（d03ef40），完整候选证据仍绑定 fb53abf。
 

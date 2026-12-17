@@ -2,7 +2,7 @@ x-flink-image: &flink-image
   build:
     context: .
     dockerfile: flink/Dockerfile
-  image: marketlens-flink:0.7.6
+  image: marketlens-flink:0.7.7
   networks: [marketlens]
 
 services:
@@ -10,6 +10,7 @@ services:
     environment:
       FLINK_ENABLED: "true"
       FLINK_REPLAY_SHADOW: ${FLINK_REPLAY_SHADOW:-false}
+      FLINK_REPLAY_FEATURES: ${FLINK_REPLAY_FEATURES:-false}
       FLINK_REST_URL: http://jobmanager:8081
     depends_on:
       flink-submit: {condition: service_completed_successfully}
@@ -18,6 +19,7 @@ services:
     environment:
       FLINK_ENABLED: "true"
       FLINK_REPLAY_SHADOW: ${FLINK_REPLAY_SHADOW:-false}
+      FLINK_REPLAY_FEATURES: ${FLINK_REPLAY_FEATURES:-false}
       FLINK_REST_URL: http://jobmanager:8081
     depends_on:
       flink-submit: {condition: service_completed_successfully}

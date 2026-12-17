@@ -201,7 +201,15 @@ class FlinkReplayPipeline(KafkaReplayPipeline):
         actual = json.loads(message.value).get("shadow_features")
         return self.shadow.compare(result.features, actual, result.event_time)
 
-    async def start(self) -> None:
+    def committed_features(self, batch):
+        raw = json.loads(self.pending[batch.event_id].value)
+        if (raw.get("run_id") != self.run_id or raw.get("session_id") != self.session_id
+                or raw.get("event_time") != batch.event_date.isoformat()
+                or raw.get("event_id") != f"{self.session_id}:{self.run_id}:{batch.event_date.isoformat()}"):
+            return None
+        return raw.get("shadow_features")
+
+    async def prepare_job(self) -> None:
         cleanup_started = monotonic()
         stopped = await self.jobs.stop_stale(self.session_id, self.run_id)
         self.stats["stale_jobs_stopped"] = len(stopped)
@@ -212,6 +220,10 @@ class FlinkReplayPipeline(KafkaReplayPipeline):
         started = monotonic()
         self.flink_job_id = await self.jobs.start(self.session_id, self.run_id, self.settings, self.savepoint_path)
         self.timing["job_start_ms"] = (monotonic() - started) * 1000
+
+    async def start(self) -> None:
+        if not self.flink_job_id:
+            await self.prepare_job()
         try:
             await super().start()
         except Exception:

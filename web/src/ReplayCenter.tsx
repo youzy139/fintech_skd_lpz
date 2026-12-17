@@ -156,7 +156,13 @@ export default function ReplayCenter() {
       <span>六列一致 <b>{session.feature_shadow.matched} 日</b></span>
       <span>有差异 <b>{session.feature_shadow.mismatched} 日</b></span>
       <span title="含预热期、缺少收盘价或无法核对的日期">未核对 <b>{session.feature_shadow.skipped} 日</b></span>
-      <small>状态与预警仍使用 Python 结果</small>
+      {session.feature_shadow.fed === undefined ? <small>状态与预警仍使用 Python 结果</small> : <>
+        <span>Flink 供给 <b>{session.feature_shadow.fed} 日</b></span>
+        <span>Python 回退 <b>{session.feature_shadow.python_fallback ?? 0} 日</b></span>
+        <small>{session.feature_shadow.last_source
+          ? `最近一日状态与预警来源 · ${session.feature_shadow.last_source === 'flink' ? 'Flink' : 'Python'}`
+          : '等待首个已提交窗口'}</small>
+      </>}
     </div>}
     {result ? <>
       <div className="metrics"><Metric label="当日市场状态" value={state?.label ?? '历史特征准备中'} detail={state ? `模型置信度 ${percent(state.confidence)}` : '有效历史不足时不强行识别'} featured /><Metric label="年化波动率" value={result.features.volatility === undefined ? '—' : percent(result.features.volatility)} detail="仅使用当前可见历史" /><Metric label="中期动量" value={result.features.momentum === undefined ? '—' : percent(result.features.momentum)} tone={directionTone(result.features.momentum)} detail="当日滚动窗口更新" /><Metric label="当日新增预警" value={result.alerts.length} detail="由确定性规则产生" /></div>
