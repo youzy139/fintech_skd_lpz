@@ -123,6 +123,9 @@ def distribution(values):
 
 
 async def finish_job(manager, job, admin, run, topic, target, stages):
+    targets = target if isinstance(target, dict) else {0: target}
+    if not targets or any(value <= 0 for value in targets.values()):
+        raise ValueError("missing acknowledged input offsets")
     started = monotonic()
     await manager.ensure_running(job)
     await manager.final_checkpoint(job)
@@ -131,11 +134,12 @@ async def finish_job(manager, job, admin, run, topic, target, stages):
     async with asyncio.timeout(60):
         while True:
             offsets = await admin.list_consumer_group_offsets(f"marketlens-flink-{run}")
-            committed = offsets.get(TopicPartition(topic, 0))
-            if committed and committed.offset >= target:
+            committed = {p: offsets[TopicPartition(topic, p)].offset for p in targets
+                         if offsets.get(TopicPartition(topic, p)) is not None}
+            if all(committed.get(p, -1) >= value for p, value in targets.items()):
                 break
             await asyncio.sleep(0.25)
-    stages.update(input_target=target, input_committed=committed.offset,
+    stages.update(input_target=target, input_committed=committed if isinstance(target, dict) else committed[0],
                   commit_wait_ms=(monotonic() - checkpoint) * 1000)
 
 
@@ -148,7 +152,8 @@ async def check_drained(consumer, partitions):
                 raise ValueError("extra or late committed output")
             positions = {part: await consumer.position(part) for part in partitions}
             if all(positions[part] >= ends[part] for part in partitions):
-                return {part.topic: ends[part] for part in partitions}
+                return {(part.topic if part.partition == 0 else f"{part.topic}:{part.partition}"): ends[part]
+                        for part in partitions}
 
 
 def burst_plan(days, count, interval, hint):

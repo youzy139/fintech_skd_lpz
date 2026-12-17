@@ -39,6 +39,10 @@ public class DailyWindowJob {
 
     public static void main(String[] args) throws Exception {
         ParameterTool params = ParameterTool.fromArgs(args);
+        if (params.has("benchmarkTickParallelism")) {
+            BenchmarkAssetTickJob.execute(params);
+            return;
+        }
         String brokers = params.get("bootstrapServers", "127.0.0.1:9092");
         String inputTopic = params.get("inputTopic", "marketlens.replay.days.v1");
         String outputTopic = params.get("outputTopic", "marketlens.features.days.v1");
