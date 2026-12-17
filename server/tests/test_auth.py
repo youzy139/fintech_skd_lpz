@@ -165,6 +165,9 @@ def test_roles_data_scopes_and_graphql_aliases(secured, monkeypatch):
     assert client.get("/api/features/metadata", headers=catalog).status_code == 403
     assert client.get("/api/features/latest", headers=catalog).status_code == 403
     assert client.get("/api/data/records", headers=catalog).status_code == 200
+    assert client.get("/api/data/facets", headers=catalog).status_code == 200
+    assert client.get("/api/data/records?measure=通胀", headers=catalog).status_code == 422
+    assert client.get("/api/data/records?country=XX", headers=catalog).json()["total"] == 0
     assert client.get("/api/data/governance", headers=catalog).status_code == 200
     assert client.get("/api/data/files/unknown/governance", headers=catalog).status_code == 404
     assert client.post("/graphql", json={"query": "{ sourceSummary }"}, headers=catalog).json()["data"]["sourceSummary"]["total_records"] == 2
@@ -277,6 +280,7 @@ def test_asset_and_source_scopes_filter_resources_and_block_aggregates(secured):
     assert client.get("/api/regimes/evaluation/stability", headers=scoped).status_code == 403
     assert client.post("/api/regimes/evaluation/alerts", json={"annotation_version": "annotation-test", "events": []}, headers=scoped).status_code == 403
     assert client.get("/api/research/cases/latest", headers=scoped).status_code == 403
+    assert client.get("/api/research/cases/HIGH_VOLATILITY/2024-01-02", headers=scoped).status_code == 403
     assert client.get("/api/features/latest", headers=scoped).status_code == 403
     assert [item["id"] for item in client.get("/api/data/files", headers=scoped).json()["items"]] == ["source"]
     assert client.get("/api/data/files/source/records", headers=scoped).status_code == 200
@@ -285,6 +289,7 @@ def test_asset_and_source_scopes_filter_resources_and_block_aggregates(secured):
     assert client.get("/api/data/version", headers=scoped).status_code == 403
     assert client.get("/api/data/records", headers=scoped).status_code == 403
     assert client.get("/api/data/tags", headers=scoped).status_code == 403
+    assert client.get("/api/data/facets", headers=scoped).status_code == 403
     assert client.get("/api/replay/calendar", headers=scoped).status_code == 403
     assert client.get("/api/home/summary", headers=scoped).status_code == 403
     assert client.post("/graphql", json={"query": "{ assets }"}, headers=scoped).json()["data"]["assets"][0]["code"] == "TEST"
@@ -322,6 +327,11 @@ def test_alert_evidence_receives_only_the_callers_source_allowlist(secured):
     assert case.status_code == 200
     assert case.json()["evidence"]["context"]["source_scope"] == "allowlist"
     assert calls[-1] == ("research", frozenset({"source"}))
+
+    client.app.state.service.research_case_for_event = evidence
+    selected = client.get("/api/research/cases/HIGH_VOLATILITY/2024-01-02", headers=bearer(token))
+    assert selected.status_code == 200
+    assert calls[-1] == ("HIGH_VOLATILITY", "2024-01-02", frozenset({"source"}))
 
 
 def test_scope_filtered_catalog_cache_does_not_leak_across_accounts(secured):

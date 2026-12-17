@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .catalog_facets import group_facets, query_groups
+
 import hashlib
 import json
 import re
@@ -237,12 +239,20 @@ class ClickHouseCatalogStore:
             "fields": [{"name": name, "non_null_count": int(count)} for name, _, count in fields],
         }
 
-    @synchronized
-    def list_tags(self, kind: str | None) -> list[dict[str, Any]]:
+    def _tag_counts(self, kind: str | None, *, limited: bool):
+        limit = " LIMIT 100" if limited else ""
         params = Parameters()
         where = f"WHERE kind = {params.add(kind)}" if kind else ""
-        rows = self.client.query(f"SELECT tag, sum(record_count) FROM active_source_tag_stats {where} GROUP BY tag ORDER BY sum(record_count) DESC, tag LIMIT 100", parameters=params.values).result_rows
-        return [{"tag": tag, "records": int(count)} for tag, count in rows]
+        rows = self.client.query(f"SELECT tag, sum(record_count) FROM active_source_tag_stats {where} GROUP BY tag ORDER BY sum(record_count) DESC, tag{limit}", parameters=params.values).result_rows
+        return rows
+
+    @synchronized
+    def list_tags(self, kind: str | None) -> list[dict[str, Any]]:
+        return [{"tag": tag, "records": int(count)} for tag, count in self._tag_counts(kind, limited=True)]
+
+    @synchronized
+    def list_facets(self, kind: str | None) -> dict[str, Any]:
+        return group_facets(self._tag_counts(kind, limited=False))
 
     @synchronized
     def list_files(self, kind: str | None, query: str | None, offset: int, limit: int) -> dict[str, Any]:
@@ -261,7 +271,7 @@ class ClickHouseCatalogStore:
         return {"total": int(total), "offset": offset, "limit": limit, "items": [{"id": row[0], "kind": row[1], "path": row[2], "status": row[3], "record_count": int(row[4]), "error_count": int(row[5]), "sheets": json.loads(row[6]), "error": row[7], "size": int(row[8]), "mtime_ns": int(row[9])} for row in rows]}
 
     @synchronized
-    def list_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any") -> dict[str, Any]:
+    def list_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any", facets: dict[str, str] | None = None) -> dict[str, Any]:
         selected_tags = list(dict.fromkeys(tags or ([tag] if tag else [])))
         if len(selected_tags) > 5:
             raise ValueError("最多同时筛选 5 个标签")
@@ -277,6 +287,13 @@ class ClickHouseCatalogStore:
             conditions.append(f"r.title ILIKE {params.add(f'%{query}%')}")
         if date:
             conditions.append(f"r.event_date = {params.add(date, 'Date32')}")
+        selected_tags, match, optional = query_groups(selected_tags, match, facets)
+        if optional:
+            placeholders = ",".join(params.add(item) for item in optional)
+            conditions.append(
+                "(r.source_id, r.record_index) IN "
+                f"(SELECT source_id, record_index FROM active_source_record_tags WHERE tag IN ({placeholders}))"
+            )
         group_clause = ""
         order = "r.event_date DESC, r.source_id, r.record_index DESC"
         if selected_tags:
@@ -294,7 +311,7 @@ class ClickHouseCatalogStore:
         else:
             from_clause = "FROM active_source_records r INNER JOIN active_source_files f ON f.id = r.source_id"
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-        if not query and not date and len(selected_tags) <= 1:
+        if not query and not date and not optional and len(selected_tags) <= 1:
             count_params = Parameters()
             count_conditions = []
             if source_id:
@@ -307,7 +324,7 @@ class ClickHouseCatalogStore:
             count_table = "active_source_tag_stats" if selected_tags else "active_source_files"
             total = self.client.query(f"SELECT sum(record_count) FROM {count_table} {count_where}", parameters=count_params.values).result_rows[0][0]
         elif len(selected_tags) > 1:
-            if not query and not date:
+            if not query and not date and not optional:
                 count_params = Parameters()
                 placeholders = ",".join(count_params.add(item) for item in selected_tags)
                 tag_conditions = [f"tag IN ({placeholders})"]
@@ -322,7 +339,7 @@ class ClickHouseCatalogStore:
         else:
             total = self.client.query(f"SELECT COUNT(*) {from_clause} {where}", parameters=params.values).result_rows[0][0]
         if selected_tags:
-            if len(selected_tags) > 1 and not query and not date:
+            if len(selected_tags) > 1 and not query and not date and not optional:
                 row_params = Parameters()
                 placeholders = ",".join(row_params.add(item) for item in selected_tags)
                 row_conditions = [f"tag IN ({placeholders})"]

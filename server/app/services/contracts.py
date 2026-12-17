@@ -17,6 +17,8 @@ class CatalogReader(Protocol):
 
     def file_governance(self, source_id: str) -> dict[str, Any] | None: ...
 
+    def list_facets(self, kind: str | None) -> dict[str, Any]: ...
+
     def list_tags(self, kind: str | None) -> list[dict[str, Any]]: ...
 
     def list_files(self, kind: str | None, query: str | None, offset: int, limit: int) -> dict[str, Any]: ...
@@ -32,6 +34,7 @@ class CatalogReader(Protocol):
         tag: str | None = None,
         tags: list[str] | None = None,
         match: str = "any",
+        facets: dict[str, str] | None = None,
     ) -> dict[str, Any]: ...
 
 

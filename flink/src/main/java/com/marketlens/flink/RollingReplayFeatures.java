@@ -16,7 +16,7 @@ import java.util.HashSet;
 import static com.marketlens.flink.ReplayFeatureShadow.JSON;
 
 /** Downstream of the existing event-time window, keyed by the isolated run. */
-public final class RollingReplayFeatures extends RichMapFunction<MarketDayEvent, String> {
+public class RollingReplayFeatures extends RichMapFunction<MarketDayEvent, String> {
     public static class History {
         public String session;
         public String run;
@@ -34,6 +34,10 @@ public final class RollingReplayFeatures extends RichMapFunction<MarketDayEvent,
 
     @Override
     public String map(MarketDayEvent event) throws Exception {
+        return JSON.writeValueAsString(compute(event));
+    }
+
+    final ObjectNode compute(MarketDayEvent event) throws Exception {
         ObjectNode result = JSON.valueToTree(event);
         // State I/O failures must fail the job. Only invalid optional features
         // can fall back to the ordinary window and the Python reference.
@@ -46,7 +50,7 @@ public final class RollingReplayFeatures extends RichMapFunction<MarketDayEvent,
         }
         if (next == null) result.putNull("shadow_features");
         else history.update(next);
-        return JSON.writeValueAsString(result);
+        return result;
     }
 
     static History advance(History prior, MarketDayEvent event, ObjectNode result) throws IOException {

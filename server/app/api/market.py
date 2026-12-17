@@ -173,6 +173,16 @@ def activate_alert_rule(version: str, request: Request):
         raise HTTPException(404, "规则版本不存在") from None
 
 
+@router.get("/api/research/cases/{rule}/{event_date}")
+def research_case_for_event(rule: str, event_date: str, request: Request):
+    principal = getattr(request.state, "principal", None)
+    sources = None if has_full_scope(principal, "source") else principal.sources
+    try:
+        return current_service(request).research_case_for_event(rule, event_date, sources)
+    except KeyError:
+        raise HTTPException(404, "当前规则下未找到该日预警，请重新选择") from None
+
+
 @router.get("/api/research/cases/latest")
 def latest_research_case(request: Request):
     try:

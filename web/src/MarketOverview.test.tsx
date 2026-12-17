@@ -9,7 +9,8 @@ const assets = [
   { code: 'SPX.GI', name: '标普500', category: '全球权益', field: 'close', start: '2020-01-01', end: '2026-04-30', rows: 100 },
   { code: 'BOND.YIELD', name: '示例国债', category: '债券', field: 'yield', start: '2020-01-01', end: '2026-04-30', rows: 100 },
 ]
-const points = Array.from({ length: 100 }, (_, index) => ({ date: `2026-01-${String(index % 28 + 1).padStart(2, '0')}`, value: index + 1 }))
+const points = Array.from({ length: 100 }, (_, index) => ({ date: new Date(Date.UTC(2026, 0, index + 1)).toISOString().slice(0, 10), value: index + 1 }))
+let observations: typeof points
 const defaultWorkspace: ResearchWorkspace = { workspace_version: 'market-workspace-v1', search: '', category: 'all', watchlist_only: false, watchlist: [], selected_asset: 'SPX.GI', visible_range: 500, revision: 0, updated_at: null }
 let storedWorkspace: ResearchWorkspace
 let failSave: boolean
@@ -20,6 +21,7 @@ describe('MarketOverview asset browser', () => {
   beforeEach(() => {
     window.history.replaceState(null, '', '/#/overview')
     storedWorkspace = { ...defaultWorkspace, watchlist: [] }
+    observations = points
     failSave = false
     vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => {
       if (path === '/api/research/workspace') {
@@ -31,10 +33,57 @@ describe('MarketOverview asset browser', () => {
         return Promise.resolve({ ok: true, json: async () => storedWorkspace })
       }
       const code = path.includes('BOND.YIELD') ? 'BOND.YIELD' : 'SPX.GI'
-      return Promise.resolve({ ok: true, json: async () => ({ code, name: code, field: code === 'BOND.YIELD' ? 'yield' : 'close', unit: 'source', points }) })
+      const isYield = code === 'BOND.YIELD'
+      return Promise.resolve({ ok: true, json: async () => ({ code, name: code, field: isYield ? 'yield' : 'close', unit: isYield ? 'percent' : 'source_close', points: observations }) })
     }))
   })
   afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+  it('computes changes from the visible observations and keeps observation dates separate from the model date', async () => {
+    render(<MarketOverview {...props} />)
+    await screen.findByTestId('chart')
+    expect(screen.getByText('2026-04-10')).toBeInTheDocument()
+    expect(screen.getByText('+1.01%')).toHaveClass('positive')
+    expect(screen.getByText('+9900.00%')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '60 日' }))
+    expect(screen.getByText('+143.90%')).toBeInTheDocument()
+    expect(screen.getByText('41.00')).toBeInTheDocument()
+    expect(screen.queryByText('+9900.00%')).not.toBeInTheDocument()
+    expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).includes('/series?'))).toHaveLength(1)
+  })
+
+  it('shows percentage-point yield data as percentages and compares changes in basis points', async () => {
+    observations = [{ date: '2026-01-01', value: 2.4 }, { date: '2026-01-02', value: 2.5 }, { date: '2026-01-05', value: 2.465 }]
+    storedWorkspace.selected_asset = 'BOND.YIELD'
+    render(<MarketOverview {...props} />)
+    await screen.findByTestId('chart')
+    expect(screen.getByText('2.465%')).toHaveClass('negative')
+    expect(screen.getByText('-3.50 BP')).toHaveClass('negative')
+    expect(screen.getByText('+6.50 BP')).toHaveClass('positive')
+    expect(screen.queryByText('涨跌幅')).not.toBeInTheDocument()
+  })
+
+  it('leaves single-point changes neutral and clears the plot and CSV when a search has no results', async () => {
+    observations = [{ date: '2026-01-01', value: 12 }]
+    render(<MarketOverview {...props} />)
+    await screen.findByTestId('chart')
+    expect(screen.getByText('涨跌幅').nextElementSibling).toHaveTextContent('—')
+    expect(screen.getByText('区间涨跌幅').nextElementSibling).toHaveAttribute('class', '')
+    fireEvent.change(screen.getByLabelText('搜索资产'), { target: { value: '不存在的资产' } })
+    expect(screen.getByText('无匹配资产')).toBeInTheDocument()
+    expect(screen.queryByTestId('chart')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '导出 CSV' })).toBeDisabled()
+  })
+
+  it('keeps a restricted shared view within the authorized directory and exposes no market-wide actions', async () => {
+    window.history.replaceState(null, '', '/#/overview?share=market-workspace-v1&selected=SPX.GI&watch=SPX.GI')
+    render(<MarketOverview {...props} assets={[assets[1]]} latest={null} />)
+    await screen.findByTestId('chart')
+    expect(screen.getByText(/已打开分享视图并按当前可用资产裁剪/)).toBeInTheDocument()
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/research/workspace', '/api/assets/BOND.YIELD/series?limit=500'])
+    expect(screen.queryByText('当前市场状态')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '打开历史回放' })).not.toBeInTheDocument()
+  })
 
   it('filters assets, loads the selected series and changes the visible range', async () => {
     render(<MarketOverview {...props} />)

@@ -1,13 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import Landing from './Landing'
 import Icon from './Icon'
-import Workspace from './Workspace'
+import Workspace, { UserMenu } from './Workspace'
 import { api } from './api'
 import { useAuth } from './Auth'
 import { allowedPages, pages, resolvePage, type Page } from './navigation'
 import { ErrorMessage, Loading } from './ui'
-import type { Alert, Asset, HomeSummary, Regime } from './types'
+import type { Alert, Asset, Regime } from './types'
 
+const Landing = lazy(() => import('./Landing'))
 const MarketOverview = lazy(() => import('./MarketOverview'))
 const RegimeAnalysis = lazy(() => import('./RegimeAnalysis'))
 const RegimeStability = lazy(() => import('./RegimeStability'))
@@ -26,17 +26,10 @@ export default function App() {
   const { user } = useAuth()
   const fullMarketAccess = user.assets.includes('*')
   const [page, setPage] = useState<Page>(() => resolvePage(window.location.hash, user.domains, user.role, user.assets))
-  const [homeData, setHomeData] = useState<HomeSummary | null>(null)
-  const [homeError, setHomeError] = useState('')
   const [data, setData] = useState<DashboardData | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const loadingRef = useRef(false)
-  const loadHome = useCallback(async () => {
-    setHomeError('')
-    try { setHomeData(await api<HomeSummary>('/api/home/summary')) }
-    catch (reason) { setHomeError(reason instanceof Error ? reason.message : '市场摘要暂不可用') }
-  }, [])
   const loadMarket = useCallback(async () => {
     if (loadingRef.current) return
     loadingRef.current = true; setLoading(true); setError('')
@@ -61,14 +54,11 @@ export default function App() {
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
   }, [user.domains, user.role, user.assets])
-  useEffect(() => { if (fullMarketAccess && user.domains.includes('market') && user.domains.includes('catalog')) void loadHome() }, [fullMarketAccess, loadHome, user.domains])
   useEffect(() => { if (user.domains.includes('market') && marketPages.includes(page) && !data && !error) void loadMarket() }, [page, data, error, loadMarket, user.domains])
   useEffect(() => { window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior }); document.title = `${pages.find(item => item[0] === page)?.[1]} · MarketLens` }, [page])
-  if (!allowedPages(user.domains, user.role, user.assets).length) return <main className="connection-state"><Icon name="alerts" /><h1>暂无可访问的数据范围</h1><p>请联系管理员授予市场分析或数据目录权限。</p></main>
-  const latest = data?.latest ?? homeData?.latest
-  const alertCount = data?.alerts.length ?? homeData?.alert_count ?? 0
+  if (!allowedPages(user.domains, user.role, user.assets).length) return <main className="connection-state"><UserMenu /><Icon name="alerts" /><h1>暂无可访问的数据范围</h1><p>请联系管理员授予市场分析或数据目录权限。</p></main>
   let content: React.ReactNode
-  if (page === 'home') content = <Landing data={homeData} error={homeError} onRetry={() => void loadHome()} onEnter={() => navigate('overview')} onNavigate={navigate} />
+  if (page === 'home') content = <Landing onNavigate={navigate} />
   else if (page === 'replay') content = <ReplayCenter />
   else if (page === 'evaluation') content = <RegimeStability />
   else if (page === 'case') content = <ResearchCase />
@@ -84,8 +74,8 @@ export default function App() {
       {page === 'overview' && <MarketOverview assets={data.assets} latest={data.latest} alerts={data.alerts} loading={loading} onRefresh={refresh} onNavigate={navigate} />}
       {page === 'regimes' && data.latest && <RegimeAnalysis states={data.states} latest={data.latest} />}
       {page === 'features' && data.latest && <FeatureAnalysis states={data.states} latest={data.latest} />}
-      {page === 'alerts' && <AlertCenter alerts={data.alerts} onChanged={() => { refresh(); if (user.domains.includes('catalog')) void loadHome() }} />}
+      {page === 'alerts' && <AlertCenter alerts={data.alerts} onChanged={refresh} />}
     </>
   }
-  return <Workspace page={page} onNavigate={navigate} latest={latest} alertCount={alertCount}><Suspense fallback={<Loading>正在加载分析模块…</Loading>}>{content}</Suspense></Workspace>
+  return <Workspace page={page} onNavigate={navigate}><Suspense fallback={<Loading>正在加载分析模块…</Loading>}>{content}</Suspense></Workspace>
 }

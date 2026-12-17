@@ -16,13 +16,20 @@ const responses: Record<string, unknown> = {
   '/api/features/latest': latest,
   '/api/regimes?limit=2000': [latest],
   '/api/alerts?limit=100': [],
+  '/api/alerts?limit=4': [],
   '/api/features/metadata': { feature_contract: { features: [], algorithm: 'test', feature_version: 'test' }, model_parameters: {}, data_version: 'test', input_version: 'test', state_model_version: 'test' },
-  '/api/assets/SPX.GI/series?limit=500': { points: [] },
+  '/api/assets/SPX.GI/series?limit=500': { points: [{ date: '2026-04-29', value: 100 }, { date: '2026-04-30', value: 101 }] },
   '/api/data/summary': { total_files: 1046, imported_files: 1046, total_records: 1556492, errors: 0, groups: [{ kind: 'social', files: 1, records: 42 }] },
   '/api/data/overview': { kind: null, files: 1046, records: 1556492, start_date: '1970-01-02', end_date: '2026-04-30', undated_records: 0, granularity: 'year', trend: [{ period: '2024', count: 2 }], fields: [{ name: 'text', non_null_count: 42 }] },
   '/api/data/overview?kind=social': { kind: 'social', files: 1, records: 42, start_date: '2024-01-01', end_date: '2024-01-02', undated_records: 0, granularity: 'day', trend: [{ period: '2024-01-02', count: 42 }], fields: [{ name: 'text', non_null_count: 42 }] },
-  '/api/data/tags': [{ tag: '人工智能', records: 1 }],
-  '/api/data/tags?kind=social': [{ tag: '人工智能', records: 1 }, { tag: '半导体', records: 1 }, { tag: '通胀', records: 1 }, { tag: '外汇', records: 1 }, { tag: '股票市场', records: 1 }, { tag: '政策与监管', records: 1 }],
+  '/api/data/facets': {
+    topics: [{ tag: '人工智能', records: 1 }],
+    fields: [
+      { key: 'country', label: '国家编码', values: [{ value: 'CN', records: 17 }, { value: 'US', records: 29 }] },
+      { key: 'measure', label: '行情字段', values: [{ value: '收盘价', records: 15 }, { value: '收益率', records: 8 }] },
+    ],
+  },
+  '/api/data/facets?kind=social': { topics: [{ tag: '人工智能', records: 1 }, { tag: '半导体', records: 1 }, { tag: '通胀', records: 1 }, { tag: '外汇', records: 1 }, { tag: '股票市场', records: 1 }, { tag: '政策与监管', records: 1 }], fields: [] },
   '/api/data/records?offset=0&limit=20': { total: 1556492, offset: 0, limit: 20, items: [socialRecord] },
   '/api/data/records?offset=0&limit=20&kind=social': { total: 42, offset: 0, limit: 20, items: [socialRecord] },
   '/api/data/records?offset=0&limit=20&tags=%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD&match=any&kind=social': { total: 1, offset: 0, limit: 20, items: [socialRecord] },
@@ -30,13 +37,14 @@ const responses: Record<string, unknown> = {
   '/api/data/records?offset=0&limit=20&tags=%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD&tags=%E5%8D%8A%E5%AF%BC%E4%BD%93&match=all&kind=social': { total: 1, offset: 0, limit: 20, items: [socialRecord] },
   '/api/data/records?offset=20&limit=20&kind=social': { total: 42, offset: 20, limit: 20, items: [{ ...socialRecord, record_index: 20, text: '第二页正文', payload: { text: '第二页正文' } }] },
   '/api/data/files?offset=0&limit=20&kind=social': { total: 1, offset: 0, limit: 20, items: [{ id: 'source', kind: 'social', path: '科技.csv', status: 'imported', record_count: 42, error_count: 0, sheets: [], size: 100 }] },
+  '/api/data/files?offset=0&limit=20': { total: 1, offset: 0, limit: 20, items: [{ id: 'source', kind: 'social', path: '科技.csv', status: 'imported', record_count: 42, error_count: 0, sheets: [], size: 100 }] },
   '/api/data/files/source/records?offset=0&limit=20': { total: 42, offset: 0, limit: 20, items: [socialRecord] },
 }
 
 async function openDataCenter() {
   render(<App />)
   await screen.findAllByText('震荡平衡 · C1')
-  fireEvent.click(screen.getByRole('button', { name: /进入市场工作台/ }))
+  fireEvent.click(screen.getByRole('button', { name: /进入研究工作区/ }))
   await waitFor(() => expect(screen.getByRole('heading', { name: '市场总览' })).toBeInTheDocument())
   fireEvent.click(screen.getByRole('button', { name: /数据中心/ }))
   await waitFor(() => expect(screen.getByRole('heading', { name: '全部数据' })).toBeInTheDocument())
@@ -77,16 +85,33 @@ describe('App', () => {
     expect(window.location.hash).toBe('#/data')
   })
 
-  it('loads a small home summary and preserves dashboard navigation', async () => {
+  it('isolates the quote snapshot from research and administration', async () => {
     render(<App />)
-    expect(screen.getByText('读懂市场状态，')).toBeInTheDocument()
+    await screen.findByRole('heading', { name: '市场行情' })
     await screen.findAllByText('震荡平衡 · C1')
-    expect(fetch).toHaveBeenCalledTimes(1)
-    expect(fetch).toHaveBeenCalledWith('/api/home/summary', { signal: undefined })
-    fireEvent.click(screen.getByRole('button', { name: /进入市场工作台/ }))
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual([
+      '/api/home/summary', '/api/alerts?limit=4', '/api/assets', '/api/assets/SPX.GI/series?limit=500',
+    ])
+    expect(screen.getByRole('button', { name: /标普500/ })).toHaveTextContent('+1.00%')
+    expect(screen.queryByRole('navigation', { name: '系统管理' })).toBeNull()
+    expect(screen.queryByRole('navigation', { name: '研究工作区' })).toBeNull()
+    expect(screen.getByRole('button', { name: '状态分析' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '60日' }))
+    expect(screen.getByRole('button', { name: '60日' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: /进入研究工作区/ }))
     await waitFor(() => expect(screen.getByRole('heading', { name: '市场总览' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: /终端首页/ }))
-    expect(screen.getByText('从一个更清晰的视角，观察市场。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /行情首页/ }))
+    await screen.findByRole('heading', { name: '市场行情' })
+  })
+
+  it('opens the separate admin area without fetching market data', async () => {
+    window.history.replaceState(null, '', '/#/accounts')
+    render(<App />)
+    await screen.findByRole('navigation', { name: '系统管理' })
+    expect(screen.getByRole('heading', { name: '账号权限' })).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: '研究工作区' })).toBeNull()
+    expect(fetch).not.toHaveBeenCalledWith('/api/home/summary', expect.anything())
+    expect(fetch).not.toHaveBeenCalledWith('/api/assets', expect.anything())
   })
 
   it('loads data pages without repeating market requests and renders safe readable content', async () => {
@@ -129,7 +154,7 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByText(/当前标签.*人工智能/)).toBeInTheDocument())
     expect(fetch).toHaveBeenCalledWith('/api/data/records?offset=0&limit=20&tags=%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD&match=any&kind=social', expect.anything())
     expect(tag).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText(/共 1 条匹配记录/)).toBeInTheDocument()
+    expect(await screen.findByText(/共 1 条匹配记录/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '清除标签筛选' }))
     await waitFor(() => expect(screen.queryByText(/当前标签.*人工智能/)).not.toBeInTheDocument())
     expect(fetch).toHaveBeenCalledWith('/api/data/records?offset=0&limit=20&kind=social', expect.anything())
@@ -145,7 +170,7 @@ describe('App', () => {
     fireEvent.change(screen.getByRole('combobox', { name: '标签匹配方式' }), { target: { value: 'all' } })
     await waitFor(() => expect(screen.getByText(/当前标签（全部匹配）/)).toBeInTheDocument())
     expect(fetch).toHaveBeenCalledWith('/api/data/records?offset=0&limit=20&tags=%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD&tags=%E5%8D%8A%E5%AF%BC%E4%BD%93&match=all&kind=social', expect.anything())
-    expect(screen.getByText(/共 1 条匹配记录/)).toBeInTheDocument()
+    expect(await screen.findByText(/共 1 条匹配记录/)).toBeInTheDocument()
   })
 
   it('limits selection to five tags and explains the limit', async () => {
@@ -160,6 +185,77 @@ describe('App', () => {
     expect(screen.getByRole('status')).toHaveTextContent('已达到 5 个标签上限')
   })
 
+  it('keeps searchable exact fields out of topic tags and applies title, date and topics to the same server query', async () => {
+    await openDataCenter()
+    expect(screen.queryByRole('button', { name: /国家编码:CN/ })).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: '国家编码 全部' }))
+    fireEvent.change(screen.getByLabelText('搜索国家编码'), { target: { value: 'cn' } })
+    expect(screen.queryByRole('button', { name: 'US 29 条' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'CN 17 条' }))
+    expect(fetch).toHaveBeenCalledWith('/api/data/records?offset=0&limit=20&country=CN', expect.anything())
+    expect(screen.getByText('已选 0/5')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '人工智能 1 条' }))
+    fireEvent.change(screen.getByLabelText('搜索记录'), { target: { value: 'GDP' } })
+    fireEvent.change(screen.getByLabelText('按日期筛选'), { target: { value: '2024-01-02' } })
+    fireEvent.click(screen.getByRole('button', { name: '查询记录' }))
+    expect(fetch).toHaveBeenCalledWith('/api/data/records?offset=0&limit=20&query=GDP&date=2024-01-02&tags=%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD&match=any&country=CN', expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: '清除国家编码筛选' }))
+    expect(fetch).toHaveBeenCalledWith('/api/data/records?offset=0&limit=20&query=GDP&date=2024-01-02&tags=%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD&match=any', expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: '重置筛选' }))
+    expect(screen.getByLabelText('搜索记录')).toHaveValue('')
+    expect(screen.getByLabelText('按日期筛选')).toHaveValue('')
+    expect(screen.getByText('已选 0/5')).toBeVisible()
+    expect(await screen.findByText('原文', { selector: 'p' })).toBeVisible()
+  })
+
+  it('scopes a field selection to a single file and discards it when switching source types', async () => {
+    await openDataCenter()
+    fireEvent.click(await screen.findByRole('button', { name: '行情字段 全部' }))
+    fireEvent.click(screen.getByRole('button', { name: '收益率 8 条' }))
+    fireEvent.click(screen.getByText('来源文件与入库核对'))
+    fireEvent.click(await screen.findByRole('button', { name: '只看此文件' }))
+    expect(fetch).toHaveBeenCalledWith('/api/data/files/source/records?offset=0&limit=20&measure=%E6%94%B6%E7%9B%8A%E7%8E%87', expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: /社交媒体/ }))
+    expect(screen.queryByRole('button', { name: '清除行情字段筛选' })).toBeNull()
+    expect(await screen.findByText('原文', { selector: 'p' })).toBeVisible()
+    expect(fetch).toHaveBeenCalledWith('/api/data/records?offset=0&limit=20&kind=social', expect.anything())
+  })
+
+  it('does not issue global queries for a restricted source account, even after clearing a file', async () => {
+    vi.spyOn(Auth, 'useAuth').mockReturnValue({
+      enabled: true,
+      user: { username: 'limited', role: 'observer', domains: ['catalog'], assets: [], sources: ['source'], expires_at: null, can_control_replay: false },
+    })
+    window.history.replaceState(null, '', '/#/data')
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: '只看此文件' }))
+    expect(await screen.findByText('原文', { selector: 'p' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '清除文件筛选' }))
+    expect(screen.queryByText('来源质量与保留策略')).toBeNull()
+    expect(screen.queryByLabelText('搜索记录')).toBeNull()
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/data/files?offset=0&limit=20', '/api/data/files/source/records?offset=0&limit=20'])
+  })
+
+  it('reports missing facet support and retries only the facet request', async () => {
+    window.history.replaceState(null, '', '/#/data')
+    let failed = false
+    vi.mocked(fetch).mockImplementation(async path => {
+      if (!failed && path === '/api/data/facets') {
+        failed = true
+        return { ok: false, status: 404, json: async () => ({ detail: 'Not Found' }) } as Response
+      }
+      return { ok: true, json: async () => responses[String(path)] } as Response
+    })
+    render(<App />)
+    expect(await screen.findByText(/主题与字段筛选暂不可用/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: '国家编码 全部' })).toBeNull()
+    expect(screen.getByLabelText('搜索记录')).toBeEnabled()
+    vi.mocked(fetch).mockClear()
+    fireEvent.click(screen.getByRole('button', { name: '重试筛选项' }))
+    expect(await screen.findByRole('button', { name: '国家编码 全部' })).toBeVisible()
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/data/facets'])
+  })
+
   it('renders feature heatmap values and preserves missing data as null', async () => {
     const original = responses['/api/regimes?limit=2000']
     const early = { ...latest, date: '2015-01-05', features: { ...latest.features, trend: null } }
@@ -167,7 +263,7 @@ describe('App', () => {
     try {
       render(<App />)
       await screen.findAllByText('震荡平衡 · C1')
-      fireEvent.click(screen.getByRole('button', { name: /进入市场工作台/ }))
+      fireEvent.click(screen.getByRole('button', { name: /进入研究工作区/ }))
       fireEvent.click(await screen.findByRole('button', { name: /状态分析/ }))
       expect(await screen.findByText('状态特征热力图')).toBeInTheDocument()
       expect(screen.getByText(/灰色为缺失值，不按 0 处理/)).toBeInTheDocument()

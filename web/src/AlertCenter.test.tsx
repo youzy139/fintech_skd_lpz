@@ -20,6 +20,7 @@ it('shows rule versions, alert evidence and saves a new deterministic version', 
   vi.stubGlobal('fetch', fetcher)
   render(<AlertCenter alerts={[alert]} onChanged={onChanged} />)
   await screen.findByDisplayValue('rules-old · admin · 当前')
+  expect(screen.getByRole('link', { name: '复盘' })).toHaveAttribute('href', '#/case?rule=HIGH_VOLATILITY&date=2024-03-01')
   const trigger = screen.getByRole('button', { name: '查看证据' })
   fireEvent.click(trigger)
   expect(screen.getByRole('dialog', { name: /市场波动率异常/ })).toBeInTheDocument()

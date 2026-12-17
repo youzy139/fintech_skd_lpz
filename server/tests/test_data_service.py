@@ -108,3 +108,22 @@ def test_remote_catalog_hides_transport_and_response_details():
         RemoteCatalogClient("file:///tmp/catalog")
     with pytest.raises(ValueError, match="超时"):
         RemoteCatalogClient("http://data-service:8000", 0)
+
+
+def test_remote_catalog_forwards_exact_fields_separately_from_topics():
+    requests = []
+
+    def respond(request, timeout):
+        requests.append(urlsplit(request.full_url))
+        return FakeResponse({})
+
+    client = RemoteCatalogClient("http://data-service:8000", 2.5, respond)
+    client.list_facets("news")
+    client.list_records(None, None, None, 0, 10, tags=["通胀", "半导体"],
+                        facets={"country": "001", "institution": "A & B"})
+    assert requests[0].path == "/api/data/facets"
+    assert parse_qs(requests[0].query) == {"kind": ["news"]}
+    params = parse_qs(requests[1].query)
+    assert params["country"] == ["001"]
+    assert params["institution"] == ["A & B"]
+    assert params["tags"] == ["通胀", "半导体"]

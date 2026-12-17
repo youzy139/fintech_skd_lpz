@@ -1,5 +1,13 @@
 # AGENTS.md
 
+2026-12-17 已验收工作区按用户要求同步为 [v0.7.9 测试版](docs/releases/v0.7.9.md)。前端保持现状。5174 仍运行验收时的独立镜像，不能用版本声明推断该站点已重新部署。下阶段的实时计算与事务持久化解耦单独验证，未纳入此版本。
+
+2026-12-17 [预警复盘与终端细节](docs/terminal-search.md)已在 5174 的 ml-live076-d16 验证。本次仅 frontend、feature-service 更新至 review2-d17，主后端和数据服务保留 search-d17。沿用原编排文件顺序，在 search.yaml 之后叠加本地 server/data/delivery-ui-d17/review2.yaml。保留所有原卷、身份、历史和作业配置。[作业级事务交付协调器](docs/transaction-delivery.md)仅用于独立基准，未启用在 5174，P4 继续开放。当前工作区尚未发布。
+
+2026-12-17 后续未发布工作区完成[行情终端和分组检索](docs/terminal-search.md)、[事务输出与算子链实验](docs/transaction-visibility.md)。5174 的 ml-live076-d16 已仅更新 frontend、backend、data-service 到 search-d17，保留供给版特征服务及原有卷。不要用基础编排覆盖。独立事务探针与新拓扑未用于站点。原始证据和标签不变。
+
+2026-12-17 已按验收分批同步 v0.7.5 至 v0.7.8，main 和 origin/main 指向 3ccb603。四个标签的五项 CI 最终均通过，v0.7.8 首次 Maven 打包失败后仅重跑失败项和依赖任务。后续[双运行常驻实验](docs/resident-replay.md)只在隔离环境验证，未纳入标签。5174 保留原供给镜像与卷。P4、P6-06 仍开放。
+
 2026-12-17 当前整理版本 [v0.7.8](docs/releases/v0.7.8.md)。5174 由隔离项目 ml-live076-d16 提供，保留历史、卷、身份和证据，不在已有回放期间替换作业包。不得清理 Docker 或迁往移动硬盘。
 
 [滚动回放历史](docs/replay-rolling.md)仅供新会话、同版作业包及隔离验证，默认关闭。原站点沿用上一批供给版。
@@ -186,7 +194,7 @@ docs/                      # 架构、质量、部署、专项验收、发布和
 - 核心领域、解析和算法放在 `market_core`，禁止反向依赖 `server` 或 `web`。
 - `server` 负责配置、运行存储、服务组装、治理和接口，不承接新的领域算法。
 - 前端只通过 API 获取真实状态，不硬编码市场判断。ECharts 按需注册图表/组件，处理 `ResizeObserver`、窗口尺寸变化、事件解绑和 `dispose()`。
-- 当前工作区的终端化前端使用 `Workspace` 统一布局，`MarketOverview`、`RegimeAnalysis`、`FeatureAnalysis` 和 `Accounts` 分离页面职责；账号、审计和系统监控分别使用 `#/accounts`、`#/audit`、`#/system`。普通折线图通过 `Chart` 加载，状态散点/热力图通过 `RegimeChart` 加载，共享 `EChartsCanvas` 生命周期。浅色金融终端采用红涨绿跌，缺失值不附加涨跌颜色。顶部账号栏使用 `fixed` 定位，`app-frame` 在桌面/移动端分别预留 52/50px，避免主页滚动到底部时顶栏被裁切；该批次已获用户明确本地提交授权，不改变既有 `v0.3.4` 标签。
+- 终端在 `Workspace` 内按权限分别渲染主导航、研究二级导航或管理中心，使用 `--bar` 预留固定顶栏高度。账号、审计和系统监控分别使用 `#/accounts`、`#/audit`、`#/system`。普通折线图通过 `Chart` 加载，状态散点和热力图通过 `RegimeChart` 加载，共享 `EChartsCanvas` 生命周期。红涨绿跌，缺失值不附加涨跌颜色。
 - 数据服务拥有文件、记录、标签、导入批次和目录缓存；特征服务拥有模型、状态历史、回放会话、逐日回放预警、只读稳定性报告及研究案例；预警服务从特征服务读取状态，用同一纯规则重建当前历史预警视图。
 - 回放预警仍在特征服务内调用 `market_core.models.alerts.generate_alerts`，不增加逐日网络依赖。修改或恢复规则版本会重建当前历史预警视图，不改写已保存的回放结果。
 - 主后端设置 `FEATURE_SERVICE_URL` 后不得再创建第二份模型或回放管理器。前端与 Nginx 只访问主后端；REST 代理须保留查询、正文、幂等键、状态码、控制响应头和错误结构，WebSocket 中继须保留上游关闭码。
@@ -267,7 +275,7 @@ docs/                      # 架构、质量、部署、专项验收、发布和
 - 主要 REST 覆盖健康/就绪、首页摘要、资产、状态、只读稳定性评估、研究案例、特征、预警/规则/证据、数据质量与目录、回放日历/会话/控制/结果、Kafka/Flink 状态、账号/审计、系统指标和依赖监控。
 - GraphQL `/graphql` 当前只有 `assets`、`latestState`、`sourceSummary`，resolver 同样执行功能域鉴权。OpenAPI 由 FastAPI 在 `/docs` 和 `/openapi.json` 提供。
 - HTTP 响应带 `X-Request-ID`；错误保留 `detail` 并增加 `error.code/message/request_id`。请求日志只记录路由模板、状态、耗时、请求 ID 等，不记录查询正文、敏感配置或密钥；内部异常和上游地址不得泄露给客户端。
-- 首页使用轻量摘要，主要页面和图表按需加载；数据中心不得一次加载整库，文件目录、长文本和原始字段按需查询。
+- 仅行情首页加载摘要、近期预警与最多五条收盘序列，研究及管理模块按需加载。数据中心使用分组字段和独立主题，禁止一次加载全部记录。受限账号仅查询授权来源。
 - 新闻、帖子、研究文本和原始字段均是不可信输入。React 按文本渲染，不使用 `dangerouslySetInnerHTML` 展示原始 HTML；缺失值显示为缺失，不填零。
 - 前端使用自实现哈希路由和权限导航。`npm run dev` 是固定 `5174/18000` 的合成前后端联动测试入口；`npm run dev:frontend` 才只启动 Vite，并将 `/api`、`/graphql`、`/ws` 代理到 `VITE_API_TARGET`（默认 `http://localhost:8000`）。生产由 Nginx 同源代理，测试端口约定不改变容器入口。
 

@@ -1,61 +1,108 @@
 import { version } from '../package.json'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import Brand from './Brand'
 import Icon from './Icon'
 import { useAuth } from './Auth'
-import { directionTone, percent, numeric } from './format'
 import { allowedPages, pages, type Page } from './navigation'
 import { scrollExactlyToTop } from './motion'
-import type { Regime } from './types'
 
-const descriptions: Partial<Record<Page, string>> = {
-  home: '聚合市场状态、数据基础与研究入口。',
-  overview: '从资产走势、市场状态与风险信号进入研究。',
-  regimes: '沿时间复核市场状态、训练边界与特征变化。',
-  evaluation: '复核完整参数网格下的状态稳定性、实验血缘与评估边界。',
-  case: '沿真实规则、前后特征、当时背景与历史回放复核研究案例。',
-  features: '比较多资产特征的历史变化与标准化偏离。',
-  alerts: '按确定性规则定位异常，并核对统计与背景证据。',
-  replay: '按事件时间重现当时可见数据形成的判断。',
-  data: '检索多源记录、原始字段、标签与来源文件。',
-  accounts: '管理用户角色、功能域和账号状态。',
-  audit: '复核管理操作、回放控制与归档证据。',
-  system: '检查依赖连接、缓存分工与熔断状态。',
+const roles = { observer: '观察者', analyst: '分析员', admin: '管理员' }
+const primary: Page[] = ['home', 'overview', 'alerts', 'replay', 'data']
+const research: Page[] = ['overview', 'regimes', 'features', 'evaluation']
+const risk: Page[] = ['alerts', 'case']
+
+export function UserMenu() {
+  const { user, enabled, preview, busy, logout } = useAuth()
+  const [expanded, setExpanded] = useState(false)
+  const parent = useRef<HTMLDivElement>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!expanded) return
+    const close = (event: PointerEvent) => {
+      if (!parent.current?.contains(event.target as Node)) setExpanded(false)
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setExpanded(false); toggle.current?.focus() }
+    }
+    window.addEventListener('pointerdown', close)
+    window.addEventListener('keydown', escape)
+    return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', escape) }
+  }, [expanded])
+  return <div className="user-access" ref={parent} onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false)
+  }}>
+    <button className="user-toggle" aria-expanded={expanded} aria-label="用户菜单" ref={toggle} onClick={() => setExpanded(!expanded)}>
+      <span>{user.username.slice(0, 1).toUpperCase()}</span><b>{user.username}</b><Icon name="down" />
+    </button>
+    {expanded && <div className="user-popover">
+      <strong>{user.username}</strong><small>{roles[user.role]} · {preview ? '合成预览 · 自动登录' : enabled ? '历史数据研究' : '未启用认证'}</small>
+      {user.role === 'admin' && <button onClick={() => { setExpanded(false); window.location.hash = '/accounts' }}><Icon name="accounts" />管理中心</button>}
+      {enabled && <button disabled={busy} onClick={() => void logout?.()}><Icon name="logout" />退出登录</button>}
+    </div>}
+  </div>
 }
 
-export default function Workspace({ page, onNavigate, latest, alertCount, children }: { page: Page; onNavigate: (page: Page) => void; latest?: Regime | null; alertCount: number; children: React.ReactNode }) {
-  const { user } = useAuth()
+export default function Workspace({ page, onNavigate, children }: {
+  page: Page; onNavigate: (page: Page) => void; children: React.ReactNode
+}) {
+  const { user, preview, enabled } = useAuth()
   const [menu, setMenu] = useState(false)
   const [showBackToTop, setShowBackToTop] = useState(false)
   const current = pages.find(item => item[0] === page)!
   const allowed = allowedPages(user.domains, user.role, user.assets)
+  const inResearch = research.includes(page)
+  const inAdmin = current[4] === 'system'
   useEffect(() => {
     const onScroll = () => setShowBackToTop(window.scrollY > 420)
     window.addEventListener('scroll', onScroll, { passive: true }); onScroll()
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
-  const navigate = (next: Page) => { onNavigate(next); setMenu(false) }
-  return <div className="shell">
+  useEffect(() => {
+    setMenu(false)
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenu(false) }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [page])
+  const item = (id: Page, mode: 'top' | 'mobile' | 'research' | 'admin') => {
+    if (!allowed.includes(id)) return null
+    const [, label, icon] = pages.find(entry => entry[0] === id)!
+    const group = mode === 'top' && id === 'overview'
+    const activeGroup = group && inResearch || mode === 'top' && id === 'alerts' && page === 'case'
+    const title = group ? '研究工作区' : mode === 'research' && id === 'alerts' ? '预警列表' : label
+    return <button key={id} aria-current={page === id ? 'page' : activeGroup ? 'location' : undefined}
+      onClick={() => { setMenu(false); onNavigate(id) }}>
+      {(mode === 'mobile' || mode === 'admin') && <Icon name={icon} />}{title}
+    </button>
+  }
+  return <div className="terminal">
     <a className="skip-link" href="#workspace-content" onClick={event => { event.preventDefault(); document.getElementById('workspace-content')?.focus() }}>跳转到主要内容</a>
-    {menu && <button className="nav-scrim" aria-label="关闭导航" onClick={() => setMenu(false)} />}
-    <aside className={`sidebar ${menu ? 'is-open' : ''}`}>
-      <div className="sidebar-heading"><span>MARKETLENS</span><small>专业市场研究终端</small></div>
-      {(['research', 'system'] as const).map(group => {
-        const items = pages.filter(([id, , , , section]) => section === group && allowed.includes(id))
-        if (!items.length) return null
-        return <nav aria-label={group === 'system' ? '系统管理' : '市场研究'} key={group}><p className="nav-caption">{group === 'system' ? '系统管理' : '市场研究'}</p>{items.map(([id, label, icon]) => <button key={id} className={page === id ? 'active' : ''} aria-current={page === id ? 'page' : undefined} onClick={() => navigate(id)}><Icon name={icon} /><span>{label}</span>{id === 'alerts' && alertCount > 0 && <b>{alertCount}</b>}</button>)}</nav>
-      })}
-      <div className="sidebar-foot"><span className="history-dot" />历史数据研究环境<small>事件时间驱动 · 非实时行情</small></div>
-    </aside>
-    <main className="main" id="workspace-content" tabIndex={-1}>
-      <div className="workspace-topline"><button className="mobile-menu" aria-label="打开导航" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="menu" /></button><span>MarketLens <i>/</i> {current[1]}</span><span className="environment-label">RESEARCH · v{version}</span></div>
-      <div className="market-context" aria-label="市场环境摘要">
-        {latest ? <><span className="context-state"><i />{latest.label}</span><span>年化波动 <b>{percent(latest.features.volatility)}</b></span><span>中期动量 <b className={directionTone(latest.features.momentum)}>{percent(latest.features.momentum)}</b></span><span>资产相关性 <b>{numeric(latest.features.correlation, 3)}</b></span><span className="context-date">观测日 <b>{latest.date}</b></span></> : <span className="context-state"><i />多源数据与研究环境</span>}
-        <span className="context-warning">历史观测 · 非实时行情</span>
-      </div>
-      <header className="page-header"><div><p className="eyebrow">{current[3]}</p><h1>{current[1]}</h1><p className="page-description">{descriptions[page]}</p></div><Icon name={current[2]} className="page-header-icon" /></header>
-      {children}
-      <footer><span>MarketLens · 研究始于证据</span><span>市场状态用于研究辅助，不构成投资建议</span></footer>
-    </main>
+    <header className="terminal-top"><div className="terminal-width">
+      <button className="nav-toggle" aria-label={menu ? '收起导航' : '打开导航'} aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name={menu ? 'close' : 'menu'} /></button>
+      <a className="brand-link" href={`#/${allowed[0]}`} onClick={() => setMenu(false)}><Brand /></a>
+      <nav className="primary-links" aria-label="主导航">{primary.map(id => item(id, 'top'))}</nav>
+      <span className="terminal-env"><Icon name="time" />{preview ? '合成预览' : enabled ? '历史行情' : '本地开发 · 未启用认证'}</span>
+      <UserMenu />
+    </div></header>
+    {menu && <div className="mobile-layer">
+      <button className="mobile-shade" aria-label="关闭导航" onClick={() => setMenu(false)} />
+      <nav className="drawer-links" aria-label="移动导航">
+        {primary.filter(id => id !== 'overview').map(id => item(id, 'mobile'))}
+        {allowed.includes('overview') && <h2>研究工作区</h2>}
+        {research.map(id => item(id, 'mobile'))}
+      </nav>
+    </div>}
+    {inResearch && <div className="research-bar"><nav className="terminal-width" aria-label="研究工作区">{research.map(id => item(id, 'research'))}</nav></div>}
+    {risk.includes(page) && <div className="research-bar alert-bar"><nav className="terminal-width" aria-label="预警中心">{risk.map(id => item(id, 'research'))}</nav></div>}
+    <div className={`terminal-width terminal-body${inAdmin ? ' with-admin' : ''}`}>
+      {inAdmin && <nav className="admin-links" aria-label="系统管理"><h2>管理中心</h2>
+        {pages.filter(entry => entry[4] === 'system').map(([id]) => item(id, 'admin'))}
+      </nav>}
+      <main id="workspace-content" tabIndex={-1} className={`view-${page}`}>
+        {page !== 'home' && <h1 className="view-heading">{current[1]}</h1>}
+        {children}
+      </main>
+    </div>
+    <footer className="terminal-width terminal-foot"><span>MarketLens · v{version}</span><span>历史数据仅供研究，不构成投资建议</span></footer>
     <button className={`back-to-top ${showBackToTop ? 'visible' : ''}`} aria-label="回到顶部" onClick={scrollExactlyToTop}><Icon name="arrow" /></button>
   </div>
 }

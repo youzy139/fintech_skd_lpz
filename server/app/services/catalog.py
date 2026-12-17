@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .catalog_facets import group_facets, query_groups
+
 import hashlib
 import json
 import sqlite3
@@ -364,12 +366,20 @@ class CatalogStore:
         ).fetchall()
         return file, start, end, dated, fields
 
-    @synchronized
-    def list_tags(self, kind: str | None) -> list[dict[str, Any]]:
+    def _tag_counts(self, kind: str | None, *, limited: bool):
+        limit = " LIMIT 100" if limited else ""
         where = "WHERE kind = ?" if kind else ""
         params = (kind,) if kind else ()
-        rows = self.connection.execute(f"SELECT tag, SUM(record_count) FROM source_tag_stats {where} GROUP BY tag ORDER BY SUM(record_count) DESC, tag LIMIT 100", params).fetchall()
-        return [{"tag": tag, "records": count} for tag, count in rows]
+        rows = self.connection.execute(f"SELECT tag, SUM(record_count) FROM source_tag_stats {where} GROUP BY tag ORDER BY SUM(record_count) DESC, tag{limit}", params).fetchall()
+        return rows
+
+    @synchronized
+    def list_tags(self, kind: str | None) -> list[dict[str, Any]]:
+        return [{"tag": tag, "records": int(count)} for tag, count in self._tag_counts(kind, limited=True)]
+
+    @synchronized
+    def list_facets(self, kind: str | None) -> dict[str, Any]:
+        return group_facets(self._tag_counts(kind, limited=False))
 
     @synchronized
     def list_files(self, kind: str | None, query: str | None, offset: int, limit: int) -> dict[str, Any]:
@@ -391,7 +401,7 @@ class CatalogStore:
         return {"id": row[0], "kind": row[1], "path": row[2], "status": row[3], "record_count": row[4], "error_count": row[5], "sheets": json.loads(row[6]), "error": row[7], "size": row[8], "mtime_ns": row[9]}
 
     @synchronized
-    def list_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any") -> dict[str, Any]:
+    def list_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any", facets: dict[str, str] | None = None) -> dict[str, Any]:
         selected_tags = list(dict.fromkeys(tags or ([tag] if tag else [])))
         if len(selected_tags) > 5:
             raise ValueError("最多同时筛选 5 个标签")
@@ -411,6 +421,14 @@ class CatalogStore:
         if date:
             conditions.append("r.event_date = ?")
             params.append(date)
+        selected_tags, match, optional = query_groups(selected_tags, match, facets)
+        if optional:
+            placeholders = ",".join("?" for item in optional)
+            conditions.append(
+                "(r.source_id, r.record_index) IN "
+                f"(SELECT source_id, record_index FROM source_record_tags WHERE tag IN ({placeholders}))"
+            )
+            params.extend(optional)
         group_clause = ""
         order = "r.event_date DESC, r.source_id, r.record_index DESC"
         if selected_tags:
@@ -429,7 +447,7 @@ class CatalogStore:
         else:
             from_clause = "FROM source_records r JOIN source_files f ON f.id=r.source_id"
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-        if not query and not date and len(selected_tags) <= 1:
+        if not query and not date and not optional and len(selected_tags) <= 1:
             count_conditions: list[str] = []
             count_params: list[Any] = []
             if source_id:
@@ -445,7 +463,7 @@ class CatalogStore:
             count_table = "source_tag_stats" if selected_tags else "source_files"
             total = self.connection.execute(f"SELECT COALESCE(SUM(record_count),0) FROM {count_table} {count_where}", count_params).fetchone()[0]
         elif len(selected_tags) > 1:
-            if not query and not date:
+            if not query and not date and not optional:
                 tag_conditions = ["tag IN (" + ",".join("?" for _ in selected_tags) + ")"]
                 count_params: list[Any] = list(selected_tags)
                 if source_id:
@@ -461,7 +479,7 @@ class CatalogStore:
         else:
             total = self.connection.execute(f"SELECT COUNT(*) {from_clause} {where}", params).fetchone()[0]
         if selected_tags:
-            if len(selected_tags) > 1 and not query and not date:
+            if len(selected_tags) > 1 and not query and not date and not optional:
                 row_conditions = ["tag IN (" + ",".join("?" for _ in selected_tags) + ")"]
                 row_params: list[Any] = list(selected_tags)
                 if source_id:

@@ -5,6 +5,7 @@ import { percent } from './format'
 import { ruleNames } from './labels'
 import { AlertList, ErrorMessage, Metric, Panel } from './ui'
 import type { Alert, ReplayRegime } from './types'
+import './alert-review.css'
 
 type RuleSettings = { volatility_quantile: number; correlation_quantile: number; minimum_history: number; regime_change_enabled: boolean }
 type RuleVersion = { version: string; settings: RuleSettings; created_at: string; created_by: string; active: boolean }
@@ -83,7 +84,9 @@ export default function AlertCenter({ alerts, onChanged }: { alerts: Alert[]; on
     <div className="metrics three"><Metric label="当前加载预警" value={<>{alerts.length}<em>条</em></>} detail="最近最多 100 条历史预警" /><Metric label="高级别信号" value={alerts.filter(item => item.level === 'high').length} detail="状态切换与高波动规则" featured /><Metric label="当前规则版本" value={<code>{rules?.active.version ?? '—'}</code>} detail={rules ? `由 ${rules.active.created_by} 创建` : '正在读取规则版本'} /></div>
     {error && <ErrorMessage message={error} />}{notice && <p className="notice" role="status">{notice}</p>}
     <div className="alert-workspace">
-      <Panel title="预警记录" subtitle="高波动、相关性异常与状态切换；每条记录可核对当日状态证据" className="table-panel" action={<select aria-label="预警级别" value={filter} onChange={event => setFilter(event.target.value)}><option value="all">全部级别</option><option value="high">高级别</option><option value="medium">中级别</option></select>}><AlertList alerts={filtered} onEvidence={(alert, trigger) => void showEvidence(alert, trigger)} /></Panel>
+      <Panel title="预警记录" className="table-panel" action={<select aria-label="预警级别" value={filter} onChange={event => setFilter(event.target.value)}><option value="all">全部级别</option><option value="high">高级别</option><option value="medium">中级别</option></select>}>
+        <AlertList alerts={filtered} review onEvidence={(alert, trigger) => void showEvidence(alert, trigger)} />
+      </Panel>
       <Panel title="确定性预警规则" subtitle="阈值只影响预警，不改变市场状态模型" className="rules-panel">
         {form && <div className="rule-form"><label>波动率历史分位<input aria-label="波动率历史分位" type="number" min={50} max={99} step={1} disabled={user.role !== 'admin' || busy} value={form.volatility_quantile * 100} onChange={event => setForm({ ...form, volatility_quantile: Number(event.target.value) / 100 })} /></label><label>相关性历史分位<input aria-label="相关性历史分位" type="number" min={50} max={99} step={1} disabled={user.role !== 'admin' || busy} value={form.correlation_quantile * 100} onChange={event => setForm({ ...form, correlation_quantile: Number(event.target.value) / 100 })} /></label><label>最少历史状态日<input aria-label="最少历史状态日" type="number" min={10} max={1000} disabled={user.role !== 'admin' || busy} value={form.minimum_history} onChange={event => setForm({ ...form, minimum_history: Number(event.target.value) })} /></label><label className="check-label"><input type="checkbox" disabled={user.role !== 'admin' || busy} checked={form.regime_change_enabled} onChange={event => setForm({ ...form, regime_change_enabled: event.target.checked })} />启用状态切换预警</label>{user.role === 'admin' && <button disabled={busy} onClick={() => void save()}>保存并启用新版本</button>}</div>}
         {rules && <div className="rule-form version-form"><label>历史规则版本<select aria-label="历史规则版本" value={selectedVersion} onChange={event => setSelectedVersion(event.target.value)}>{rules.versions.map(item => <option key={item.version} value={item.version}>{item.version} · {item.created_by}{item.active ? ' · 当前' : ''}</option>)}</select></label>{user.role === 'admin' && <button disabled={busy || selectedVersion === rules.active.version} onClick={() => void activate()}>恢复所选版本</button>}</div>}

@@ -37,9 +37,10 @@ def fake_service():
         source_governance=lambda kind: {"kind": kind, "items": [], "scope": "source-kind"},
         source_file_governance=lambda source_id: None,
         source_overview=lambda kind: {"kind": kind, "files": 1, "records": 2, "start_date": "2024-01-01", "end_date": "2024-01-02", "undated_records": 0, "granularity": "day", "trend": [{"period": "2024-01-02", "count": 2}], "fields": []},
+        source_facets=lambda kind: {"topics": [], "fields": []},
         source_tags=lambda kind: [{"tag": "人工智能", "records": 1}],
         source_files=lambda kind, query, offset, limit: {"total": 1, "items": [{"id": "source", "path": "科技.csv", "status": "imported", "record_count": 2}]},
-        source_records=lambda source_id, query, date, offset, limit, kind=None, tag=None, tags=None, match="any": {"total": 1, "offset": offset, "limit": limit, "items": [{"source_id": "source", "source_path": "科技.csv", "kind": "social", "record_index": 0, "event_date": "2024-01-02", "title": "测试记录", "payload": {"text": "<b>原文</b>"}, "tags": ["人工智能"]}]},
+        source_records=lambda source_id, query, date, offset, limit, kind=None, tag=None, tags=None, match="any", facets=None: {"total": 0, "items": []} if facets else {"total": 1, "offset": offset, "limit": limit, "items": [{"source_id": "source", "source_path": "科技.csv", "kind": "social", "record_index": 0, "event_date": "2024-01-02", "title": "测试记录", "payload": {"text": "<b>原文</b>"}, "tags": ["人工智能"]}]},
     )
 
 

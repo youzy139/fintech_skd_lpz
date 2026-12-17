@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 
 const routes = [
-  { id: 'home', label: '终端首页', hash: '/home' },
+  { id: 'home', label: '行情首页', hash: '/home', chart: true },
   { id: 'overview', label: '市场总览', hash: '/overview', chart: true },
   { id: 'regimes', label: '状态分析', hash: '/regimes', chart: true },
   { id: 'evaluation', label: '评估报告', hash: '/evaluation' },
@@ -39,8 +39,8 @@ function thinkTimeMs(route) {
 
 async function waitUntilUsable(page, route) {
   if (route.id === 'home') {
-    await page.getByText('从一个更清晰的视角，观察市场。').waitFor()
-    await page.getByRole('button', { name: /进入市场工作台/ }).waitFor()
+    await page.getByRole('heading', { name: '市场行情' }).waitFor()
+    await page.getByRole('button', { name: /进入研究工作区/ }).waitFor()
   } else {
     await page.getByRole('heading', { name: route.label, exact: true }).first().waitFor()
   }

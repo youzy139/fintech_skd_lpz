@@ -212,10 +212,10 @@ class CachedCatalogStore:
     def try_local_summary(self) -> tuple[bool, Any]:
         return self._try_local("summary", None)
 
-    def try_local_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any") -> tuple[bool, Any]:
+    def try_local_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any", facets: dict[str, str] | None = None) -> tuple[bool, Any]:
         if offset != 0 or limit > 100:
             return False, None
-        arguments = [source_id, query, date, limit, kind, tag, tags, match]
+        arguments = [source_id, query, date, limit, kind, tag, tags, match, facets]
         return self._try_local("records", arguments)
 
     def summary(self) -> dict[str, Any]:
@@ -230,6 +230,9 @@ class CachedCatalogStore:
     def file_governance(self, source_id: str) -> dict[str, Any] | None:
         return self.delegate.file_governance(source_id)
 
+    def list_facets(self, kind: str | None) -> dict[str, Any]:
+        return self._cached("facets", kind, lambda: self.delegate.list_facets(kind))
+
     def list_tags(self, kind: str | None) -> list[dict[str, Any]]:
         return self._cached("tags", kind, lambda: self.delegate.list_tags(kind))
 
@@ -238,11 +241,11 @@ class CachedCatalogStore:
             return self.delegate.list_files(kind, query, offset, limit)
         return self._cached("files", [kind, query, limit], lambda: self.delegate.list_files(kind, query, offset, limit))
 
-    def list_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any") -> dict[str, Any]:
+    def list_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any", facets: dict[str, str] | None = None) -> dict[str, Any]:
         if offset != 0 or limit > 100:
-            return self.delegate.list_records(source_id, query, date, offset, limit, kind, tag, tags, match)
-        arguments = [source_id, query, date, limit, kind, tag, tags, match]
-        return self._cached("records", arguments, lambda: self.delegate.list_records(source_id, query, date, offset, limit, kind, tag, tags, match))
+            return self.delegate.list_records(source_id, query, date, offset, limit, kind, tag, tags, match, facets)
+        arguments = [source_id, query, date, limit, kind, tag, tags, match, facets]
+        return self._cached("records", arguments, lambda: self.delegate.list_records(source_id, query, date, offset, limit, kind, tag, tags, match, facets))
 
     def is_unchanged(self, source: SourceFile) -> bool:
         return self.delegate.is_unchanged(source)

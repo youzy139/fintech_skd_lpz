@@ -127,8 +127,11 @@ describe('ReplayCenter', () => {
     await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1))
     const socket = MockWebSocket.instances[0]
     expect(socket.url).toContain('/ws/replay/replay-1')
+    act(() => socket.onerror?.())
+    expect(screen.getByRole('alert')).toHaveTextContent('回放推送连接中断')
     act(() => { socket.onopen?.(); socket.emit({ type: 'replay_snapshot', session }) })
     expect(screen.getByText('结果推送已连接')).toBeInTheDocument()
+    expect(screen.queryByText(/回放推送连接中断/)).toBeNull()
 
     fireEvent.change(screen.getByRole('combobox', { name: '回放速度' }), { target: { value: '2' } })
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/replay/sessions/replay-1/speed', expect.objectContaining({ method: 'POST' })))
@@ -170,7 +173,9 @@ describe('ReplayCenter', () => {
     render(<ReplayCenter />)
     const channel = await screen.findByRole('combobox', { name: '投递方式' })
     await waitFor(() => expect(channel).toBeEnabled())
-    expect(screen.getByText(/同一模型与规则，三种投递方式逐日结果一致/)).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Kafka 事件队列' })).toBeEnabled()
+    expect(screen.getByRole('option', { name: 'Flink 事件时间窗口' })).toBeEnabled()
+    expect(screen.getByRole('option', { name: '本地直连' })).toBeEnabled()
     fireEvent.change(channel, { target: { value: 'kafka' } })
     expect(screen.getByText('事件队列（Kafka） · 非实时行情')).toBeInTheDocument()
     expect(screen.getByText(/Kafka 按事件日期排队传输，至少一次投递并确认位点。/)).toBeInTheDocument()
@@ -225,6 +230,37 @@ describe('ReplayCenter', () => {
     expect(stats).toHaveTextContent('最近一日状态与预警来源 · Python')
   })
 
+  it('keeps failures, fallback and delivery warnings visible while evidence stays collapsed', async () => {
+    render(<ReplayCenter />)
+    const start = screen.getByRole('button', { name: '开始回放' })
+    await waitFor(() => expect(start).toBeEnabled())
+    fireEvent.click(start)
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1))
+    const failed = {
+      ...session, mode: 'flink', status: 'failed', latest_result: result, error: '回放作业停止失败',
+      recovery: { state: 'failed', count: 1, rebuild_ms: null },
+      event_stats: { ...session.event_stats, retry_count: 2 },
+      feature_shadow: { matched: 1, mismatched: 1, skipped: 0, fed: 1, python_fallback: 1, last_source: 'python' },
+    }
+    const socket = MockWebSocket.instances[0]
+    act(() => socket.emit({ type: 'replay_status', session: failed }))
+    const review = screen.getByRole('region', { name: '回放复核' })
+    expect(review.querySelectorAll('details')).toHaveLength(5)
+    expect(review.querySelector('details[open]')).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent('回放作业停止失败')
+    const progress = screen.getByRole('region', { name: '回放进度' })
+    for (const text of ['恢复失败', '消费已重试 2 次', 'Flink 特征有差异 1 日', 'Python 回退 1 日']) {
+      expect(progress).toHaveTextContent(text)
+    }
+    fireEvent.click(screen.getByText('当日输入与模型证据'))
+    expect(screen.getByText(result.model_version)).toBeVisible()
+    act(() => socket.emit({ type: 'replay_status', session: failed }))
+    expect(review.querySelectorAll('details[open]')).toHaveLength(1)
+    fireEvent.click(screen.getByText('当日输入与模型证据'))
+    expect(screen.getByText(result.model_version)).not.toBeVisible()
+    expect(screen.getByText('趋势上涨 · C0')).toBeVisible()
+  })
+
   it('backfills missed results and ignores stale sequences', async () => {
     backfillResults = [{ sequence: 3, event_date: result.event_time, result }]
     render(<ReplayCenter />)
@@ -266,6 +302,7 @@ describe('ReplayCenter', () => {
 
     expect(await screen.findByText('历史特征准备中')).toBeInTheDocument()
     expect(screen.getByText('有效历史不足时不强行识别')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('当日输入与模型证据'))
     expect(screen.getByText(/“—”表示历史窗口不足或无法计算，不代表 0/)).toBeInTheDocument()
     const features = screen.getByRole('heading', { name: '当日特征' }).closest('section')!
     expect(within(features).getAllByText('—')).toHaveLength(2)

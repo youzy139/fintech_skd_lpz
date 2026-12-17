@@ -1,4 +1,8 @@
 const paths: Record<string, string> = {
+  down: 'm6 9 6 6 6-6',
+  right: 'm9 6 6 6-6 6',
+  time: 'M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18Zm0 4v5l4 2',
+  calendar: 'M4 5h16v16H4Zm4-3v6m8-6v6m-12 3h16',
   home: 'm3 10 9-7 9 7v10H3Zm5 10v-7h8v7',
   overview: 'M3 3v18h18M6 15l4-5 4 3 6-8',
   regimes: 'M3 4h7v7H3Zm11 0h7v7h-7ZM3 15h7v6H3Zm11 0h7v6h-7Z',

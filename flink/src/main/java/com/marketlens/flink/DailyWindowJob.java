@@ -20,6 +20,8 @@ import org.apache.flink.configuration.ExternalizedCheckpointRetention;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.streaming.api.CheckpointingMode;
 import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.datastream.DataStreamUtils;
+import org.apache.flink.streaming.api.datastream.KeyedStream;
 import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.functions.windowing.ProcessWindowFunction;
@@ -39,6 +41,13 @@ public class DailyWindowJob {
 
     public static void main(String[] args) throws Exception {
         ParameterTool params = ParameterTool.fromArgs(args);
+        boolean transactionVisibility = params.getBoolean("benchmarkTransactionVisibility", false);
+        if (params.getBoolean("benchmarkChainWindows", false) && !transactionVisibility) {
+            throw new IllegalArgumentException("Forwarded windows require the isolated transaction benchmark");
+        }
+        if (transactionVisibility && (!params.has("benchmarkSecondRun") || params.has("benchmarkTickParallelism"))) {
+            throw new IllegalArgumentException("Transaction visibility telemetry requires two isolated resident runs");
+        }
         if (params.has("benchmarkTickParallelism")) {
             BenchmarkAssetTickJob.execute(params);
             return;
@@ -64,6 +73,39 @@ public class DailyWindowJob {
         configuration.set(CheckpointingOptions.CHECKPOINTS_DIRECTORY, checkpointDir);
         env.configure(configuration);
 
+        if (params.has("benchmarkSecondRun")) {
+            String second = params.getRequired("benchmarkSecondRun");
+            validateResident(sessionId, runId, second, inputTopic, outputTopic, lateTopic, groupId);
+            if (checkpointInterval != 5000L || !params.getBoolean("replayRolling", false)
+                    || !params.getBoolean("replayFeatureShadow", false)
+                    || params.has("benchmarkFeatures") || params.has("benchmarkFullFeatures")) {
+                throw new IllegalArgumentException("Resident benchmark requires rolling replay with 5000 ms checkpoints");
+            }
+            // Each branch must own its watermark generator, upstream of the
+            // day window. Keying a shared, timestamped stream is insufficient.
+            String prefix = "marketlens.resident." + second + ".";
+            attach(env, params, brokers, sessionId, second, prefix + "in", prefix + "out", prefix + "late",
+                    "marketlens-flink-" + second, dedupCacheEntries, "second-", transactionVisibility);
+        }
+        attach(env, params, brokers, sessionId, runId, inputTopic, outputTopic, lateTopic, groupId,
+                dedupCacheEntries, "", transactionVisibility);
+        env.execute("MarketLens event-time daily windows " + sessionId + "/" + runId);
+    }
+
+    static void validateResident(String session, String first, String second, String input, String output,
+                                 String late, String group) {
+        String prefix = "marketlens.resident." + first + ".";
+        if (!"rt-resident-v1".equals(session) || !first.matches("[a-f0-9]{32}") || !second.matches("[a-f0-9]{32}")
+                || first.equals(second) || !input.equals(prefix + "in") || !output.equals(prefix + "out")
+                || !late.equals(prefix + "late") || !group.equals("marketlens-flink-" + first)) {
+            throw new IllegalArgumentException("Expected two distinct isolated resident benchmark runs");
+        }
+    }
+
+    private static void attach(StreamExecutionEnvironment env, ParameterTool params, String brokers,
+                               String sessionId, String runId, String inputTopic, String outputTopic,
+                               String lateTopic, String groupId, long dedupCacheEntries, String uid,
+                               boolean transactionVisibility) {
         KafkaSource<MarketDayEvent> source = KafkaSource.<MarketDayEvent>builder()
                 .setBootstrapServers(brokers)
                 .setTopics(inputTopic)
@@ -86,15 +128,15 @@ public class DailyWindowJob {
 
         OutputTag<MarketDayEvent> lateEvents = new OutputTag<>("late-market-days") {};
         SingleOutputStreamOperator<MarketDayEvent> windows = env
-                .fromSource(source, WatermarkStrategy.noWatermarks(), "Market day Kafka source").uid("market-day-source")
-                .filter(event -> sessionId.equals(event.sessionId) && runId.equals(event.runId)).uid("current-run-only")
-                .assignTimestampsAndWatermarks(watermarks).uid("run-event-time")
-                .filter(event -> "market.replay.day.v1".equals(event.eventType)).uid("market-day-only")
+                .fromSource(source, WatermarkStrategy.noWatermarks(), "Market day Kafka source").uid(uid + "market-day-source")
+                .filter(event -> sessionId.equals(event.sessionId) && runId.equals(event.runId)).uid(uid + "current-run-only")
+                .assignTimestampsAndWatermarks(watermarks).uid(uid + "run-event-time")
+                .filter(event -> "market.replay.day.v1".equals(event.eventType)).uid(uid + "market-day-only")
                 .keyBy(event -> event.sessionId + "|" + event.runId + "|" + event.eventTime)
                 .window(TumblingEventTimeWindows.of(Duration.ofDays(1)))
                 .allowedLateness(Duration.ofDays(2))
                 .sideOutputLateData(lateEvents)
-                .process(new DailyDedupWindow(dedupCacheEntries)).uid("daily-dedup-window");
+                .process(new DailyDedupWindow(dedupCacheEntries, transactionVisibility)).uid(uid + "daily-dedup-window");
 
         DataStream<String> output;
         boolean fullFeatures = params.getBoolean("benchmarkFullFeatures", false);
@@ -104,19 +146,28 @@ public class DailyWindowJob {
                     .map(new BenchmarkCloseFeatures(fullFeatures))
                     .uid(fullFeatures ? "rt-full-close-features-v1" : "rt-close-features-v1");
         } else if (params.getBoolean("replayFeatureShadow", false) && params.getBoolean("replayRolling", false)) {
-            output = windows.keyBy(event -> event.runId)
-                    .map(new RollingReplayFeatures()).uid("replay-close-history-v1");
+            KeyedStream<MarketDayEvent, String> byRun;
+            if (transactionVisibility && params.getBoolean("benchmarkChainWindows", false)) {
+                // With a single task every run key already resides on the correct subtask.
+                BenchmarkTransactionTrace.requireSingleTask(env.getParallelism(), windows.getParallelism());
+                byRun = DataStreamUtils.reinterpretAsKeyedStream(windows, event -> event.runId,
+                        TypeInformation.of(String.class));
+            } else {
+                byRun = windows.keyBy(event -> event.runId);
+            }
+            output = byRun
+                    .map(transactionVisibility ? new BenchmarkTransactionTrace.Features() : new RollingReplayFeatures())
+                    .uid(uid + "replay-close-history-v1");
         } else if (params.getBoolean("replayFeatureShadow", false)) {
-            output = windows.map(new ReplayFeatureShadow()).uid("window-json");
+            output = windows.map(new ReplayFeatureShadow()).uid(uid + "window-json");
         } else {
-            output = windows.map(new JsonMapper()).uid("window-json");
+            output = windows.map(new JsonMapper()).uid(uid + "window-json");
         }
-        output.sinkTo(kafkaSink(brokers, outputTopic, "marketlens-day-window-v1-" + runId + "-")).uid("window-sink");
+        output.sinkTo(kafkaSink(brokers, outputTopic, "marketlens-day-window-v1-" + runId + "-")).uid(uid + "window-sink");
         windows.getSideOutput(lateEvents)
-                .map(new JsonMapper()).uid("late-json")
-                .sinkTo(kafkaSink(brokers, lateTopic, "marketlens-late-window-v1-" + runId + "-")).uid("late-sink");
+                .map(new JsonMapper()).uid(uid + "late-json")
+                .sinkTo(kafkaSink(brokers, lateTopic, "marketlens-late-window-v1-" + runId + "-")).uid(uid + "late-sink");
 
-        env.execute("MarketLens event-time daily windows " + sessionId + "/" + runId);
     }
 
     private static KafkaSink<String> kafkaSink(String brokers, String topic, String transactionalPrefix) {
@@ -141,11 +192,13 @@ public class DailyWindowJob {
 
     private static class DailyDedupWindow extends ProcessWindowFunction<MarketDayEvent, MarketDayEvent, String, TimeWindow> {
         private final long dedupCacheEntries;
+        private final boolean transactionVisibility;
         private transient ValueState<HashSet<String>> seenEventIds;
         private transient DailyEventDeduplicator deduplicator;
 
-        private DailyDedupWindow(long dedupCacheEntries) {
+        private DailyDedupWindow(long dedupCacheEntries, boolean transactionVisibility) {
             this.dedupCacheEntries = dedupCacheEntries;
+            this.transactionVisibility = transactionVisibility;
         }
 
         @Override
@@ -165,7 +218,7 @@ public class DailyWindowJob {
             result.windowEnd = context.window().getEnd();
             result.inputRecords = result.payload.observations.size();
             result.assetCount = (int) assets;
-            out.collect(result);
+            out.collect(transactionVisibility ? BenchmarkTransactionTrace.stamp(result, context.currentWatermark()) : result);
         }
     }
 }

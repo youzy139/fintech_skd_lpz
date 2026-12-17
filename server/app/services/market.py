@@ -91,8 +91,11 @@ class MarketService:
         selected = select_research_alert(self.alerts)
         if selected is None:
             raise KeyError("当前没有可用于研究案例的历史预警")
-        evidence = self.alert_evidence(str(selected["rule"]), str(selected["date"]), allowed_sources)
-        return build_research_case(evidence)
+        return build_research_case(self.alert_evidence(str(selected["rule"]), str(selected["date"]), allowed_sources))
+
+    def research_case_for_event(self, rule: str, event_date: str, allowed_sources: Collection[str] | None = None) -> dict[str, Any]:
+        evidence = self.alert_evidence(rule, event_date, allowed_sources)
+        return {**build_research_case(evidence), "selection_policy": "explicit_rule_and_date"}
 
     def assets(self) -> list[dict]:
         return [{"category": item.meta.category, "name": item.meta.name, "code": item.meta.code, "field": item.meta.field, "calendar": item.meta.calendar, "start": item.frame["date"].min().strftime("%Y-%m-%d"), "end": item.frame["date"].max().strftime("%Y-%m-%d"), "rows": len(item.frame)} for item in self.series]
@@ -204,14 +207,17 @@ class MarketService:
     def source_file_governance(self, source_id: str) -> dict[str, Any] | None:
         return self.catalog.file_governance(source_id)
 
+    def source_facets(self, kind: str | None) -> dict[str, Any]:
+        return self.catalog.list_facets(kind)
+
     def source_tags(self, kind: str | None) -> list[dict[str, Any]]:
         return self.catalog.list_tags(kind)
 
     def source_files(self, kind: str | None, query: str | None, offset: int, limit: int) -> dict[str, Any]:
         return self.catalog.list_files(kind, query, offset, limit)
 
-    def source_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any") -> dict[str, Any]:
-        return self.catalog.list_records(source_id, query, date, offset, limit, kind, tag, tags, match)
+    def source_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any", facets: dict[str, str] | None = None) -> dict[str, Any]:
+        return self.catalog.list_records(source_id, query, date, offset, limit, kind, tag, tags, match, facets)
 
     def close(self) -> None:
         self.store.close()

@@ -2,9 +2,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AuthBoundary, useAuth } from './Auth'
 
+import { UserMenu } from './Workspace'
+
 function Protected() {
   const { user } = useAuth()
-  return <p>{user.username} · {user.can_control_replay ? '可控制回放' : '只读回放'}</p>
+  return <><UserMenu /><p>{user.username} · {user.can_control_replay ? '可控制回放' : '只读回放'}</p></>
 }
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs() })
@@ -24,13 +26,15 @@ describe('authentication', () => {
     render(<AuthBoundary><Protected /></AuthBoundary>)
     await screen.findByRole('heading', { name: '登录市场工作台' })
     expect(screen.queryByText(/只读回放/)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'reader' } })
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'test-password-123' } })
     fireEvent.click(screen.getByRole('button', { name: '登录' }))
     await screen.findByText('reader · 只读回放')
+    fireEvent.click(screen.getByRole('button', { name: '用户菜单' }))
     expect(localStorage.length).toBe(0)
     expect(sessionStorage.length).toBe(0)
-    expect(screen.queryByRole('button', { name: '账号权限' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '管理中心' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }))
     await screen.findByRole('heading', { name: '登录市场工作台' })
     expect(screen.queryByText(/只读回放/)).toBeNull()
@@ -47,8 +51,9 @@ describe('authentication', () => {
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'test-password-123' } })
     fireEvent.click(screen.getByRole('button', { name: '创建并进入' }))
     await screen.findByText('owner · 可控制回放')
+    fireEvent.click(screen.getByRole('button', { name: '用户菜单' }))
     expect(fetcher).toHaveBeenCalledWith('/api/auth/bootstrap', expect.objectContaining({ method: 'POST', body: JSON.stringify({ username: 'owner', password: 'test-password-123', setup_code: 'test-only-bootstrap' }) }))
-    expect(screen.getByRole('button', { name: '账号权限' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '管理中心' })).toBeInTheDocument()
   })
 
   it('automatically enters the isolated preview and stays logged out after an explicit logout', async () => {
@@ -67,7 +72,8 @@ describe('authentication', () => {
     vi.stubGlobal('fetch', fetcher)
     render(<AuthBoundary><Protected /></AuthBoundary>)
     await screen.findByText('preview-admin · 可控制回放')
-    expect(screen.getByText('合成预览 · 自动登录')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '用户菜单' }))
+    expect(screen.getByText(/合成预览 · 自动登录/)).toBeInTheDocument()
     expect(fetcher).toHaveBeenCalledWith('/api/auth/login', expect.objectContaining({ method: 'POST', body: JSON.stringify({ username: 'preview-admin', password: 'preview-only-password-123' }) }))
     expect(fetcher.mock.calls.filter(([path]) => path === '/api/auth/bootstrap')).toHaveLength(0)
     await waitFor(() => expect(screen.getByRole('button', { name: '退出登录' })).toBeEnabled())
@@ -90,6 +96,7 @@ describe('authentication', () => {
     vi.stubGlobal('fetch', fetcher)
     render(<AuthBoundary><Protected /></AuthBoundary>)
     await screen.findByText('preview-admin · 可控制回放')
+    fireEvent.click(screen.getByRole('button', { name: '用户菜单' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '退出登录' })).toBeEnabled())
     expect(fetcher.mock.calls.filter(([path]) => path === '/api/auth/login')).toHaveLength(1)
     expect(fetcher.mock.calls.filter(([path]) => path === '/api/auth/me')).toHaveLength(0)
@@ -99,6 +106,7 @@ describe('authentication', () => {
     vi.stubGlobal('fetch', vi.fn((path: string) => Promise.resolve({ ok: true, json: async () => path === '/api/auth/status' ? { enabled: true, setup_required: false } : { username: 'reader', role: 'observer', domains: ['market', 'catalog'], expires_at: null, can_control_replay: false } })))
     render(<AuthBoundary><Protected /></AuthBoundary>)
     await screen.findByText('reader · 只读回放')
+    fireEvent.click(screen.getByRole('button', { name: '用户菜单' }))
     window.dispatchEvent(new Event('marketlens:unauthorized'))
     await waitFor(() => expect(screen.queryByText('reader · 只读回放')).toBeNull())
     expect(screen.getByRole('heading', { name: '登录市场工作台' })).toBeInTheDocument()

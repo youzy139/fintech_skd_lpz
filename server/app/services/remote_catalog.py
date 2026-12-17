@@ -56,15 +56,18 @@ class RemoteCatalogClient:
     def file_governance(self, source_id: str) -> dict[str, Any] | None:
         return self._get(f"/api/data/files/{quote(source_id, safe='')}/governance", allow_not_found=True)
 
+    def list_facets(self, kind: str | None) -> dict[str, Any]:
+        return self._get("/api/data/facets", {"kind": kind})
+
     def list_tags(self, kind: str | None) -> list[dict[str, Any]]:
         return self._get("/api/data/tags", {"kind": kind})
 
     def list_files(self, kind: str | None, query: str | None, offset: int, limit: int) -> dict[str, Any]:
         return self._get("/api/data/files", {"kind": kind, "query": query, "offset": offset, "limit": limit})
 
-    def list_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any") -> dict[str, Any]:
+    def list_records(self, source_id: str | None, query: str | None, date: str | None, offset: int, limit: int, kind: str | None = None, tag: str | None = None, tags: list[str] | None = None, match: str = "any", facets: dict[str, str] | None = None) -> dict[str, Any]:
         path = f"/api/data/files/{quote(source_id, safe='')}/records" if source_id else "/api/data/records"
-        parameters = {"kind": kind, "query": query, "date": date, "tag": tag, "tags": tags, "match": match, "offset": offset, "limit": limit}
+        parameters = {"kind": kind, "query": query, "date": date, "tag": tag, "tags": tags, "match": match, **(facets or {}), "offset": offset, "limit": limit}
         return self._get(path, parameters)
 
     def close(self) -> None:

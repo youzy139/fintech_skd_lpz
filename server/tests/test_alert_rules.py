@@ -70,6 +70,7 @@ def test_alert_rule_api_and_local_monolith_share_behavior(tmp_path):
     config = replace(load_config(), database_path=tmp_path / "local.db")
     service = MarketService.__new__(MarketService)
     service.states = sample_states()
+    service.states[-1].update(model_version="synthetic-v1", trained_through="2024-02-29")
     service.series = []
     service.rule_manager = manager(tmp_path)
     service.store = SimpleNamespace(save=lambda key, value: None)
@@ -84,6 +85,16 @@ def test_alert_rule_api_and_local_monolith_share_behavior(tmp_path):
         evidence = http.get("/api/alerts/HIGH_VOLATILITY/2024-03-01")
         assert evidence.status_code == 200
         assert evidence.json()["rule_version"] == response.json()["version"]
+        case = http.get("/api/research/cases/HIGH_VOLATILITY/2024-03-01")
+        assert case.status_code == 200
+        review = case.json()
+        assert review["evidence"] == evidence.json()
+        assert review["selection_policy"] == "explicit_rule_and_date"
+        assert review["is_financial_event_label"] is False
+        assert len(review["feature_changes"]) == 6
+        assert review["replay"]["start_date"] == evidence.json()["previous_state"]["date"]
+        assert review["replay"]["end_date"] == "2024-03-01"
+        assert http.get("/api/research/cases/HIGH_VOLATILITY/1900-01-01").status_code == 404
         assert http.post(f"/api/alert-rules/{old_version}/activate").status_code == 200
         assert http.get("/api/alerts/missing/2024-03-01").status_code == 404
 
