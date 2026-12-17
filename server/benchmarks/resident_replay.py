@@ -17,6 +17,7 @@ from app.services.flink import FlinkJobManager
 from app.services.replay import ReplayDataCatalog
 from app.services.replay_shadow import ReplayFeatureShadow
 from .compute_ahead import calculate, prepare
+from .confirmation_client import ConfirmationClient
 from .realtime_features import BROKER, check_drained
 from .transaction_visibility import TransactionProbe, epoch_ms
 from .transaction_delivery import DeliveryCoordinator
@@ -87,6 +88,7 @@ class Lane:
             self.sent_ms.setdefault(index, epoch_ms())
             await self.send(producer, self.messages[index])
         if stop == DAYS:
+            self.sent_at[DAYS] = monotonic()
             self.sent_ms[DAYS] = epoch_ms()
             await self.send(producer, self.control)
 
@@ -115,13 +117,17 @@ class Lane:
                     self.report["first_ms"] = delay
                 self.report["days"] += 1
                 self.report["alerts"] += len(result.alerts)
+                audit = {}
+                if getattr(self, "authority", False):
+                    from .window_proof import business_digest
+                    audit["window_digest"] = business_digest(message.value)
                 print(json.dumps(dict(run=self.run, day=result.event_time, offset=message.offset,
                                       input_to_committed_ms=delay, check=check, digest=digest,
                                       result=[result.features, result.state, result.alerts],
                                       input_to_calculated_ms=(computed - self.sent_at[index]) * 1000,
                                       input_to_accepted_ms=(accepted - self.sent_at[index]) * 1000,
                                       read_to_accepted_ms=(accepted - received) * 1000,
-                                      candidate=prepared.reason if prepared else "off")), file=log, flush=True)
+                                      candidate=prepared.reason if prepared else "off", **audit)), file=log, flush=True)
 
     async def verify_late(self, consumer):
         async with asyncio.timeout(30):
@@ -162,7 +168,7 @@ async def barrier(manager, job, admin, lanes, stats):
     stats["wait_ms"] = (monotonic() - checkpoint) * 1000
 
 
-async def receive_batches(consumer, lanes, count, log, probe, coordinator=None, candidates=None):
+async def receive_batches(consumer, lanes, count, log, probe, coordinator=None, candidates=None, confirmations=None):
     # Capture both tail partitions before either lane blocks on Python checks.
     readers = {}
     work = {}
@@ -178,6 +184,8 @@ async def receive_batches(consumer, lanes, count, log, probe, coordinator=None, 
                 group.create_task(coordinator.observe(consumer, batch, parts))
     for lane in lanes:
         captured = readers[lane.run].result() if probe else None
+        if confirmations:
+            await confirmations.confirm(lane, captured)
         if work:
             await lane.receive(consumer, count, log, captured, work[lane.run].result())
         else:
@@ -190,6 +198,41 @@ async def receive_late(consumer, lanes, coordinator):
         if coordinator:
             group.create_task(coordinator.observe(consumer, "late", parts))
     return max(reader.result() for reader, _ in parts.values())
+
+
+async def pipeline_phase(phase, lanes, producer, consumer, log, probe, coordinator, candidates, authority, stats):
+    """One continuous transactional reader per lane, independent of the send schedule."""
+    newer, older = lanes
+
+    async def begin(lane):
+        if lane is older:
+            await lane.send(producer, newer.control)
+        await lane.burst(producer, 0, SPLIT)
+
+    tail = None
+    count = SPLIT - 3 if phase == "prefix" else DAYS
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(receive_batches(consumer, lanes, count, log, probe, coordinator, candidates))
+        if phase != "suffix":
+            async with asyncio.TaskGroup() as senders:
+                for lane in lanes:
+                    senders.create_task(begin(lane))
+            gate = monotonic()
+            stats["cleanup"] = await authority.wait_for_cleanup()
+            late = monotonic()
+            stats["cleanup_wait_ms"] = (late - gate) * 1000
+            late_reader = tasks.create_task(receive_late(consumer, lanes, coordinator))
+            async with asyncio.TaskGroup() as senders:
+                for lane in lanes:
+                    senders.create_task(lane.send(producer, lane.messages[0]))
+        if phase != "prefix":
+            tail = monotonic()
+            async with asyncio.TaskGroup() as senders:
+                for lane in lanes:
+                    senders.create_task(lane.burst(producer, SPLIT, DAYS))
+    if phase != "suffix":
+        stats["late_batch_ms"] = (late_reader.result() - late) * 1000
+    return tail
 
 
 def isolated_topics(lanes, visibility, today, compute_ahead=False):
@@ -210,7 +253,21 @@ def isolated_topics(lanes, visibility, today, compute_ahead=False):
     return topics
 
 
-async def measure(lanes, restore, report, log, trace=None):
+def archive_journal(directory, root):
+    # Called only after the worker exited and both SQLite connections closed.
+    hashes = {}
+    for name in ("contract.txt", "runs.json", "authority.sqlite", "inbox.sqlite"):
+        data = (directory / name).read_bytes()
+        target = root / name
+        with target.open("xb") as stream:
+            stream.write(data)
+        hashes[name] = sha256(data).hexdigest()
+        if hashes[name] != sha256(target.read_bytes()).hexdigest():
+            raise OSError("journal archive mismatch")
+    return hashes
+
+
+async def measure(lanes, restore, report, log, trace=None, snapshot=None, pool=None, journal=None):
     newer, older = lanes
     ahead = report.get("compute_ahead", False)
     manager = ResidentManager(dict(rest_url="http://jobmanager:8081", output_topic=newer.output, late_topic=newer.late,
@@ -227,12 +284,16 @@ async def measure(lanes, restore, report, log, trace=None):
         for client, close in ((admin, admin.close), (producer, producer.stop), (consumer, consumer.stop)):
             stack.push_async_callback(close)
             await client.start()
-        created = await admin.create_topics(isolated_topics(lanes, bool(trace), datetime.now(timezone.utc).date(), ahead))
+        topics = isolated_topics(lanes, bool(trace), datetime.now(timezone.utc).date(), ahead)
+        if "authority" in report:
+            topics.extend(NewTopic(f"marketlens.resident.{lane.run}.decisions", 1, 1) for lane in lanes)
+        created = await admin.create_topics(topics)
         if any(row[1] for row in created.topic_errors):
             raise RuntimeError("Could not create isolated topics")
         consumer.assign(partitions)
         await consumer.seek_to_beginning(*partitions)
         candidates = None
+        confirmations = None
         if ahead:
             candidates = AIOKafkaConsumer(bootstrap_servers=BROKER, group_id=None, enable_auto_commit=False,
                                            isolation_level="read_committed", auto_offset_reset="earliest",
@@ -242,6 +303,19 @@ async def measure(lanes, restore, report, log, trace=None):
             parts = [TopicPartition(lane.candidate, 0) for lane in lanes]
             candidates.assign(parts)
             await candidates.seek_to_beginning(*parts)
+        if "confirmation" in report:
+            confirmations = ConfirmationClient(Path(log.name).parent, lanes, report["confirmation"], report["crash"])
+            stack.push_async_callback(confirmations.close)
+            await confirmations.start()
+        authority = None
+        if "authority" in report:
+            from .authority_client import AuthorityClient
+            authority = AuthorityClient(journal or Path(log.name).parent, lanes, report["contract"], report["authority"],
+                                        report["fault"], snapshot, pool, report.get("incremental", False),
+                                        compact=report.get("compact", False), subscribe=report.get("subscribe", False),
+                                        merge_only=report.get("merge_only", False))
+            stack.push_async_callback(authority.close)
+            await authority.start()
         savepoint = None
         first = None
         for phase in (["prefix", "suffix"] if restore else ["continuous"]):
@@ -258,28 +332,32 @@ async def measure(lanes, restore, report, log, trace=None):
                 probe = TransactionProbe(manager, job, stats, None if coordinator else False, trace) if trace else None
                 if phase != "suffix":
                     first = monotonic()
+                if report.get("pipeline"):
+                    tail = await pipeline_phase(phase, lanes, producer, consumer, log, probe, coordinator,
+                                                candidates, authority, stats)
+                elif phase != "suffix":
                     await newer.burst(producer, 0, SPLIT)
-                    await receive_batches(consumer, [newer], SPLIT - 3, log, probe, coordinator, candidates)
+                    await receive_batches(consumer, [newer], SPLIT - 3, log, probe, coordinator, candidates, confirmations)
                     # A future control for a foreign run must be filtered before watermark assignment.
                     await older.send(producer, newer.control)
                     await older.burst(producer, 0, SPLIT)
-                    await receive_batches(consumer, [older], SPLIT - 3, log, probe, coordinator, candidates)
+                    await receive_batches(consumer, [older], SPLIT - 3, log, probe, coordinator, candidates, confirmations)
                     late = monotonic()
                     for lane in lanes:
                         await lane.send(producer, lane.messages[0])
                     received = await receive_late(consumer, lanes, coordinator)
                     stats["late_batch_ms"] = (received - late) * 1000
-                if phase != "prefix":
+                if phase != "prefix" and not report.get("pipeline"):
                     tail = monotonic()
                     for lane in reversed(lanes):
                         await lane.burst(producer, SPLIT, DAYS)
-                    await receive_batches(consumer, lanes[::-1], DAYS, log, probe, coordinator, candidates)
-                    if probe:
-                        last = max(l.sent_at[e["index"]] + e["input_to_read_ms"] / 1000
-                                   for l in lanes for e in probe.events if e["run"] == l.run)
-                        stats["tail_batch_ms"] = (last - tail) * 1000
-                        if phase == "continuous":
-                            stats["first_to_last_ms"] = (last - first) * 1000
+                    await receive_batches(consumer, lanes[::-1], DAYS, log, probe, coordinator, candidates, confirmations)
+                if phase != "prefix" and probe:
+                    last = max(l.sent_at[e["index"]] + e["input_to_read_ms"] / 1000
+                               for l in lanes for e in probe.events if e["run"] == l.run)
+                    stats["tail_batch_ms"] = (last - tail) * 1000
+                    if phase == "continuous":
+                        stats["first_to_last_ms"] = (last - first) * 1000
                 if coordinator:
                     await coordinator.drain()
                 await barrier(manager, job, admin, lanes, stats)
@@ -299,28 +377,78 @@ async def measure(lanes, restore, report, log, trace=None):
                 if not savepoint:
                     raise RuntimeError("Missing Savepoint")
         report["end_offsets"] = await check_drained(consumer, partitions)
+        if confirmations:
+            await confirmations.audit(lanes)
+        if authority:
+            await authority.audit(log, candidates)
 
 
-async def main(restore, visibility=None, chain_windows=False, compute_ahead=False):
+async def main(restore, visibility=None, chain_windows=False, compute_ahead=False, confirm=False, crash=None,
+               authority=False, fault=None, warm_authority=False, *, pool=None, incremental=False, shared=None,
+               pipeline=False, journal=None, compact=False, subscribe=False, merge_only=False):
+    if merge_only and not compact:
+        raise ValueError("merge-only requires compact delivery")
+    if (compact or subscribe) and (not pipeline or pool is None):
+        raise ValueError("compact delivery and subscription require the isolated pipeline pool")
+    if journal is not None and (not pipeline or journal != Path("/journal") or not journal.is_mount()):
+        raise ValueError("storage comparison requires the separate /journal mount and pipeline")
+    if pipeline and not authority:
+        raise ValueError("pipelined input requires the independent authority")
+    if (incremental and pool is None) or (pool is not None and (not authority or warm_authority)):
+        raise ValueError("incremental features require the isolated authority pool")
+    if warm_authority and not authority:
+        raise ValueError("--warm-authority requires --authority")
+    if (authority and (confirm or not compute_ahead or not chain_windows or visibility != "coordinated")
+            or fault and not authority):
+        raise ValueError("independent authority requires isolated coordinated compute-ahead without --confirm")
+    if (confirm and (not compute_ahead or not chain_windows or visibility != "coordinated")) or (crash and not confirm):
+        raise ValueError("confirmation requires coordinated chained compute-ahead, crash requires confirmation")
     root = Path("/results") / (("txn-" if visibility else "resident-") + uuid4().hex)
     root.mkdir(exist_ok=False)
     print(root, flush=True)
-    config = json.loads(Path("/app/server/config.example.json").read_text(encoding="utf-8"))
-    repo = AssetRepository(Path("/data/competition"))
-    catalog = ReplayDataCatalog([repo.load(meta) for meta in repo.catalog()])
+    if shared is None:
+        config = json.loads(Path("/app/server/config.example.json").read_text(encoding="utf-8"))
+        repo = AssetRepository(Path("/data/competition"))
+        catalog = ReplayDataCatalog([repo.load(meta) for meta in repo.catalog()])
+    else:
+        catalog, config = shared
     lanes = [Lane(catalog, config, date(year, 4, 12)) for year in (2020, 2018)]
     report = dict(restore=restore, visibility=visibility, chain_windows=chain_windows, compute_ahead=compute_ahead, jobs=[],
                   lanes=[lane.report for lane in lanes], complete=False)
+    if confirm:
+        report.update(confirmation={}, crash=crash)
+    snapshot = None
+    if authority:
+        from .authority_worker import contract_for, history_versions, prewarm
+        plans = {lane.run: [event["event_time"] for event in lane.events] for lane in lanes}
+        report.update(authority={}, fault=fault, pipeline=pipeline, compact=compact, subscribe=subscribe,
+                      merge_only=merge_only,
+                      contract=contract_for(history_versions(catalog, plans), config, plans))
+        if pool:
+            report.update(incremental=incremental, pool=dict(pool.stats))
+        if warm_authority:
+            start = monotonic()
+            snapshot = prewarm(catalog, config, plans)
+            report["authority"]["cache_copy_ms"] = (monotonic() - start) * 1000
+        for lane in lanes:
+            lane.authority = True
     try:
+        if journal is not None:
+            journal = journal / root.name
+            journal.mkdir(exist_ok=False)
+            report["journal"] = str(journal)
         async with AsyncExitStack() as files:
             log = files.enter_context((root / "events.jsonl").open("x"))
             trace = files.enter_context((root / "trace.jsonl").open("x")) if visibility else None
-            await measure(lanes, restore, report, log, trace)
+            await measure(lanes, restore, report, log, trace, snapshot, pool, journal)
+        if journal is not None:
+            report["archive_sha256"] = archive_journal(journal, root)
         report["complete"] = True
     finally:
         with (root / "report.json").open("x") as file:
             json.dump(report, file, indent=2)
         print(json.dumps(report))
+    return root, report
 
 
 if __name__ == "__main__":
@@ -333,9 +461,16 @@ if __name__ == "__main__":
     parser.add_argument("--chain-windows", action="store_true",
                         help="forward already partitioned single-task windows directly to rolling features")
     parser.add_argument("--compute-ahead", action="store_true", help="calculate on a private copy pending full transaction confirmation")
+    parser.add_argument("--confirm", action="store_true", help="require durable receipts from the independent worker")
+    parser.add_argument("--crash", choices=("before", "after"), help="interrupt the first out commit in the worker")
+    parser.add_argument("--authority", action="store_true", help="commit isolated decisions without waiting for Flink output transactions")
+    parser.add_argument("--warm-authority", action="store_true", help="pass an isolated copy of the pre-start engine cache to the worker")
+    parser.add_argument("--pipeline", action="store_true", help="overlap both inputs with the original transaction reader")
+    parser.add_argument("--fault", choices=("before", "committed", "published"), help="crash the independent writer at the first decision")
     args = parser.parse_args()
     if args.compute_ahead and not args.chain_windows:
         parser.error("--compute-ahead requires --chain-windows")
     if args.chain_windows and not args.visibility:
         parser.error("--chain-windows requires --visibility")
-    asyncio.run(main(args.restore, args.visibility, args.chain_windows, args.compute_ahead))
+    asyncio.run(main(args.restore, args.visibility, args.chain_windows, args.compute_ahead, args.confirm, args.crash,
+                     args.authority, args.fault, args.warm_authority, pipeline=args.pipeline))

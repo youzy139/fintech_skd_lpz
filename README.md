@@ -1,5 +1,13 @@
 # 金融市场状态监控平台
 
+[v0.7.11 交付实验基准](docs/releases/v0.7.11.md)保留原三通道、独立决策与发件箱实验。详见[双路输入对照](docs/pipeline-smoke.md)和[结果交付对照](docs/compact-delivery.md)。
+
+[常驻模型池和增量特征冒烟](docs/model-pool.md)通过独立 Kafka、Flink 和提交进程验证跨任务复用、窗口计算与故障接管。仅在实验栈使用 `python -m benchmarks.pool_smoke`，未启用在 5174。
+
+[独立事务提交与缓存](docs/decision-authority.md)在隔离基准中验证输入前缀、窗口完成、独立提交、租约接管和发件箱幂等重放。原事务链路同时运行做对照。缓存仅用于历史预热状态。
+
+[独立事务确认服务原型](docs/confirmation-service.md)在隔离基准中验证持久化回执、提交前后退出和恢复。正式交付仍依赖 Flink 已提交输出，生产站点未启用。
+
 [v0.7.10 本地基准](docs/releases/v0.7.10.md)的[计算与事务确认分离实验](docs/compute-ahead.md)仅供独立双运行基准使用。需匹配的实验 JAR，不能用于生产回放。前端和 5174 继续使用已验收配置。
 
 [v0.7.9 测试版](docs/releases/v0.7.9.md)包含已验收的行情终端、组合检索、预警复盘和独立 Flink 交付基准。生产回放继续保留三条通道及原有事务保证。
