@@ -1,5 +1,13 @@
 # 金融市场状态监控平台
 
+[v0.7.16 高吞吐实验基线](docs/releases/v0.7.16.md)保留原回放与独立测试两条路径。十万条级实测仅覆盖编码和网络校准。
+
+[高吞吐实时计算实验](docs/p4-high-throughput.md)提供独立业务提交、向量化模型、负载生成与容量核算。仅用于隔离栈。COMMITTED 记录每条业务事务，FINAL 仍按运行和交易日确认。生成、网关、预览与完整任务的速率分别报告。
+
+[增量审计与最终确认](docs/p4-incremental-audit.md)在独立实时基准提供可选 `--incremental-audit`，可用 `--audit-stride` 控制输入期逐页复核速度。日终仍全量核对持久化结果与交付凭据。报告分列 PREVIEW 延迟与含日终 FINAL 的折算吞吐。默认保留日终审计。
+
+[Kafka 跨批确认与错峰复测](docs/p4-ordered-ingress.md)仅供独立实时基准。默认一次等待一组回执。可选 `--kafka-batch 8 --kafka-inflight 2` 比较相邻批次的重叠发送，使用新项目、新卷及独立证据目录。
+
 [v0.7.15 测试基线](docs/releases/v0.7.15.md)已完成每运行独立事件循环的 2、4、8 路对照。四路每秒 1,000 条的预览 p95 为 28.37 ms，正式 P4 仍开放。
 
 [每运行独立事件循环实验](docs/p4-lane-isolation.md)在隔离基准中以 `--isolation process` 为每个运行分配独立的输入、模型调度、Journal 和订阅服务。默认 `shared` 保留原有共享事件循环。正式站点不启用此实验。

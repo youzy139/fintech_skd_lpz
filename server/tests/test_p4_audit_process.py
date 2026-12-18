@@ -52,6 +52,94 @@ def test_real_scalar_process_checks_all_pages_against_private_history():
             pass
 
 
+def test_incremental_receipts_cover_the_prefix_and_do_not_replace_finish():
+    n = audit.PAGE + 3
+    engine, seed, quotes, facts = workload(n)
+    proof = final_digest(facts)
+    with audit.ScalarAudit(engine, seed, n) as worker:
+        for i, (quote, fact) in enumerate(zip(quotes, facts, strict=True), 1):
+            worker.submit(quote, fact)
+            if i in (audit.PAGE, n):
+                assert worker.confirm_page(final_digest(facts[:i])) == i
+                assert not worker.finished
+        stats = worker.finish(proof)
+    assert stats["pages"] == 2 and stats["rows"] == n
+    assert stats["digest"] == proof and stats["exitcode"] == 0
+    with pytest.raises(RuntimeError, match="unavailable"):
+        worker.confirm_page(proof)
+
+
+def test_incremental_receipt_rejects_digest_of_just_the_last_page():
+    n = audit.PAGE + 1
+    engine, seed, quotes, facts = workload(n)
+    with pytest.raises(ValueError, match="page proof mismatch"):
+        with audit.ScalarAudit(engine, seed, n) as worker:
+            for quote, fact in zip(quotes, facts, strict=True):
+                worker.submit(quote, fact)
+            # The legacy path acknowledged the first page automatically.
+            worker.confirm_page(final_digest(facts[-1:]))
+    assert worker.checked == audit.PAGE and not worker.finished
+
+
+def test_bad_last_row_never_gets_a_page_receipt():
+    engine, seed, quotes, facts = workload(4)
+    facts[-1]["source_digest"] = "e" * 64
+    with pytest.raises(ValueError, match="failed after 3 rows"):
+        with audit.ScalarAudit(engine, seed, 4) as worker:
+            for quote, fact in zip(quotes, facts, strict=True):
+                worker.submit(quote, fact)
+            worker.confirm_page(final_digest(facts))
+    assert worker.checked == 0 and not worker.finished
+
+
+@pytest.mark.parametrize("reply", [
+    ("checked", 1), ("checked", 1, "0" * 64, 2), ("closed", 1, "0" * 64),
+    ("checked", True, "0" * 64), ("checked", 2, "0" * 64), ("checked", 0, "0" * 64),
+    ("checked", 1, "z" * 64), ("checked", 1, "0" * 63), ("checked", 1, None),
+])
+def test_bad_page_acknowledgements_poison_the_worker(monkeypatch, reply):
+    engine, seed, _ = example()
+    worker = audit.ScalarAudit(engine, seed, 1)
+    try:
+        worker.ready = True
+        monkeypatch.setattr(worker.channel, "send", lambda page: None)
+        monkeypatch.setattr(worker, "_receive", lambda timeout: reply)
+        worker.submit({}, {})
+        with pytest.raises(ValueError, match="acknowledgement"):
+            worker.confirm_page("0" * 64)
+        assert worker.checked == 0 and not worker.finished
+        with pytest.raises(RuntimeError, match="unavailable"):
+            worker.submit({}, {})
+        with pytest.raises(RuntimeError, match="unavailable"):
+            worker.finish("0" * 64)
+    finally:
+        worker._close()
+
+
+@pytest.mark.parametrize("fault", ["partial", "duplicate", "cancel", "timeout", "final"])
+def test_receipt_protocol_fails_closed(monkeypatch, fault):
+    engine, seed, quotes, facts = workload(4)
+    proof, stop = final_digest(facts), Event()
+    error = {"cancel": InterruptedError, "timeout": TimeoutError}.get(fault, ValueError)
+    with pytest.raises(error):
+        with audit.ScalarAudit(engine, seed, len(facts), stop) as worker:
+            pid = worker.process.pid
+            worker.submit(quotes[0], facts[0])
+            if fault != "partial":
+                for quote, fact in zip(quotes[1:], facts[1:], strict=True):
+                    worker.submit(quote, fact)
+            if fault == "cancel":
+                stop.set()
+            if fault == "timeout":
+                monkeypatch.setattr(audit, "_PAGE_TIMEOUT", 0)
+            worker.confirm_page(proof)
+            if fault == "duplicate":
+                worker.confirm_page(proof)
+            if fault == "final":
+                worker.finish("0" * 64)
+    assert not worker.finished and pid not in {p.pid for p in mp.active_children()}
+
+
 @pytest.mark.parametrize("fault", ["source_digest", "state", "features", "seq", "proof"])
 def test_reject_corruption_even_if_parent_hashes_the_corrupt_rows(fault):
     engine, seed, quotes, facts = workload(4)

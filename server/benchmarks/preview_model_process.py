@@ -80,11 +80,15 @@ def _check_reply(inputs, facts):
             raise ValueError("model reply differs from acknowledged quotes")
 
 
-def _worker(connection, slot, bootstrap):
+def _worker(connection, slot, bootstrap, vector=False):
     with connection:
         engine, arrived, run, cursor = _unpack_bootstrap(bootstrap)
         channel = BatchChannel(connection, slot)
-        model = BatchPreview(engine)
+        if vector:
+            from .preview_vector import VectorPreview
+            model = VectorPreview(engine)
+        else:
+            model = BatchPreview(engine)
         day = engine.day.isoformat()
         channel.send(("ready", os.getpid(), run, day, cursor))
         started = process_time()
@@ -120,7 +124,7 @@ class Resident:
             self.initial = None
             self.bootstrap = _pack_bootstrap(ctx, engine, arrived, self.run, self.cursor)
             self.metrics["bootstrap_bytes"] = len(self.bootstrap[0])
-            self.process = ctx.Process(target=_worker, args=(self.child, slot, self.bootstrap),
+            self.process = ctx.Process(target=_worker, args=(self.child, slot, self.bootstrap, self.metrics.get("vector", False)),
                                        daemon=True, name=f"preview-{self.run[:8]}")
             self.process.start()
         finally:
@@ -195,8 +199,12 @@ class Resident:
 
 
 @asynccontextmanager
-async def resident(mode, engine, arrived, run, first, stage):
+async def resident(mode, engine, arrived, run, first, stage, *, vector=False):
     metrics = stage["model_worker"] = {"mode": mode}
+    if vector:
+        if mode == "thread":
+            raise ValueError("vector mode requires a separate model process")
+        metrics["vector"] = True
     if mode == "thread":
         yield BatchPreview(engine)
         return

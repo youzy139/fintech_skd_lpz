@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from benchmarks.p4_kafka_batch import send_batch
+from benchmarks.p4_kafka_batch import send_batch, send_pipeline
 from benchmarks.p4_partitioned import Partitioned, workload
 
 
@@ -210,3 +210,93 @@ def test_reject_whole_invalid_batch_before_admission(bad):
         assert client.producer.pending.empty()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("depth", [2, 4])
+def test_ordered_pipeline_overlaps_but_does_not_publish_or_read_past_limit(depth):
+    async def run():
+        client, serial = await initialized(), await initialized()
+        before = snapshot(client)
+        taken, published = [], []
+
+        async def groups():
+            for index in range(0, 35, 8):
+                taken.append(index)
+                yield QUOTES[index:index + 8]
+
+        async def acknowledge(start, stop):
+            assert len(client.positions) == stop
+            published.append((start, stop))
+
+        async with asyncio.timeout(3):
+            task = asyncio.create_task(send_pipeline(client, groups(), acknowledge, depth))
+            pending = [await client.producer.pending.get() for _ in range(depth * 8)]
+            for future, ack in reversed(pending[1:]):
+                future.set_result(ack)
+            await asyncio.sleep(0)
+            assert not published and snapshot(client) == before
+            assert taken == list(range(0, 8 * depth, 8))
+            with pytest.raises(RuntimeError, match="in progress"):
+                await client.offer(QUOTES[0])
+            pending[0][0].set_result(pending[0][1])
+            for _ in range(35 - 8 * depth):
+                future, ack = await client.producer.pending.get()
+                future.set_result(ack)
+            assert await task == depth
+        assert published == [(0, 8), (8, 16), (16, 24), (24, 32), (32, 35)]
+        for quote in QUOTES:
+            await serial.offer(quote)
+        for lane in (serial, client):
+            await lane.seal({}, None)
+        assert snapshot(client) == snapshot(serial)
+        assert client.producer.log == serial.producer.log
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fault", ["offset", "admission", "cancel", "delivery", "caller", "timeout"])
+def test_pipeline_aborts_outstanding_receipts_and_rejects_serial_fallback(fault):
+    async def run():
+        client = await initialized()
+        before = snapshot(client)
+
+        async def groups():
+            yield QUOTES[:8]
+            yield QUOTES[8:16]
+            if fault == "admission":
+                raise OSError("reader failed")
+            await asyncio.Event().wait()
+
+        async def acknowledge(*args):
+            pytest.fail("failed group was published")
+
+        async with asyncio.timeout(3):
+            task = asyncio.create_task(send_pipeline(client, groups(), acknowledge, 4,
+                                                      timeout_s=.05 if fault == "timeout" else 2))
+            pending = [await client.producer.pending.get() for _ in range(16)]
+            first, ack = pending[0]
+            if fault == "caller":
+                task.cancel()
+            elif fault == "cancel":
+                first.cancel()
+            elif fault == "delivery":
+                first.set_exception(OSError("delivery failed"))
+            elif fault == "offset":
+                ack.offset += 1
+                for future, ack in pending:
+                    future.set_result(ack)
+            if fault == "caller":
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                with pytest.raises(ExceptionGroup) as caught:
+                    await task
+                error = {"offset": ValueError, "cancel": RuntimeError, "timeout": TimeoutError}.get(fault, OSError)
+                assert caught.value.subgroup(error) is not None
+        assert snapshot(client) == before and all(future.done() for future, _ in pending)
+        with pytest.raises(RuntimeError, match="failed"):
+            await client.offer(QUOTES[0])
+        with pytest.raises(RuntimeError, match="failed"):
+            await send_batch(client, QUOTES[:8])
+
+    asyncio.run(run())

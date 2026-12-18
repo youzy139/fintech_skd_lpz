@@ -11,10 +11,9 @@ from .preview_stream import _encode
 MAX_BATCH = 32
 
 
-def _prepare(client, quotes):
+def _prepare(client, quotes, first, targets):
     # Physical offsets include seeds and replayed duplicates. Logical sequence
     # numbers count only previously acknowledged unique quotes.
-    first = len(client.positions) + 1
     offsets = {}
     records = []
     for seq, quote in enumerate(quotes, first):
@@ -25,12 +24,47 @@ def _prepare(client, quotes):
             raise ValueError("invalid or out-of-order input quote")
         code = quote["code"]
         p = partition_for(code, len(client.parts))
-        offset = offsets.get(p, client.targets[p])
+        offset = offsets.get(p, targets[p])
         if offset < 1:
             raise ValueError("missing partition seed")
         records.append((seq, p, offset, code.encode(), _encode(quote)))
         offsets[p] = offset + 1
     return records
+
+
+async def _enqueue(client, records, pending):
+    for _, p, _, key, raw in records:
+        pending.append(await client.producer.send(client.topics["in"], raw, key=key, partition=p))
+
+
+def _publish(client, records, receipts):
+    for (_, p, offset, _, _), ack in zip(records, receipts, strict=True):
+        if (ack is None or ack.topic != client.topics["in"] or type(ack.partition) is not int
+                or type(ack.offset) is not int or (ack.partition, ack.offset) != (p, offset)):
+            raise ValueError("unexpected Kafka input receipt")
+    # No await until every position in the validated group is published.
+    for seq, p, offset, key, raw in records:
+        client.audit[p].append((key, raw))
+        client.positions[seq] = (p, offset)
+        client.targets[p] = offset + 1
+        client.counts[p] += 1
+        client.tails[p] = offset
+        client.hashes[p].update(raw)
+
+
+def _discard(pending):
+    # Cancelling a receipt cannot retract an enqueued Kafka record.
+    for receipt in pending:
+        if not receipt.cancel() and not receipt.cancelled():
+            receipt.exception()
+
+
+def _claim(client, timeout_s):
+    if type(timeout_s) not in (float, int) or not isfinite(timeout_s) or timeout_s <= 0:
+        raise ValueError("expected a finite positive Kafka batch timeout")
+    if getattr(client, "_batch_state", None) is not None:
+        raise RuntimeError(f"Kafka batch {client._batch_state}")
+    client._batch_state = "in progress"
 
 
 async def send_batch(client, quotes: list[dict], *, timeout_s: float = 30.0) -> None:
@@ -42,43 +76,93 @@ async def send_batch(client, quotes: list[dict], *, timeout_s: float = 30.0) -> 
     """
     if not isinstance(quotes, list) or not 1 <= len(quotes) <= MAX_BATCH:
         raise ValueError("expected 1..32 received quotes")
-    if type(timeout_s) not in (float, int) or not isfinite(timeout_s) or timeout_s <= 0:
-        raise ValueError("expected a finite positive Kafka batch timeout")
-    if getattr(client, "_batch_state", None) is not None:
-        raise RuntimeError(f"Kafka batch {client._batch_state}")
-    client._batch_state = "in progress"
+    _claim(client, timeout_s)
     pending = []
     try:
-        records = _prepare(client, quotes)
-        topic = client.topics["in"]
+        records = _prepare(client, quotes, len(client.positions) + 1, client.targets)
         async with asyncio.timeout(timeout_s):
             # Await admission in source order, not delivery. The existing
             # idempotent producer keeps its acks=all and per-partition FIFO.
-            for _, p, _, key, raw in records:
-                pending.append(await client.producer.send(topic, raw, key=key, partition=p))
+            await _enqueue(client, records, pending)
             receipts = await asyncio.gather(*pending)
-        for (_, p, offset, _, _), ack in zip(records, receipts, strict=True):
-            if (ack is None or ack.topic != topic or type(ack.partition) is not int
-                    or type(ack.offset) is not int or (ack.partition, ack.offset) != (p, offset)):
-                raise ValueError("unexpected Kafka input receipt")
-
-        # No await in this section. Keep the same append/index interface as
-        # Partitioned.send so audit and positions can be disk-backed.
-        for seq, p, offset, key, raw in records:
-            client.audit[p].append((key, raw))
-            client.positions[seq] = (p, offset)
-            client.targets[p] = offset + 1
-            client.counts[p] += 1
-            client.tails[p] = offset
-            client.hashes[p].update(raw)
+        _publish(client, records, receipts)
     except BaseException as exc:
         client._batch_state = "failed"
-        # Dropping a delivery future does not retract an enqueued record.
-        # Consume failures even if a later admission failed before gather.
-        for receipt in pending:
-            if not receipt.cancel() and not receipt.cancelled():
-                receipt.exception()
+        _discard(pending)
         if isinstance(exc, asyncio.CancelledError) and not asyncio.current_task().cancelling():
             raise RuntimeError("broker receipt cancelled") from exc
         raise
     client._batch_state = None
+
+
+async def send_pipeline(client, batches, acknowledge, depth: int, *, timeout_s: float = 30.0) -> int:
+    """One ordered producer and one ordered ACK consumer. Return peak unpublished batches."""
+    if type(depth) is not int or depth not in (2, 4):
+        raise ValueError("expected a pipeline depth of 2 or 4")
+    slots = asyncio.BoundedSemaphore(depth)
+    queue = asyncio.Queue(depth)
+    clock = asyncio.get_running_loop().time
+    outstanding = {}
+    peak = 0
+    _claim(client, timeout_s)
+
+    async def enqueue():
+        nonlocal peak
+        # Reserve offsets privately. A later group can reach Kafka before the
+        # preceding ACK, but neither source audit nor sealing sees reservations.
+        targets = client.targets.copy()
+        first = len(client.positions) + 1
+        while True:
+            await slots.acquire()
+            quotes = await anext(batches, None)
+            if quotes is None:
+                await queue.put(None)
+                return
+            if not isinstance(quotes, list) or not 1 <= len(quotes) <= MAX_BATCH:
+                raise ValueError("expected 1..32 received quotes")
+            records = _prepare(client, quotes, first, targets)
+            pending = outstanding[first] = []
+            deadline = clock() + timeout_s
+            async with asyncio.timeout_at(deadline):
+                await _enqueue(client, records, pending)
+            peak = max(peak, len(outstanding))
+            for _, p, offset, _, _ in records:
+                targets[p] = offset + 1
+            queue.put_nowait((first, records, deadline))
+            first += len(records)
+
+    async def confirm():
+        while (item := await queue.get()) is not None:
+            first, records, deadline = item
+            if clock() >= deadline:
+                raise TimeoutError("Kafka pipeline deadline elapsed")
+            async with asyncio.timeout_at(deadline):
+                receipts = await asyncio.gather(*outstanding[first])
+            _publish(client, records, receipts)
+            del outstanding[first]
+            await acknowledge(first - 1, first - 1 + len(records))
+            slots.release()
+
+    async def guarded(work):
+        # A cancelled broker future must fail the group, not silently let its
+        # sibling wait forever for a slot or a receipt.
+        try:
+            await work()
+        except asyncio.CancelledError as exc:
+            if not asyncio.current_task().cancelling():
+                raise RuntimeError("broker receipt cancelled") from exc
+            raise
+
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            writer = tasks.create_task(guarded(enqueue))
+            reader = tasks.create_task(guarded(confirm))
+        writer.result()
+        reader.result()
+    except BaseException:
+        client._batch_state = "failed"
+        for pending in outstanding.values():
+            _discard(pending)
+        raise
+    client._batch_state = None
+    return peak

@@ -21,7 +21,10 @@ from market_core.ingestion.assets import AssetRepository
 from .adaptive_batch import AdaptiveBatchPolicy
 from .journal_lane import JournalLane
 from .p4_audit_process import ScalarAudit
+from .p4_commit_process import authority
+from .p4_decision import check_delivery
 from .p4_gateway import Stream, check_item, connect, gateway, page
+from .p4_incremental_audit import IncrementalAudit, check_resume
 from .p4_lane_process import archived_rows, run_processes
 from .p4_partitioned import Job, Partitioned, QuotePlan, workload
 from .p4_samples import SampleStore, streaming_summary
@@ -60,11 +63,13 @@ def summary(groups, recovery=False):
 
 
 @asynccontextmanager
-async def writer(path, run, contract, services, create, *, worker=False):
+async def writer(path, run, contract, services, create, *, worker=False, decision=None):
     resources = ExitStack()
     async with JournalLane(worker, on_close=resources.close) as lane:
 
         def open_writer():
+            if decision is not None:
+                return resources.enter_context(authority(path, contract, create=create, lane=lane, **decision))
             journal = Journal(path, run, contract, create=create)
             resources.callback(journal.close)
             service = resources.enter_context(
@@ -140,8 +145,11 @@ def input_digest(quotes):
     return digest.hexdigest()
 
 
-def audit_stream(base, service, spool, reference, seed, quotes, end, stage, cancelled=None, audit="thread"):
+def audit_stream(base, service, spool, reference, seed, quotes, end, stage, cancelled=None, audit="thread",
+                 online_proof=None):
     """Check every source, subscriber, page and scalar decision with one live HTTP page."""
+    if ("incremental" in stage) != (online_proof is not None) or online_proof is not None and audit != "process":
+        raise ValueError("missing or unexpected incremental audit")
     if len(spool.visible) != end or len(spool.positions) != end:
         raise ValueError("missing streaming proofs")
     run = seed["run_id"]
@@ -156,6 +164,16 @@ def audit_stream(base, service, spool, reference, seed, quotes, end, stage, canc
                 raise InterruptedError("segmented audit cancelled")
             before = clock()
             response = page(base, run, "PREVIEW", count)
+            if "decision_worker" in stage:
+                committed = page(base, run, "COMMITTED", count)
+                if (committed["next_cursor"], committed["done"]) != (response["next_cursor"], response["done"]):
+                    raise ValueError("committed cursor differs from preview")
+                for i, (item, preview) in enumerate(zip(committed["items"], response["items"], strict=True), count + 1):
+                    check_item(item, run, service.contract, i, "COMMITTED", i)
+                    check_delivery(item, run, service.contract, i)
+                    if (_encode(item["payload"]) != _encode(preview["payload"])
+                            or spool.decisions[i - 1] != sha256(_encode(item)).digest()):
+                        raise ValueError("business outbox differs from WS or durable preview")
             http_seconds += clock() - before
             if not 1 <= len(response["items"]) <= min(100, end - count):
                 raise ValueError("invalid durable page size")
@@ -186,10 +204,19 @@ def audit_stream(base, service, spool, reference, seed, quotes, end, stage, canc
         if audit == "thread":
             _verify_prefix(reference, seed, quotes[:end], checked_rows(rows))
         elif audit == "process":
-            with ScalarAudit(reference, seed, end, cancelled) as worker:
-                for quote, fact in zip(quotes[:end], checked_rows(rows), strict=True):
-                    worker.submit(quote, fact)
-                proof = worker.finish(full.hexdigest())
+            if online_proof is None:
+                with ScalarAudit(reference, seed, end, cancelled) as worker:
+                    for quote, fact in zip(quotes[:end], checked_rows(rows), strict=True):
+                        worker.submit(quote, fact)
+                    proof = worker.finish(full.hexdigest())
+            else:
+                # Always exhaust the post-barrier WAL snapshot and recheck all
+                # HTTP, WS and source evidence, even if the auditor caught up.
+                for _ in checked_rows(rows):
+                    pass
+                proof = online_proof
+                if stage["incremental"]["digest"] != full.hexdigest():
+                    raise ValueError("incremental audit differs from final snapshot")
             if (proof["digest"] != full.hexdigest() or proof["rows"] != end or proof["exitcode"] != 0
                     or proof["pid"] <= 0 or proof["pid"] == os.getpid()):
                 raise ValueError("unconfirmed scalar process audit")
@@ -198,7 +225,11 @@ def audit_stream(base, service, spool, reference, seed, quotes, end, stage, canc
             raise ValueError("unknown audit mode")
     if cancelled is not None and cancelled.is_set():
         raise InterruptedError("segmented audit cancelled")
-    stage.update(segmented_audit_ms=(clock() - started) * 1000, http_audit_ms=http_seconds * 1000,
+    finished = clock()
+    if online_proof is not None:
+        stage["incremental"]["recheck_ms"] = (finished - started) * 1000
+        started = stage["incremental"]["started_at"]
+    stage.update(segmented_audit_ms=(finished - started) * 1000, http_audit_ms=http_seconds * 1000,
                  audit_digest=full.hexdigest())
     return full.hexdigest(), business.hexdigest(), last
 
@@ -224,12 +255,24 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
             stage = {}
             info["phases"].append(stage)
             begin = clock()
-            async with writer(path, run, contract, services, not start, worker=args.journal == "worker") as (service, lease):
-                rows = await service.lane.call(service.journal.read)
+            decision = (dict(seed=seed, plan=quotes, start=start, end=end, stage=stage,
+                             duplicate_at=len(quotes) // 2 if args.restore else None)
+                        if args.business_commit else None)
+            async with (writer(path, run, contract, services, not start,
+                               worker=args.journal == "worker", decision=decision) as (service, lease),
+                        AsyncExitStack() as resources):
+                rows = await service.lane.call(service.prefix if decision else service.journal.read)
+                if args.incremental_audit:
+                    check_resume(info["phases"][phase - 1] if start else None, rows, lease.epoch, start)
                 prefix = await asyncio.to_thread(_verify_prefix, reference, seed, quotes[:start], rows)
                 stage.update(epoch=lease.epoch, restored_rows=len(rows))
+                online = None
+                if args.incremental_audit:
+                    auditor = IncrementalAudit(root, args.base_url, contract, reference, seed, quotes,
+                                               start, end, stage, stride=args.audit_stride, lane=lane, runs=args.runs)
+                    online = await resources.enter_async_context(auditor.running())
                 async with client.phase(stage, previous):
-                    async with resident(args.model, engine, prefix[0], run, start + 1, stage) as model:
+                    async with resident(args.model, engine, prefix[0], run, start + 1, stage, vector=args.vector) as model:
                         if not start:
                             sending_seed = clock()
                             await client.initialize(seed)
@@ -238,6 +281,7 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                             info["recovery_ready_ms"] = (clock() - begin) * 1000
                         stream = streams[run] = Stream(client, service, lease, policy, quotes, samples,
                                                        start, end, prefix, model, args, lane=lane, spool=spool)
+                        stream.online_audit = online
                         # Do not charge slower job/worker startup to another lane's socket timeout.
                         await barriers[phase].wait()
                         async with client.fetching(args.fetch):
@@ -246,7 +290,7 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                             await stream.exchange(args.base_url, barriers[phase], stage, trace)
                             # Empty partitions have no quote to trigger a read of their seed.
                             await client.verify_source()
-                        # Keep scalar audits and shutdown work outside every lane's load window.
+                        # No lane may start shutdown or final reconciliation during a peer's load window.
                         await barriers[phase].wait()
                         if spool is not None:
                             checking = clock()
@@ -254,6 +298,8 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                             stage["spool_check_ms"] = (clock() - checking) * 1000
                     if start:
                         info["recovery_first_visible_ms"] = (samples[start]["visible"] - begin) * 1000
+                    if online is not None:
+                        online.mark_seal()
                     if end == len(quotes):
                         stage["seal_start"] = clock()
                         await client.seal(stage, quotes[-1] if args.restore else None)
@@ -269,9 +315,10 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                 previous = stage["savepoint"]
                 if spool is not None:
                     cancelled = Event()
+                    proof = await online.drain() if online is not None else None
                     digest, business, last = await _settled(
                         audit_stream, args.base_url, service, spool, reference, seed, quotes, end, stage,
-                        cancelled, args.audit, interrupt=cancelled.set)
+                        cancelled, args.audit, proof, interrupt=cancelled.set)
                     if end == len(quotes):
                         # Start the atomic recheck with a freshly renewed lease. Expiry
                         # during verification still rolls back the whole finalization.
@@ -351,7 +398,8 @@ async def execute(args, root, report):
             for lane, (info, inputs) in enumerate(zip(lanes, plans)):
                 tasks.create_task(run_lane(args, root, info, services, streams, *inputs, barriers, lane))
         groups = [info["samples"] for info in lanes]
-    report["summary"] = (streaming_summary(groups, STAGES, args.restore) if args.storage == "stream"
+    stages = STAGES + (("committed_ms", "planned_to_committed_ms", "decision_write_ms") if args.business_commit else ())
+    report["summary"] = (streaming_summary(groups, stages, args.restore) if args.storage == "stream"
                          else summary(groups, args.restore))
     if not args.restore and not report["summary"]["sustained"]:
         raise RuntimeError("less than 60 seconds of overlapping inputs")
@@ -367,6 +415,8 @@ def options(argv=None):
     parser.add_argument("--fetch", choices=["ordered", "drain"], default="drain")
     parser.add_argument("--journal", choices=["inline", "worker"], default="inline")
     parser.add_argument("--kafka-batch", type=int, default=1)
+    parser.add_argument("--kafka-inflight", type=int, choices=[1, 2, 4], default=1,
+                        help="ordered pending Kafka groups, default 1 (requires batch > 1 for overlap)")
     parser.add_argument("--stagger", action="store_true")
     parser.add_argument("--merge-rows", type=int, default=0)
     parser.add_argument("--merge-ms", type=float, default=0)
@@ -375,6 +425,13 @@ def options(argv=None):
                         help="per-run private gateway, event loop and clients (isolated benchmark only)")
     parser.add_argument("--audit", choices=["thread", "process"], default="thread",
                         help="independent per-run scalar verification process (stream storage only)")
+    parser.add_argument("--incremental-audit", action="store_true",
+                        help="verify persistent pages concurrently, then reconcile after all Flink barriers")
+    parser.add_argument("--audit-stride", type=int, choices=[1, 2, 3, 4], default=1,
+                        help="release one online page per N visible pages until end of input")
+    parser.add_argument("--business-commit", action="store_true",
+                        help="separate FULL business writer, transactional outbox and COMMITTED subscription")
+    parser.add_argument("--vector", action="store_true", help="isolated vectorized model experiment")
     parser.add_argument("--prime", action="store_true",
                         help="verify Kafka partition seeds before admitting the first real burst")
     parser.add_argument("--model", choices=["thread", "pipe", "shm"], default="thread")
@@ -383,6 +440,12 @@ def options(argv=None):
     parser.add_argument("--max-wait-ms", type=float, default=0)
     parser.add_argument("--restore", action="store_true", help="separate recovery probe, excluded from sustained tests")
     args = parser.parse_args(argv)
+    if (args.business_commit or args.vector) and args.isolation != "process":
+        parser.error("business commit and vector trials require --isolation process")
+    if args.audit_stride != 1 and not args.incremental_audit:
+        parser.error("--audit-stride requires --incremental-audit")
+    if args.incremental_audit and args.isolation != "process":
+        parser.error("--incremental-audit requires --isolation process and --audit process")
     if args.isolation == "process" and (args.storage != "stream" or args.journal != "worker"
                                        or args.model == "thread" or args.audit != "process"):
         parser.error("process isolation requires stream storage, worker Journal, pipe/shm model and process audit")
@@ -394,6 +457,7 @@ def options(argv=None):
         parser.error("--prime is only for fresh sustained runs")
     args.runs = 1 if args.restore else args.runs or 2
     if (not 1 <= args.kafka_batch <= 32 or args.stagger and args.restore
+            or args.kafka_inflight > 1 and args.kafka_batch == 1
             or not 0 <= args.merge_ms <= 5 or not args.merge_rows and args.merge_ms
             or args.merge_rows and not 8 <= args.merge_rows <= 64):
         parser.error("invalid Kafka group, Journal budget or recovery schedule")

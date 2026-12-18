@@ -29,7 +29,7 @@ class BatchPreview:
         self.fallback_count += 1
         return self.engine.preview(batch)
 
-    def _features(self, batch):
+    def _values(self, batch):
         if batch.event_date != self.engine.day or not batch.observations:
             raise ValueError("expected a nonempty snapshot of the preview day")
         base = self.engine._base
@@ -39,6 +39,11 @@ class BatchPreview:
                     or obs.code in values or not isfinite(obs.value)):
                 raise ValueError("invalid preview observation")
             values[obs.code] = obs.value
+        return values
+
+    def _features(self, batch):
+        values = self._values(batch)
+        base = self.engine._base
         # _latest mutates these rolling accumulators. Start every row at yesterday.
         cursor = copy(base)
         cursor._means = [copy(mean) for mean in base._means]
@@ -47,6 +52,9 @@ class BatchPreview:
         cursor._market = base._market.copy()
         row = cursor._latest(batch.event_date, values)
         return {k: float(v) for k, v in row.items()} if row else None
+
+    def _feature_rows(self, batches):
+        return [self._features(batch) for batch in batches]
 
     def _prepare_session(self, first):
         if self._session is not None:
@@ -97,7 +105,7 @@ class BatchPreview:
         base = self.engine._base
         if len(batches) < 2 or len(base.features) < self.engine._model.minimum_history:
             return [self._single(batch) for batch in batches]
-        rows = [self._features(batch) for batch in batches]
+        rows = self._feature_rows(batches)
         indices = [i for i, row in enumerate(rows) if row and all(isfinite(v) for v in row.values())]
         if len(indices) < 2:
             return [self._single(batch) for batch in batches]

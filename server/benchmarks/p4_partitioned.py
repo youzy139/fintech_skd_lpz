@@ -180,6 +180,8 @@ class Partitioned:
         stage["tails"] = await check_drained(self.consumer, self.inputs + self.outputs)
 
     async def send(self, message, p, *, unique=False):
+        if getattr(self, "_batch_state", None) is not None:
+            raise RuntimeError(f"Kafka batch {self._batch_state}")
         raw = _encode(message)
         key = message["code"].encode() if "code" in message else None
         meta = await self.producer.send_and_wait(self.topics["in"], raw, key=key, partition=p)

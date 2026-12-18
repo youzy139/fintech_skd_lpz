@@ -42,7 +42,7 @@ def _worker(pipe, slot, bootstrap):
                         digest.update(b"\n")
                     digest.update(_encode(fact))
                     count += 1
-                channel.send(("checked", count))
+                channel.send(("checked", count, digest.hexdigest()))
             if count != expected:
                 raise ValueError("incomplete scalar audit")
 
@@ -79,7 +79,8 @@ class ScalarAudit:
         self.run, self.day = seed["run_id"], seed["day"]
         self.expected, self.cancelled = expected_count, cancelled
         self.page = []
-        self.sent = self.pages = 0
+        self.sent = self.pages = self.checked = 0
+        self._checked_digest = None
         self.used = self.ready = self.finished = False
 
     def _check(self):
@@ -95,6 +96,8 @@ class ScalarAudit:
                 raise TimeoutError("scalar audit timed out")
             if self.parent.poll(min(0.05, remaining)):
                 reply = self.channel.recv()
+                if not isinstance(reply, tuple) or not reply:
+                    raise ValueError("invalid scalar audit reply")
                 if reply[0] == "failed":
                     raise ValueError(f"scalar audit failed after {reply[1]} rows ({reply[2]})")
                 return reply
@@ -126,9 +129,39 @@ class ScalarAudit:
             self._close()
             raise
 
-    def _ack(self):
-        if self.sent and self._receive(_PAGE_TIMEOUT) != ("checked", self.sent):
+    def _ack(self, expected_digest: str | None = None):
+        if self.sent == self.checked:
+            return
+        reply = self._receive(_PAGE_TIMEOUT)
+        if not isinstance(reply, tuple) or len(reply) != 3:
             raise ValueError("invalid scalar audit acknowledgement")
+        kind, rows, digest = reply
+        if (kind != "checked" or type(rows) is not int or rows != self.sent
+                or rows != min(self.checked + PAGE, self.expected) or self.pages != self.checked // PAGE + 1
+                or type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)):
+            raise ValueError("invalid scalar audit acknowledgement")
+        if expected_digest is not None and digest != expected_digest:
+            raise ValueError("scalar audit page proof mismatch")
+        self.checked, self._checked_digest = rows, digest
+
+    def confirm_page(self, expected_digest: str) -> int:
+        """Confirm the cumulative prefix just sent, including a short final page.
+
+        Call before buffering the next page. This receipt does not replace
+        finish(), which still requires the final proof and a clean exit.
+        """
+        if not self.ready:
+            raise RuntimeError("scalar audit unavailable")
+        self.ready = False
+        self._check()
+        if self.page or self.checked == self.sent:
+            raise ValueError("no complete scalar audit page pending")
+        if type(expected_digest) is not str:
+            raise ValueError("scalar audit page proof mismatch")
+        self._ack(expected_digest)
+        self._check()
+        self.ready = True
+        return self.checked
 
     def submit(self, quote, fact):
         if not self.ready:
@@ -156,7 +189,8 @@ class ScalarAudit:
         self._ack()
         self.channel.send(None)
         kind, rows, digest, cpu, peak = self._receive(10)
-        if kind != "closed" or rows != self.expected or digest != expected_digest:
+        if (kind != "closed" or type(rows) is not int or rows != self.expected
+                or digest != expected_digest or digest != self._checked_digest):
             raise ValueError("scalar audit proof mismatch")
         self.process.join(5)
         self._check()

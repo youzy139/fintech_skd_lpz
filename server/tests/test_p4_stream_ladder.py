@@ -6,7 +6,8 @@ import os
 import pytest
 
 from benchmarks.p4_ladder import step, summarize
-from benchmarks.p4_stream_ladder import _STAGES
+from benchmarks.p4_samples import read_samples
+from benchmarks.p4_stream_ladder import _records, _STAGES
 from test_p4_ladder import make_report
 
 
@@ -62,6 +63,42 @@ def test_overload_and_stagger_use_common_window(tmp_path):
     slow, split = summarize([overloaded, staggered])["steps"]
     assert slow["status"] == "overloaded" and slow["latency_ok"] and slow["planned_to_visible_p95_ms"] > 100
     assert split["status"] == "following" and split["overlap_s"] == 60.125 and split["backlog_max"] == 2
+
+
+@pytest.mark.parametrize(("raw", "valid"), [
+    pytest.param(b'{"seq":1}'.ljust(65535) + b"\n", True, id="at-limit"),
+    pytest.param(b'{"seq":1}'.ljust(65536) + b"\n", False, id="over-limit"),
+    (b'{"seq":1}', False),
+    (b'{"seq":1,"seq":1}\n', False),
+    (b'{"seq":true}\n', False),
+    (b'{"seq":1,"name":"\xff"}\n', False),
+])
+def test_coordinator_and_ladder_share_one_bounded_sample_format(tmp_path, raw, valid):
+    run = "a" * 32
+    path = tmp_path / (run + ".samples.jsonl")
+    path.write_bytes(raw)
+    lane = dict(run=run, sample_archive=dict(file=path.name, rows=1, sent=1, visible=1,
+                                            sha256=sha256(raw).hexdigest()))
+    for source in (read_samples(path), _records(tmp_path / "report.json", lane, 1)):
+        if valid:
+            assert list(source) == [dict(seq=1)]
+        else:
+            with pytest.raises(ValueError):
+                list(source)
+
+
+def test_short_archive_fails_even_if_rehashed(tmp_path):
+    report = make_report()
+    path = archive(tmp_path / "a", report)
+    meta = report["lanes"][0]["sample_archive"]
+    source = path.parent / meta["file"]
+    raw = source.read_bytes().rsplit(b"\n", 2)[0] + b"\n"
+    source.write_bytes(raw)
+    meta["sha256"] = sha256(raw).hexdigest()
+    result = step(report, path)
+    assert result["status"] == "incomplete"
+    assert "sample_archive" in result["runs"][0]["invalid"]
+    assert result["runs"][0]["sent"] == 0
 
 
 @pytest.mark.parametrize("change", [dict(seq=1), dict(offset=10), dict(partition=2), dict(durable=0),

@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+private/
 
 # Python and Conda development
 __pycache__/
@@ -32,6 +33,7 @@ web/.npm-cache/
 web/playwright-report/
 web/test-results/
 flink/target/
+flink/.m2/
 flink/dependency-reduced-pom.xml
 *.tsbuildinfo
 

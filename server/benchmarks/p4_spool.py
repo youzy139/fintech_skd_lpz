@@ -129,6 +129,7 @@ class Spool:
             self.preview = _Bytes(stack)
             self.committed = _Bytes(stack)
             self.visible = _Bytes(stack)
+            self.decisions = _Bytes(stack)
             self._stack = stack.pop_all()
         return self
 

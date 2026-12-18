@@ -9,6 +9,11 @@ from math import ceil, isclose, isfinite
 from pathlib import Path
 import re
 
+if __package__:
+    from .p4_audit_trace import verify_trace
+else:
+    from p4_audit_trace import verify_trace
+
 
 MIN_SECONDS = 60
 MIN_RATIO = 0.98
@@ -139,7 +144,7 @@ def _schedule(lanes, burst, interval):
                 lag_growth_ms=last - first if early and late else None, last_second_max_lag_ms=max(end, default=None))
 
 
-def _lane(lane, config):
+def _lane(lane, config, index=0):
     burst, interval = config["burst"], config["interval_ms"]
     rows = lane.get("samples", [])
     n = lane.get("planned", 0)
@@ -148,6 +153,17 @@ def _lane(lane, config):
     reasons = []
     if n != (config["seconds"] * 1000 // interval + 2) * burst or len(rows) != n or metrics["verified"] != n:
         reasons.append("count")
+    if "kafka_inflight" in config and rows:
+        phase = (lane.get("phases") or [{}])[0]
+        peak = phase.get("peak_inflight_groups")
+        groups = ceil(burst / config.get("kafka_batch", 1)) * (n // burst)
+        shift = interval * index / config.get("runs", 2) if config.get("stagger") else 0
+        epoch = phase.get("send_epoch")
+        if (type(peak) is not int or not 1 <= peak <= min(config["kafka_inflight"], groups)
+                or phase.get("ingress_groups") != groups or phase.get("offset_ms") != shift
+                or not all(_number(v) for v in (epoch, rows[0].get("sent"), rows[0].get("schedule_lag_ms")))
+                or not isclose((rows[0]["sent"] - epoch) * 1000, shift + rows[0]["schedule_lag_ms"], abs_tol=1e-4)):
+            reasons.append("ingress")
     if (not rows or any(
             r.get("seq") != i + 1 or not all(_number(r.get(k)) for k in (
                 "sent", "durable", "visible", "input_to_visible_ms", "transaction_ms", "schedule_lag_ms"))
@@ -181,6 +197,15 @@ def _finish_lane(lane, config, metrics, schedule, reasons, first):
         reasons.append("terminal")
     elif not _startup(lane["phases"][0], config.get("prime", False), first):
         reasons.append("prime")
+    elif not reasons and ("seal_to_final_ms" in lane or config.get("incremental_audit")):
+        # Both timers must witness the same FINAL receipt, after the last PREVIEW.
+        seal = lane["phases"][0].get("seal_start")
+        tail = lane.get("seal_to_final_ms")
+        if (not all(_number(t) for t in (first, seal, tail)) or tail < 0
+                or seal < first + metrics["elapsed_s"]
+                or not isclose(first + lane["final_from_first_ms"] / 1000,
+                               seal + tail / 1000, rel_tol=0, abs_tol=1e-6)):
+            reasons.append("final_clock")
     if not _digest(lane.get("input_sha256")) or not lane.get("history"):
         reasons.append("input")
     follows = (not reasons and metrics["span_s"] >= MIN_SECONDS and metrics["backlog_final"] == 0
@@ -213,7 +238,45 @@ def _workers(lanes, model):
     return True
 
 
-def _auditors(lanes, audit, restore=False):
+def _incremental_proof(phase, worker, replayed, prefix, tail_ms):
+    """Tie the live scalar pass to the same full-prefix digest as the final reread."""
+    proof = phase.get("incremental")
+    if not isinstance(proof, dict):
+        return False
+    rows = worker["rows"]
+    pages = ceil(rows / 100)
+    checked = proof.get("checked_at_seal")
+    pending = proof.get("peak_pending")
+    if (any(type(proof.get(k)) is not int for k in ("rows", "pages", "replayed", "checked_at_seal", "peak_pending"))
+            or proof["rows"] != rows or proof["pages"] != pages
+            or type(worker.get("pages")) is not int or worker["pages"] != pages
+            or type(phase.get("restored_rows")) is not int or phase["restored_rows"] != replayed
+            or proof["replayed"] != replayed or not max(replayed, rows - checked, min(100, rows)) <= pending <= rows
+            or not 0 <= checked <= rows or (checked != rows and checked % 100)
+            or proof.get("digest") != worker["digest"] or proof["digest"] != phase.get("audit_digest")):
+        return False
+    start, finish = proof.get("started_at"), proof.get("finished_at")
+    drain, recheck, http = (proof.get(k) for k in ("drain_ms", "recheck_ms", "online_http_ms"))
+    launch, send, seal = (phase.get(k) for k in ("phase_start", "send_epoch", "seal_start"))
+    final_http = phase.get("http_audit_ms")
+    if not all(_number(x) and x >= 0 for x in (start, finish, launch, send, drain, recheck, http, final_http)):
+        return False
+    # The child can finish before the seal. Its lifetime overlaps the load and
+    # may overlap drain, but the subsequent full Journal/HTTP pass is disjoint.
+    live = (finish - start) * 1000
+    total = phase["segmented_audit_ms"]
+    return (start <= launch <= send <= finish
+            and (("seal_start" not in phase) if prefix else
+                 (_number(seal) and _number(tail_ms) and send <= seal
+                  and (seal - start) * 1000 + drain + recheck <= total + 1e-5
+                  and total <= (seal - start) * 1000 + tail_ms + 1e-5))
+            and max(worker["elapsed_ms"], http) <= live + 1e-5
+            and 0 < final_http <= recheck and max(live, drain) + recheck <= total + 1e-5)
+
+
+def _auditors(lanes, audit, restore=False, *, incremental=False, path=None):
+    if not incremental and any("incremental" in phase for lane in lanes for phase in lane.get("phases", [])):
+        return False
     if audit == "thread":
         return all("audit_worker" not in phase for lane in lanes for phase in lane.get("phases", []))
     if restore and len(lanes) != 1:
@@ -242,6 +305,12 @@ def _auditors(lanes, audit, restore=False):
                     or not _number(elapsed) or elapsed <= 0 or not _number(startup) or not 0 <= startup <= elapsed
                     or not _number(phase.get("segmented_audit_ms")) or elapsed > phase["segmented_audit_ms"]):
                 return False
+            if incremental:
+                if path is None or not _incremental_proof(
+                        phase, worker, n // 2 if i else 0, prefix, lane.get("seal_to_final_ms")):
+                    return False
+                if not verify_trace(Path(path).parent, lane, phase) or i and phase["epoch"] <= phases[i - 1]["epoch"]:
+                    return False
             pids.add(pid)
     return all(phase.get("model_worker", {}).get("pid") not in pids
                for lane in lanes for phase in lane["phases"])
@@ -251,6 +320,8 @@ def _lane_workers(report, lanes, isolation, model, *, restore=False):
     """All roles use one PID namespace. A resumed lane retains its process,
     but both model and audit processes must be fresh for each phase.
     """
+    config = report["config"]
+    business, vector = config.get("business_commit", False), config.get("vector", False)
     if isolation == "shared":
         return "coordinator_pid" not in report and all("lane_worker" not in lane for lane in lanes)
     coordinator = report.get("coordinator_pid")
@@ -268,10 +339,30 @@ def _lane_workers(report, lanes, isolation, model, *, restore=False):
         if len(phases) != (2 if restore else 1):
             return False
         processes = [worker]
-        for phase in phases:
+        for i, phase in enumerate(phases):
             inference = phase.get("model_worker")
-            if not isinstance(inference, dict) or inference.get("mode") != model:
+            if (not isinstance(inference, dict) or inference.get("mode") != model
+                    or inference.get("vector", False) is not vector or ("decision_worker" in phase) != business):
                 return False
+            if business:
+                proof = phase["decision_worker"]
+                n = lane.get("planned")
+                if (not isinstance(proof, dict) or type(n) is not int or n <= 0
+                        or any(type(proof.get(k)) is not int for k in ("rows", "restored_rows", "epoch", "groups"))
+                        or proof["groups"] != phase.get("commits") or proof["groups"] < 1
+                        or proof["epoch"] != phase.get("epoch") or proof["epoch"] < 1
+                        or i and proof["epoch"] <= phases[0]["epoch"]
+                        or proof["restored_rows"] != (n // 2 if i else 0)
+                        or proof["rows"] != (n // 2 if restore and not i else n)
+                        or not _number(proof.get("cpu_s")) or proof["cpu_s"] < 0
+                        or not _number(proof.get("startup_ms")) or proof["startup_ms"] <= 0
+                        or not isinstance(proof.get("positions"), list)
+                        or len(proof["positions"]) != 7
+                        or any(type(p) is not int or p < 0 for p in proof["positions"])
+                        or not restore and dict(enumerate(proof["positions"])) != {
+                            int(p): v for p, v in phase["partition_quotes"].items()}):
+                    return False
+                processes.append(proof)
             processes.extend((inference, phase.get("audit_worker")))
         for process in processes:
             if (not isinstance(process, dict) or type(process.get("pid")) is not int
@@ -298,11 +389,33 @@ def step(report, path=None):
     if (audit not in ("thread", "process") or audit == "process" and config.get("storage") != "stream"
             or type(prime) is not bool or prime and config.get("restore")):
         raise ValueError("invalid audit or startup policy")
+    incremental = config.get("incremental_audit", False)
+    for mode in ("vector", "business_commit"):
+        enabled = config.get(mode, False)
+        if type(enabled) is not bool or enabled and isolation != "process":
+            raise ValueError("experimental writers and models require isolated processes")
+    if type(incremental) is not bool or incremental and isolation != "process":
+        raise ValueError("incremental audit requires isolated process workers")
+    stride = config.get("audit_stride", 1)
+    if (type(stride) is not int or not 1 <= stride <= 4 or not incremental and stride != 1
+            or any(type(details.get("stride", 1)) is not int or details.get("stride", 1) != stride
+                   for lane in lanes for phase in lane.get("phases", [])
+                   if isinstance(details := phase.get("incremental"), dict))):
+        raise ValueError("inconsistent audit pacing")
+    depth = config.get("kafka_inflight", 1)
+    if (type(depth) is not int or depth not in (1, 2, 4)
+            or depth > 1 and (type(config.get("kafka_batch")) is not int or not 2 <= config["kafka_batch"] <= 32)):
+        raise ValueError("invalid Kafka pipeline depth")
     if config.get("restore"):
+        if __package__:
+            from .p4_stream_ladder import recovery_decisions
+        else:
+            from p4_stream_ladder import recovery_decisions
         return dict(status="excluded_recovery", journal=journal, isolation=isolation,
                     complete=report.get("complete") is True and not report.get("error")
                     and _lane_workers(report, lanes, isolation, model, restore=True)
-                    and _auditors(lanes, audit, restore=True))
+                    and (not config.get("business_commit") or recovery_decisions(path, lanes))
+                    and _auditors(lanes, audit, restore=True, incremental=incremental, path=path))
     count = config.get("runs", 2)
     if type(count) is not int or count not in (2, 4, 8):
         raise ValueError("expected 2, 4 or 8 runs")
@@ -330,7 +443,7 @@ def step(report, path=None):
     else:
         if any("sample_archive" in lane for lane in lanes):
             raise ValueError("unexpected archive in memory report")
-        runs = [_lane(lane, config) for lane in lanes]
+        runs = [_lane(lane, config, i) for i, lane in enumerate(lanes)]
         rows = [r for lane in lanes for r in lane.get("samples", [])]
         metrics = _traffic(rows, sum(r["verified"] for r in runs), burst * len(runs))
         first = min((r["sent"] for r in rows if _number(r.get("sent"))), default=None)
@@ -345,32 +458,43 @@ def step(report, path=None):
              and config.get("base_url") == "http://gateway:8080" and report.get("checkpoint_ms") == 5000
              and all(days) and days[0] != days[1] and days == days[:2] * (count // 2)
              and len({r["run"] for r in runs}) == count and all(r["run"] and not r["invalid"] for r in runs)
-             and _lane_workers(report, lanes, isolation, model) and _workers(lanes, model) and _auditors(lanes, audit)
+             and _lane_workers(report, lanes, isolation, model) and _workers(lanes, model)
+             and _auditors(lanes, audit, incremental=incremental, path=path)
              and all(metrics[k] == report.get(k) for k in ("sent", "visible", "verified"))
              and report.get("failed_or_unverified") == report.get("error_rate") == 0)
-    overlap = None
+    overlap = final_window = None
     if valid:
         if storage == "memory":
             bounds = [(l["samples"][0]["sent"], l["samples"][-1]["sent"]) for l in lanes]
         overlap = min(last for _, last in bounds) - max(first for first, _ in bounds)
         valid = config["seconds"] >= MIN_SECONDS and overlap >= MIN_SECONDS
+        if valid and all("seal_to_final_ms" in lane for lane in lanes):
+            end = max(first + lane["final_from_first_ms"] / 1000
+                      for lane, (first, _) in zip(lanes, bounds, strict=True))
+            elapsed = end - min(first for first, _ in bounds)
+            final_window = dict(first_send_to_last_final_s=elapsed,
+                                verified_inputs_per_s=metrics["verified"] / elapsed,
+                                max_seal_to_final_ms=max(lane["seal_to_final_ms"] for lane in lanes))
     follows = (valid and all(r["follows"] for r in runs) and metrics["visible_per_s"] >= target * MIN_RATIO
                and schedule["lag_growth_ms"] <= interval)
     latency_ok = valid and all(r["latency_ok"] for r in runs) and metrics["p95_ms"] < TARGET_MS
     status = "incomplete" if not valid else "overloaded" if not follows else "following"
     if not valid:
         metrics["first_60s_visible_per_s"] = None
+        metrics.pop("business_committed", None)
     return dict(status=status, config=config, journal=journal, model=model, isolation=isolation, run_count=count,
-                overlap_s=overlap, target_per_s=target,
+                overlap_s=overlap, target_per_s=target, final_window=final_window,
                 planned=sum(r["planned"] for r in runs),
                 visible_to_target=metrics["visible_per_s"] / target if metrics["visible_per_s"] is not None else None,
                 follows=follows, latency_ok=latency_ok, error=report.get("error"), runs=runs, **metrics, **schedule)
 
 
 _COMPARISONS = {"journal": "comparison", "model": "model_comparison", "repeat": "repeat_comparison",
+                "business_commit": "business_commit_comparison", "vector": "vector_comparison",
                 "storage": "storage_comparison", "merge": "merge_comparison",
                 "audit": "audit_comparison", "prime": "prime_comparison",
-                "isolation": "isolation_comparison",
+                "incremental_audit": "incremental_audit_comparison",
+                "isolation": "isolation_comparison", "kafka_inflight": "kafka_inflight_comparison",
                 "kafka_batch": "kafka_batch_comparison", "stagger": "stagger_comparison"}
 
 
@@ -379,9 +503,13 @@ def _collect(groups, report, result):
     # at a time, keeping load, parallelism, history and input identical.
     config = dict(result["config"], journal=result["journal"], model=result["model"], runs=result["run_count"])
     config.setdefault("storage", "memory")
+    config.setdefault("business_commit", False)
+    config.setdefault("vector", False)
     config.setdefault("kafka_batch", 1)
+    config.setdefault("kafka_inflight", 1)
     config.setdefault("stagger", False)
     config.setdefault("audit", "thread")
+    config["incremental_audit"] = (config.get("incremental_audit", False), config.pop("audit_stride", 1))
     config.setdefault("prime", False)
     config.setdefault("isolation", "shared")
     config["merge"] = (config.pop("merge_rows", 0), float(config.pop("merge_ms", 0)))

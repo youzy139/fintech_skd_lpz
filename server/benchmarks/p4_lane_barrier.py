@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from math import isfinite
 
 
 class PhaseBarrier:
@@ -9,13 +10,14 @@ class PhaseBarrier:
 
     The coordinator assigns distinct lane numbers and aborts on a failed
     child sentinel. Each child binds its own local copy once. Only that
-    child writes its single-byte arrival slot, and abort is a one-way flag.
+    child writes its arrival slot and one-shot timestamp. Abort is a one-way flag.
     A killed writer cannot leave a lock held or an executor thread blocked.
     """
 
-    def __init__(self, arrivals, aborted):
+    def __init__(self, arrivals, aborted, starts):
         self._arrivals = arrivals
         self._aborted = aborted
+        self._starts = starts
         self._lane = None
         self._waiting = False
 
@@ -34,7 +36,7 @@ class PhaseBarrier:
     def abort(self) -> None:
         self._aborted.value = 1
 
-    async def wait(self) -> int:
+    def _check_waiter(self) -> None:
         if self._lane is None:
             raise RuntimeError("bind the child barrier before waiting")
         if self.aborted:
@@ -42,6 +44,28 @@ class PhaseBarrier:
         if self._waiting:
             self.abort()
             raise RuntimeError("concurrent wait on the same lane")
+
+    async def start_time(self, now: float) -> float:
+        """Anchor the send schedule to the latest arrival, before polling delay."""
+        self._check_waiter()
+        try:
+            if self._starts[self._lane] != -1.0:
+                raise RuntimeError("phase start time already set")
+            if type(now) not in (int, float) or not isfinite(now) or now < 0:
+                raise ValueError("invalid phase start time")
+            # Publish before arrival. No lane ever overwrites its timestamp,
+            # even when it reaches the next rendezvous before peers return.
+            self._starts[self._lane] = now
+            await self.wait()
+            if min(self._starts) < 0:
+                raise RuntimeError("missing phase start time")
+            return max(self._starts)
+        except BaseException:
+            self.abort()
+            raise
+
+    async def wait(self) -> int:
+        self._check_waiter()
         self._waiting = True
         try:
             # Before we arrive, every peer has reached at least our previous
@@ -65,8 +89,12 @@ class PhaseBarrier:
 
 
 def make_barriers(ctx, count: int) -> tuple[PhaseBarrier, PhaseBarrier]:
-    """Separate arrival counters for initial and restored phases, shared abort."""
+    """Separate counters and clocks for initial and restored phases, shared abort."""
     if type(count) is not int or count <= 0:
         raise ValueError("expected a positive lane count")
     aborted = ctx.RawValue("B", 0)
-    return PhaseBarrier(ctx.RawArray("B", count), aborted), PhaseBarrier(ctx.RawArray("B", count), aborted)
+
+    def phase():
+        return PhaseBarrier(ctx.RawArray("B", count), aborted, ctx.RawArray("d", [-1.0] * count))
+
+    return phase(), phase()

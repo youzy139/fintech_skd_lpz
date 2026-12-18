@@ -29,6 +29,7 @@ def test_lazy_workload_digest_and_legacy_slices():
     ["--merge-ms", "1"], ["--merge-rows", "7"], ["--merge-rows", "65"],
     ["--merge-rows", "8", "--merge-ms", "nan"], ["--kafka-batch", "0"],
     ["--kafka-batch", "33"], ["--restore", "--stagger"],
+    ["--kafka-inflight", "2"], ["--kafka-batch", "8", "--kafka-inflight", "3"],
     ["--storage", "stream", "--interval-ms", "1", "--burst", "64"],
 ])
 def test_invalid_pipeline_options(params):
@@ -38,6 +39,7 @@ def test_invalid_pipeline_options(params):
 
 def test_defaults_and_stream_per_run_bound():
     a = options([])
+    assert a.kafka_inflight == 1
     assert (a.storage, a.kafka_batch, a.merge_rows, a.merge_ms, a.stagger) == ("memory", 1, 0, 0, False)
     assert options(["--runs", "8", "--storage", "stream", "--interval-ms", "20"]).runs == 8
 
@@ -93,6 +95,75 @@ def test_offsets_and_admission_are_included_in_the_right_clocks(monkeypatch):
         assert stamps == pytest.approx([100.175] * 8 + [100.375] * 8)
         assert not any(row["schedule_lag_ms"] for row in s.samples)
         assert stream(options([]), 1).offset_ms == 0
+
+    asyncio.run(run())
+
+
+def test_gateway_failure_interrupts_full_admission_without_waiting_for_socket(monkeypatch):
+    from contextlib import asynccontextmanager
+    from io import StringIO
+
+    async def run():
+        s = stream(options([]), 129)
+        for _ in range(128):
+            await s.admission.acquire()
+        blocked = asyncio.Event()
+
+        async def idle(*args):
+            await asyncio.Event().wait()
+
+        async def receive(socket):
+            await blocked.wait()
+            s.failure = OSError("broker failure")
+            s.ingress_failed.set()
+            await idle()
+
+        async def acquire():
+            blocked.set()
+            await idle()
+
+        @asynccontextmanager
+        async def connect(*args):
+            yield object()
+
+        monkeypatch.setattr(p4_gateway, "connect", connect)
+        monkeypatch.setattr(s.admission, "acquire", acquire)
+        for name in ("infer", "check_batches", "capture", "source"):
+            monkeypatch.setattr(s, name, idle)
+        monkeypatch.setattr(s, "receive", receive)
+        async with asyncio.timeout(2):
+            with pytest.raises(OSError, match="broker failure") as caught:
+                await s.exchange("unused", asyncio.Barrier(1), {}, StringIO())
+        assert isinstance(caught.value.__cause__, ExceptionGroup)
+        assert caught.value.__cause__.subgroup(RuntimeError) is not None
+        assert s.sent == s.received == 0
+
+    asyncio.run(run())
+
+
+def test_shared_epoch_counts_late_wakeup_against_first_plan(monkeypatch):
+    async def run():
+        args = options(["--isolation", "process", "--model", "pipe", "--journal", "worker",
+                        "--audit", "process", "--storage", "stream", "--stagger", "--interval-ms", "32",
+                        "--runs", "8"])
+        s = stream(args, 8, lane=1)
+        now = [100.]
+
+        async def start_time(arrived):
+            assert arrived == 100.
+            now[0] += .011
+            return 100.002
+
+        async def send(raw):
+            pass
+
+        async def recv():
+            return '{"acknowledged":8}'
+
+        monkeypatch.setattr(p4_gateway, "clock", lambda: now[0])
+        await s.send(SimpleNamespace(send=send, recv=recv), SimpleNamespace(start_time=start_time))
+        assert s.send_epoch == 100.002
+        assert all(row["schedule_lag_ms"] == pytest.approx(5) for row in s.samples)
 
     asyncio.run(run())
 

@@ -6,7 +6,7 @@ import tracemalloc
 import pytest
 
 from benchmarks.p4_realtime import STAGES, summary
-from benchmarks.p4_samples import SampleStore, read_samples, streaming_summary
+from benchmarks.p4_samples import SampleStore, _sample_rows, read_samples, streaming_summary
 
 
 def sample(i, origin=0):
@@ -116,6 +116,16 @@ def test_sequence_guards_and_archive_reordering(tmp_path):
     path.write_text(json.dumps(sample(1)) + "\n")
     with pytest.raises(ValueError, match="sequence"):
         list(read_samples(path))
+
+
+def test_skipping_a_segment_still_bounds_corrupt_line_reads():
+    class MissingNewline:
+        def readline(self, size):
+            assert size == 65537
+            return b"x" * size
+
+    with pytest.raises(ValueError, match="oversized"):
+        list(_sample_rows(MissingNewline(), 100, 101))
 
 
 def test_large_slice_and_aggregation_do_not_materialize_the_workload():

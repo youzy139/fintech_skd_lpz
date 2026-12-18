@@ -46,6 +46,20 @@ def make_report(mode=None, *, seconds=60, delay=90, lag=lambda i: 0, runs=None, 
                 code={"driver.py": "a" * 64}, base="version", jar_sha256="b" * 64)
 
 
+def test_memory_pipeline_rejects_wrong_peak_and_schedule():
+    report = make_report()
+    report["config"].update(kafka_batch=2, kafka_inflight=2)
+    for lane in report["lanes"]:
+        lane["phases"][0].update(send_epoch=50000, ingress_groups=lane["planned"] // 2,
+                                 offset_ms=0, peak_inflight_groups=2)
+    assert step(report)["status"] == "following"
+    phase = report["lanes"][1]["phases"][0]
+    phase["peak_inflight_groups"] = 3
+    assert step(report)["status"] == "incomplete"
+    phase.update(peak_inflight_groups=2, send_epoch=49999)
+    assert step(report)["status"] == "incomplete"
+
+
 def test_aggregates_legacy_runs_and_separates_latency_from_load_following():
     report = make_report()
     result = step(report)

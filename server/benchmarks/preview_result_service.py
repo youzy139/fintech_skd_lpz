@@ -330,7 +330,7 @@ def create_app(services: dict[str, PreviewResultService]) -> FastAPI:
     app.middleware("http")(build_request_middleware(RequestMetrics(), {}, "preview-results"))
 
     @app.get("/results/{run}")
-    async def results(run: str, kind: Literal["PREVIEW", "FINAL"] = "PREVIEW",
+    async def results(run: str, kind: Literal["PREVIEW", "COMMITTED", "FINAL"] = "PREVIEW",
                       after: int = Query(0, ge=0), limit: int = Query(64, ge=1, le=100)):
         service = services.get(run)
         if not service or service.run != run:

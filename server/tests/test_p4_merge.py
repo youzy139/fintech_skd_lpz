@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from benchmarks.p4_merge import merged
+from benchmarks.p4_samples import SampleStore
 from test_preview_result_service import quote, service
 
 
@@ -41,7 +42,7 @@ def test_zero_wait_drains_only_available_batches_then_stops_at_sentinel():
     async def exercise():
         a, b, c = batch(12), batch(13, 2), batch(15)
         queue = queued(a, b)
-        groups = merged(queue, 16, 0)
+        groups = merged(queue, 16, 0, samples=[])  # Zero wait never reads timestamps.
         asyncio.get_running_loop().call_soon(queue.put_nowait, c)
         first = await anext(groups)
         assert len(first) == 2 and first[0] is a and first[1] is b
@@ -88,6 +89,59 @@ def test_budget_starts_at_dequeue_even_for_lookahead_and_never_resets(monkeypatc
         assert len(deadlines) == 2 and deadlines[0] == deadlines[1] <= latest
 
     asyncio.run(asyncio.wait_for(exercise(), 2))
+
+
+def test_queued_time_consumes_budget_without_splitting_ready_batches(monkeypatch):
+    async def exercise():
+        a, b, c = batch(0), batch(1), batch(2)
+        queue = queued(a, b)
+        with SampleStore(3, capacity=1) as samples:
+            samples[0]["checked"] = 99.990
+            samples[1]["checked"] = 100.0  # Evict the first timestamp.
+            samples[2]["checked"] = 100.0
+            groups = merged(queue, 16, 5, samples)
+            asyncio.get_running_loop().call_soon(queue.put_nowait, c)
+            assert await anext(groups) == [a, b]
+            await groups.aclose()
+
+    monkeypatch.setattr("benchmarks.p4_merge.perf_counter", lambda: 100.0)
+    asyncio.run(asyncio.wait_for(exercise(), 2))
+
+
+def test_lookahead_uses_remaining_verification_budget_without_reset(monkeypatch):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        now = 100.0
+        monkeypatch.setattr("benchmarks.p4_merge.perf_counter", lambda: now)
+        a, b, c = batch(0, 7), batch(7, 2), batch(9)
+        samples = [{"checked": 95.0}] * 9 + [{"checked": 110.0}]
+        queue = queued(a, b)
+        groups = merged(queue, 8, 60_000, samples)
+        assert await anext(groups) == [a]
+        now += 10  # Time spent committing the previous group.
+        deadlines = []
+        arrivals = iter([c, None])
+        timeout_at = asyncio.timeout_at
+
+        def observe(deadline):
+            deadlines.append(deadline)
+            loop.call_soon(queue.put_nowait, next(arrivals))
+            return timeout_at(deadline)
+
+        monkeypatch.setattr(asyncio, "timeout_at", observe)
+        start = loop.time()
+        assert [g async for g in groups] == [[b, c]]
+        assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+        assert start + 45 <= deadlines[0] <= loop.time() + 45
+
+    asyncio.run(asyncio.wait_for(exercise(), 2))
+
+
+@pytest.mark.parametrize("checked", [True, float("inf"), float("nan"), 101])
+def test_invalid_verification_time_aborts_before_commit(monkeypatch, checked):
+    monkeypatch.setattr("benchmarks.p4_merge.perf_counter", lambda: 100.0)
+    with pytest.raises(ValueError, match="verification time"):
+        asyncio.run(anext(merged(queued(batch(0), None), 16, 5, [{"checked": checked}])))
 
 
 def test_timeout_flushes_single_and_preserves_next_arrival():

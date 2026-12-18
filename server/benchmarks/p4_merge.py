@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from math import isfinite
+from time import perf_counter
 
 
 Batch = tuple[int, list[dict], float]
@@ -11,12 +12,14 @@ Batch = tuple[int, list[dict], float]
 
 async def merged(
     queue: asyncio.Queue[Batch | None], max_rows: int, wait_ms: float,
+    samples: Sequence[Mapping] | None = None,
 ) -> AsyncIterator[list[Batch]]:
     """Yield consecutive whole batches without changing the model's batch limit.
 
-    A single reader takes at most one lookahead batch. Its budget starts when
-    taken, even if the previous group still needs a durable commit. None ends
-    the stream. Cancellation and errors abort it without flushing pending rows.
+    The first batch's verification time starts the budget, including time in
+    the queue or held as lookahead during the previous commit. Standalone
+    callers without samples start at dequeue. None ends the stream.
+    Cancellation and errors abort it without flushing pending rows.
     The caller owns the transaction and only acknowledges after commit.
     """
     if type(max_rows) is not int or not 8 <= max_rows <= 64:
@@ -67,5 +70,14 @@ async def merged(
             group, rows = [], 0
         if not group:
             deadline = taken + budget
+            if budget and samples is not None:
+                checked = samples[first]["checked"]
+                # Translate elapsed time, not absolute timestamps: the event
+                # loop and the sample clock need not share an epoch.
+                now = clock()
+                observed = perf_counter()
+                if type(checked) not in (int, float) or not isfinite(checked) or checked > observed:
+                    raise ValueError("invalid batch verification time")
+                deadline = min(deadline, now + budget - (observed - checked))
         group.append(batch)
         rows += len(facts)

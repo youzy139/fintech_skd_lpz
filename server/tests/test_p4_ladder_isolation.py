@@ -20,6 +20,21 @@ def lane_report(*, model="pipe", shared=False):
     return report
 
 
+def test_pipeline_pairs_require_consistent_peak_and_common_send_clock(tmp_path):
+    def make(name, depth, peak, epoch=50000):
+        report = lane_report()
+        for i, lane in enumerate(report["lanes"]):
+            lane["phases"][0].update(send_epoch=epoch if i else 50000, peak_inflight_groups=peak)
+        return archive(tmp_path / name, report, stagger=True, kafka_batch=2, kafka_inflight=depth)
+
+    result = summarize([make("control", 1, 1), make("test", 2, 2),
+                        make("over", 2, 3), make("early", 2, 1, 49999)])
+    assert [row["status"] for row in result["steps"]] == ["following"] * 2 + ["incomplete"] * 2
+    assert result["kafka_inflight_compared_groups"] == 2 and not result["conflicts"]
+    with pytest.raises(ValueError, match="pipeline"):
+        summarize([make("malformed", True, 1)])
+
+
 @pytest.mark.parametrize("model", ["pipe", "shm"])
 def test_isolation_pairing_keeps_old_shared_reports_and_flags_mismatch(tmp_path, model):
     shared = archive(tmp_path / "legacy", lane_report(model=model, shared=True))

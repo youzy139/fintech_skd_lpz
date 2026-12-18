@@ -3,6 +3,18 @@
 .env
 .env.*
 !.env.example
+**/private
+**/.env
+**/.env.*
+!**/.env.example
+.idea
+.vscode
+.delivery-build
+.video-build
+deliverables
+issue
+比赛要求
+效能平台绑定教程
 **/__pycache__
 **/*.py[cod]
 .pytest_cache
@@ -14,6 +26,8 @@ web/.npm-cache
 web/playwright-report
 web/test-results
 flink/target
+flink/.m2
+flink/dependency-reduced-pom.xml
 server/data
 server/config.json
 上科大数据合集

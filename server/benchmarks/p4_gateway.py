@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from hashlib import sha256
 import json
 from time import perf_counter as clock
@@ -13,7 +13,8 @@ import uvicorn
 import websockets
 
 from .adaptive_batch import adaptive_group
-from .p4_kafka_batch import send_batch
+from .p4_decision import check_delivery
+from .p4_kafka_batch import send_batch, send_pipeline
 from .p4_merge import merged
 from .p4_partitioned import verify_quote
 from .preview_commit import _infer
@@ -82,6 +83,7 @@ async def gateway(services, streams, *, port=8001):
             await socket.close()
         except Exception as exc:
             stream.failure = exc
+            stream.ingress_failed.set()
             await socket.close(1011)
 
     server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, ws="websockets",
@@ -128,12 +130,18 @@ class Stream:
         self.spool = spool
         self.offset_ms = config.interval_ms * lane / config.runs if config.stagger else 0
         self.sends = self.commits = self.merged_commits = self.max_commit = 0
+        self.peak_inflight = 1
+        self.send_epoch = None
         self.timeout = config.seconds + 90
         self.pending = asyncio.Queue(32)
         self.predictions = asyncio.Queue(4)
         self.acknowledged = asyncio.Queue(64)
         self.admission = asyncio.BoundedSemaphore(128)
         self.failure = None
+        self.ingress_failed = asyncio.Event()
+        self.online_audit = None
+        self.business = getattr(config, "business_commit", False)
+        self.delivered = self.released = start
         self.sent = self.received = start
         self.max_backlog = 0
         self.max_oldest_ms = 0
@@ -141,7 +149,7 @@ class Stream:
         self.visible = [] if spool is None else spool.visible
         self.verified = asyncio.Queue(4)
 
-    async def ingest(self, socket):
+    async def batches(self, socket):
         cursor = self.start
         while cursor < self.end:
             # Never wait for the next scheduled burst to complete a send group.
@@ -154,20 +162,39 @@ class Stream:
                 if raw != _encode(quote):
                     raise ValueError("input differs from the planned run")
                 batch.append(quote)
+            yield batch
+            cursor = stop
+
+    async def acknowledge(self, cursor, stop):
+        self.sends += 1
+        now = clock()
+        for i in range(cursor, stop):
+            self.samples[i]["ack_ms"] = (now - self.samples[i]["sent"]) * 1000
+            await self.acknowledged.put(i)
+
+    async def ingest(self, socket):
+        if self.config.kafka_inflight > 1:
+            self.peak_inflight = await send_pipeline(
+                self.client, self.batches(socket), self.acknowledge, self.config.kafka_inflight)
+            return
+        cursor = self.start
+        async for batch in self.batches(socket):
             if self.config.kafka_batch == 1:
                 await self.client.offer(batch[0])
             else:
                 await send_batch(self.client, batch)
-            self.sends += 1
-            now = clock()
-            for i in range(cursor, stop):
-                self.samples[i]["ack_ms"] = (now - self.samples[i]["sent"]) * 1000
-                await self.acknowledged.put(i)
-            cursor = stop
+            await self.acknowledge(cursor, cursor + len(batch))
+            cursor += len(batch)
 
     async def send(self, socket, barrier):
-        await barrier.wait()
-        origin = clock() + self.offset_ms / 1000
+        if self.config.stagger and self.config.isolation == "process":
+            # Every lane uses the last arrival, not its own wake-up time.
+            # Late wake-ups count toward plan lag, including the first burst.
+            self.send_epoch = await barrier.start_time(clock())
+        else:
+            await barrier.wait()
+            self.send_epoch = clock()
+        origin = self.send_epoch + self.offset_ms / 1000
         for i in range(self.start, self.end):
             due = clock()
             if not self.config.restore:
@@ -198,6 +225,12 @@ class Stream:
             self.samples[i].update(source_ms=(now - self.samples[i]["sent"]) * 1000,
                                    partition=p, offset=offset, depth=self.pending.qsize())
             await self.pending.put(((q, self.digest.hex()), now))
+
+    async def watch_ingress(self):
+        # Waiting for admission can prevent the client from reaching recv()
+        # after a broker failure. Abort the exchange even with 128 outstanding.
+        await self.ingress_failed.wait()
+        raise RuntimeError("ingress failed") from self.failure
 
     async def infer(self):
         i = self.start
@@ -254,14 +287,21 @@ class Stream:
             await self.verified.put(None)
 
     async def commit(self):
-        async for group in merged(self.verified, self.config.merge_rows, self.config.merge_ms):
+        async for group in merged(self.verified, self.config.merge_rows, self.config.merge_ms, self.samples):
             await self.write_group(group)
 
     async def write_group(self, group):
         facts = [fact for _, batch, _ in group for fact in batch]
         begin = clock()
-        added, started, durable = await self.service.lane.timed(
-            self.service.append_preview, self.lease.owner, self.lease.epoch, facts)
+        if self.business:
+            windows = [self.spool.preview[f["seq"] - 1] for f in facts]
+            added, started, durable = await self.service.lane.call(
+                self.service.append_verified, self.lease.owner, self.lease.epoch, facts, windows)
+            if not begin <= started <= durable <= clock():
+                raise ValueError("invalid decision clock")
+        else:
+            added, started, durable = await self.service.lane.timed(
+                self.service.append_preview, self.lease.owner, self.lease.epoch, facts)
         resumed = clock()
         if added != len(facts):
             raise ValueError("unexpected duplicate journal append")
@@ -285,7 +325,30 @@ class Stream:
             row.update(visible=now, input_to_visible_ms=(now - row["sent"]) * 1000)
             self.visible.append(sha256(_encode(item["payload"])).digest())
             self.received += 1
+            if self.online_audit is not None:
+                self.online_audit.advance(self.received)
+            self.release_received()
+
+    def release_received(self):
+        # Both subscriptions share the original 128-row bound.
+        end = min(self.received, self.delivered) if self.business else self.received
+        while self.released < end:
+            self.released += 1
             self.admission.release()
+
+    async def receive_decisions(self, socket):
+        for i in range(self.start, self.end):
+            raw = await socket.recv()
+            now = clock()
+            item = json.loads(raw)
+            check_item(item, self.run, self.service.contract, i + 1, "COMMITTED", i + 1)
+            check_delivery(item, self.run, self.service.contract, i + 1)
+            if item["commit_epoch"] != self.lease.epoch:
+                raise ValueError("stale decision subscription")
+            self.spool.decisions.append(sha256(_encode(item)).digest())
+            self.samples[i]["committed_at"] = now
+            self.delivered += 1
+            self.release_received()
 
     async def monitor_loop(self, done, stage):
         """Timer overshoot on the shared event loop, independent of admission backpressure."""
@@ -307,7 +370,8 @@ class Stream:
             trace.write(json.dumps(dict(at=now, sent=self.sent, visible=self.received,
                                         backlog=self.sent - self.received, oldest_ms=oldest,
                                         model_queue=self.pending.qsize(), predictions=self.predictions.qsize(),
-                                        verified_queue=self.verified.qsize())) + "\n")
+                                        verified_queue=self.verified.qsize(),
+                                        audit_checked=self.online_audit.checked if self.online_audit else None)) + "\n")
             try:
                 await asyncio.wait_for(done.wait(), 0.25)
             except TimeoutError:
@@ -322,6 +386,12 @@ class Stream:
         for row in self.samples[self.start:self.end]:
             row["websocket_ms"] = (row["visible"] - row["durable"]) * 1000
             row["planned_to_visible_ms"] = row["schedule_lag_ms"] + row["input_to_visible_ms"]
+            if self.business:
+                if not row["sent"] <= row["durable"] <= row["committed_at"]:
+                    raise ValueError("business delivery before commit")
+                elapsed = (row["committed_at"] - row["sent"]) * 1000
+                row.update(committed_ms=elapsed, planned_to_committed_ms=elapsed + row["schedule_lag_ms"],
+                           decision_write_ms=row["journal_ms"])
 
     def record_startup(self, stage):
         # Use already captured timestamps, including the first real quote.
@@ -341,8 +411,14 @@ class Stream:
         done = asyncio.Event()
         try:
             async with (asyncio.timeout(self.timeout), connect(base, f"/ingest/{self.run}") as writer,
-                        connect(base, f"/ws/{self.run}?after={self.start}") as reader, asyncio.TaskGroup() as group):
+                        connect(base, f"/ws/{self.run}?after={self.start}") as reader,
+                        AsyncExitStack() as sockets, asyncio.TaskGroup() as group):
+                if self.business:
+                    decisions = await sockets.enter_async_context(
+                        connect(base, f"/ws/{self.run}?kind=COMMITTED&after={self.start}"))
+                    delivery = group.create_task(self.receive_decisions(decisions))
                 group.create_task(self.observe(done, trace))
+                watchdog = group.create_task(self.watch_ingress())
                 group.create_task(self.monitor_loop(done, stage))
                 for work in (self.source(), self.infer(), self.check_batches(), self.send(writer, barrier)):
                     group.create_task(work)
@@ -351,6 +427,9 @@ class Stream:
                 preview = group.create_task(self.capture(True))
                 committed = group.create_task(self.capture(False))
                 await self.receive(reader)
+                if self.business:
+                    await delivery
+                watchdog.cancel()
                 done.set()
             if self.spool is None:
                 if preview.result() != committed.result():
@@ -359,7 +438,8 @@ class Stream:
             self.raw = preview.result()
             self.record_startup(stage)
             stage.update(matched=self.end - self.start, scalar=self.model.fallback_count, backlog_max=self.max_backlog,
-                         ingress_groups=self.sends, commits=self.commits, merged_commits=self.merged_commits,
+                         ingress_groups=self.sends, peak_inflight_groups=self.peak_inflight,
+                         send_epoch=self.send_epoch, commits=self.commits, merged_commits=self.merged_commits,
                          largest_commit=self.max_commit, offset_ms=self.offset_ms,
                          backlog_final=self.sent - self.received, oldest_observed_ms=self.max_oldest_ms)
         except BaseException as exc:

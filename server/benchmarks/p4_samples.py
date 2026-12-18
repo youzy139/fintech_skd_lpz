@@ -15,6 +15,9 @@ import sqlite3
 import numpy as np
 
 
+_MAX_LINE = 65536
+
+
 def _scratch():
     # Empty name creates a private temporary database. Never open an existing
     # path. Handoff to an audit thread is allowed only after the writer stops.
@@ -153,14 +156,36 @@ class SampleStore(_Rows):
         return dict(file=path.name, sha256=digest.hexdigest(), rows=len(self), sent=sent, visible=visible)
 
 
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate sample field")
+    return result
+
+
+def _sample_lines(stream):
+    # Bare iteration over a corrupt archive with no newlines can read the
+    # entire file into memory, even when skipping to a later segment.
+    while raw := stream.readline(_MAX_LINE + 1):
+        if len(raw) > _MAX_LINE or not raw.endswith(b"\n"):
+            raise ValueError("missing or oversized sample")
+        yield raw
+
+
+def _sample_rows(stream, start=0, stop=None, *, digest=None):
+    for seq, raw in enumerate(islice(_sample_lines(stream), start, stop), start + 1):
+        if digest is not None:
+            digest.update(raw)
+        row = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+        if not isinstance(row, dict) or type(row.get("seq")) is not int or row["seq"] != seq:
+            raise ValueError("sample sequence mismatch")
+        yield row
+
+
 def read_samples(path, start=0, stop=None):
     """Read an ordered zero-based half-open interval from the JSONL evidence."""
     with Path(path).open("rb") as stream:
-        for seq, raw in enumerate(islice(stream, start, stop), start + 1):
-            row = json.loads(raw)
-            if type(row.get("seq")) is not int or row["seq"] != seq:
-                raise ValueError("sample sequence mismatch")
-            yield row
+        yield from _sample_rows(stream, start, stop)
 
 
 def _validate(row, stages, seq):

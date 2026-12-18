@@ -26,6 +26,12 @@ def _rounds(barriers, lane, count, rounds, announced):
                     announced[start + lane] = 1
                     result = await barrier.wait()
                     assert result == lane and all(announced[start:start + count])
+                    if turn == rounds // 2:
+                        # Each phase has its own one-shot clock, independent
+                        # of arrival order and ordinary waits before and after.
+                        origin = phase * 1000.0
+                        local = origin + ((lane + phase) % count) / 8
+                        assert await barrier.start_time(local) == origin + (count - 1) / 8
 
     asyncio.run(run())
 
@@ -143,5 +149,60 @@ def test_single_lane_binding_and_no_overlapping_waiters():
             await first.wait()
         with pytest.raises(asyncio.BrokenBarrierError):
             await task
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
+@pytest.mark.parametrize("invalid", [-1, True, "1", None, float("inf"), float("nan")])
+def test_bad_phase_time_aborts_waiting_peers_and_restore(invalid):
+    async def run():
+        first, second = make_barriers(CTX, 2)
+        a, b = copy(first).bind(0), copy(first).bind(1)
+        waiting = asyncio.create_task(a.start_time(1.0))
+        await asyncio.sleep(0)
+        with pytest.raises(ValueError, match="invalid"):
+            await b.start_time(invalid)
+        with pytest.raises(asyncio.BrokenBarrierError):
+            await waiting
+        with pytest.raises(asyncio.BrokenBarrierError):
+            await second.bind(0).start_time(2.0)
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
+def test_phase_time_is_bound_once_and_cannot_be_reentered():
+    async def run():
+        first, second = make_barriers(CTX, 1)
+        with pytest.raises(RuntimeError, match="bind"):
+            await first.start_time(1.0)
+        assert await first.bind(0).start_time(0.0) == 0.0
+        assert await first.wait() == 0
+        assert await second.bind(0).start_time(1.25) == 1.25
+        with pytest.raises(RuntimeError, match="already"):
+            await first.start_time(2.0)
+        assert second.aborted
+
+        first, second = make_barriers(CTX, 2)
+        waiting = asyncio.create_task(first.bind(0).start_time(1.0))
+        await asyncio.sleep(0)
+        with pytest.raises(RuntimeError, match="concurrent"):
+            await first.start_time(2.0)
+        with pytest.raises(asyncio.BrokenBarrierError):
+            await waiting
+        assert second.aborted
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
+def test_a_missing_phase_timestamp_cannot_silently_shift_the_origin():
+    async def run():
+        first, second = make_barriers(CTX, 2)
+        a, b = copy(first).bind(0), copy(first).bind(1)
+        started = asyncio.create_task(a.start_time(1.0))
+        await asyncio.sleep(0)
+        assert await b.wait() == 1
+        with pytest.raises(RuntimeError, match="missing"):
+            await started
+        assert second.aborted
 
     asyncio.run(asyncio.wait_for(run(), 3))

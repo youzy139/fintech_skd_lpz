@@ -5,7 +5,6 @@ from collections import Counter
 from contextlib import closing
 from hashlib import sha256
 from itertools import islice
-import json
 from math import ceil, isclose
 import os
 from pathlib import Path
@@ -13,23 +12,15 @@ import re
 import stat
 
 if __package__:
-    from .p4_samples import _scratch, _validate
+    from .p4_samples import _sample_rows, _scratch, _validate
 else:  # Direct p4_ladder.py invocation.
-    from p4_samples import _scratch, _validate
+    from p4_samples import _sample_rows, _scratch, _validate
 
 
 _STAGES = ("ack_ms", "source_ms", "preview_ms", "feature_compute_ms", "queue_ms", "batch_wait_ms",
            "model_ms", "join_ms", "journal_ms", "durable_ms", "websocket_ms", "transaction_ms",
            "schedule_lag_ms", "journal_queue_ms", "journal_resume_ms", "admission_ms",
            "planned_to_visible_ms", "dispatch_ms", "response_ms", "model_overhead_ms", "verified_wait_ms")
-_MAX_LINE = 65536
-
-
-def _unique(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate sample field")
-    return result
 
 
 def _records(path, lane, n):
@@ -48,13 +39,10 @@ def _records(path, lane, n):
     with source.open("rb") as stream:
         if not os.path.samestat(before, os.fstat(stream.fileno())):
             raise ValueError("sample path changed")
-        for _ in range(n):
-            raw = stream.readline(_MAX_LINE + 1)
-            if len(raw) > _MAX_LINE or not raw.endswith(b"\n"):
-                raise ValueError("missing or oversized sample")
-            digest.update(raw)
-            yield json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
-        if stream.read(1) or digest.hexdigest() != archive["sha256"]:
+        count = 0
+        for count, row in enumerate(_sample_rows(stream, stop=n, digest=digest), 1):
+            yield row
+        if count != n or stream.read(1) or digest.hexdigest() != archive["sha256"]:
             raise ValueError("invalid sample length or digest")
 
 
@@ -69,13 +57,17 @@ def _rows(path, lane, config, index, n):
     shift = interval * index / config.get("runs", 2) if config.get("stagger") else 0
     if phase.get("ingress_groups") != send_groups or phase.get("offset_ms") != shift:
         raise ValueError("inconsistent batching or pacing")
+    if "kafka_inflight" in config:
+        peak = phase.get("peak_inflight_groups")
+        if type(peak) is not int or not 1 <= peak <= min(send_groups, config["kafka_inflight"]):
+            raise ValueError("inconsistent Kafka pipeline depth")
     commit_end = batch_end = commits = merged_commits = largest = 0
-    previous = None
+    previous = last_commit = None
     for i, row in enumerate(_records(path, lane, n)):
         _validate(row, _STAGES, i + 1)
         sent, durable, visible = row["sent"], row["durable"], row["visible"]
         lag, latency = row["schedule_lag_ms"], row["input_to_visible_ms"]
-        if (type(row["seq"]) is not int or row["seq"] != i + 1 or row["batch"] > config.get("limit", 8)
+        if (row["batch"] > config.get("limit", 8)
                 or min(row[k] for k in _STAGES) < 0 or latency < 0
                 or previous and any(a < b for a, b in zip((sent, durable, visible), previous))
                 or not row["ack_ms"] <= row["source_ms"] <= row["durable_ms"]
@@ -104,14 +96,31 @@ def _rows(path, lane, config, index, n):
             raise ValueError("inconsistent commit boundaries")
         if i == 0:
             first, first_lag = sent, lag
+            if "kafka_inflight" in config and not isclose(
+                    (first - phase["send_epoch"]) * 1000, shift + first_lag, abs_tol=1e-4):
+                raise ValueError("inconsistent first dispatch")
         if not isclose((sent - first) * 1000 - (i // burst) * interval, lag - first_lag, abs_tol=1e-4):
             raise ValueError("inconsistent schedule")
         p = row["partition"]
         if type(p) is not int or not 0 <= p < 256 or type(row["offset"]) is not int or row["offset"] != offsets[p] + 1:
             raise ValueError("invalid sample offset")
         offsets[p] += 1
+        decision = planned_decision = None
+        if config.get("business_commit"):
+            fields = ("committed_at", "committed_ms", "planned_to_committed_ms", "decision_write_ms")
+            _validate(row, fields, i + 1)
+            at, decision, planned_decision, write = (row[k] for k in fields)
+            if (at < durable or last_commit is not None and at < last_commit
+                    or not isclose(decision, (at - sent) * 1000, abs_tol=1e-5)
+                    or not isclose(planned_decision, decision + lag, abs_tol=1e-5)
+                    or write != row["journal_ms"] or at > phase["seal_start"]):
+                raise ValueError("invalid COMMITTED clock")
+            last_commit = at
+        elif "committed_at" in row or "committed_ms" in row:
+            raise ValueError("unexpected business decision")
         yield (index, sent, visible, latency, latency + lag, lag,
-               lag if i < width else None, lag if i >= n - width else None, lag if i >= tail else None)
+               lag if i < width else None, lag if i >= n - width else None, lag if i >= tail else None,
+               decision, planned_decision)
     if commits and (commit_end != n or phase["commits"] != commits or phase["merged_commits"] != merged_commits
                     or phase["largest_commit"] != largest):
         raise ValueError("commit totals differ from samples")
@@ -165,6 +174,57 @@ def _stats(db, burst, verified, lane=None):
     return metrics, schedule, (first, last)
 
 
+def recovery_decisions(path, lanes):
+    """Check the two durable cursors, including the duplicate before the Savepoint."""
+    try:
+        lane, = lanes
+        first, second = lane["phases"]
+        n = lane["planned"]
+        if not 2 <= n <= 256:
+            return False
+        positions = [0] * 7
+        for i, row in enumerate(_records(Path(path), lane, n)):
+            _validate(row, ("committed_at", "committed_ms", "planned_to_committed_ms", "decision_write_ms",
+                            "schedule_lag_ms", "journal_ms"), i + 1)
+            part = row["partition"]
+            if i == 0:
+                duplicate = part
+            if i == n // 2:
+                if first["decision_worker"]["positions"] != positions:
+                    return False
+                positions[duplicate] += 1
+            if type(part) is not int or not 0 <= part < 7:
+                return False
+            positions[part] += 1
+            if (type(row["offset"]) is not int or positions[part] != row["offset"]
+                    or row["committed_at"] < row["durable"]
+                    or not isclose(row["committed_ms"], (row["committed_at"] - row["sent"]) * 1000, abs_tol=1e-5)
+                    or not isclose(row["planned_to_committed_ms"], row["committed_ms"] + row["schedule_lag_ms"],
+                                   abs_tol=1e-5)
+                    or row["decision_write_ms"] != row["journal_ms"]):
+                return False
+        return second["decision_worker"]["positions"] == positions
+    except (ValueError, KeyError, TypeError, OSError, IndexError, OverflowError):
+        return False
+
+
+def _decisions(db, lanes):
+    def metrics(index=None):
+        where, args = ("1", ()) if index is None else ("lane=?", (index,))
+        n, first, last, slow = db.execute(
+            f"SELECT count(*),min(sent),max(sent+decision/1000.0),sum(decision>=100) FROM samples WHERE {where}",
+            args).fetchone()
+        p50, p95, p99 = _quantiles(db, where, args, "decision", n, (.5, .95, .99))
+        planned, = _quantiles(db, where, args, "planned_decision", n)
+        return dict(rows=n, p50_ms=p50, p95_ms=p95, p99_ms=p99, planned_p95_ms=planned,
+                    slow=slow, received_per_s=n / (last - first))
+
+    runs = [dict(run=lane["run"], **metrics(i)) for i, lane in enumerate(lanes)]
+    worst = max(r["p95_ms"] for r in runs)
+    total = metrics()
+    return dict(**total, runs=runs, worst_lane_p95_ms=worst, latency_ok=max(worst, total["p95_ms"]) < 100)
+
+
 def stream_metrics(path, report, *, windows=None):
     """Verify one archive at a time. Only validated files contribute to the totals."""
     if path is None:
@@ -178,15 +238,18 @@ def stream_metrics(path, report, *, windows=None):
         raise ValueError("stream report exceeds the driver limits")
     audited, bounds = [], []
     with closing(_scratch()) as db:
-        db.execute("CREATE TABLE samples(lane,sent,visible,latency,planned,lag,early,late,tail)")
+        db.execute("CREATE TABLE samples(lane,sent,visible,latency,planned,lag,early,late,tail,decision,planned_decision)")
         db.execute("CREATE INDEX by_lane ON samples(lane)")
         for index, lane in enumerate(lanes):
             reasons = []
             try:
                 if type(lane.get("planned")) is not int or lane["planned"] != n:
                     raise ValueError("wrong archive count")
+                if ("kafka_inflight" in config and config.get("stagger") and config.get("isolation") == "process"
+                        and lane["phases"][0]["send_epoch"] != lanes[0]["phases"][0]["send_epoch"]):
+                    raise ValueError("independent lanes do not share a common schedule")
                 with db:
-                    db.executemany("INSERT INTO samples VALUES(?,?,?,?,?,?,?,?,?)",
+                    db.executemany("INSERT INTO samples VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                                    _rows(path, lane, config, index, n))
             except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, OverflowError, RecursionError):
                 reasons.append("sample_archive")
@@ -199,6 +262,8 @@ def stream_metrics(path, report, *, windows=None):
             bounds.append(limits)
         verified = sum(item[0]["verified"] for item in audited)
         metrics, schedule, (first, _) = _stats(db, config["burst"] * len(lanes), verified)
+        if config.get("business_commit") and lanes and verified == n * len(lanes):
+            metrics["business_committed"] = _decisions(db, lanes)
         if windows is not None:
             metrics.update(windows(first, db.execute("SELECT sent,visible,latency,planned FROM samples")))
     return audited, metrics, schedule, bounds
