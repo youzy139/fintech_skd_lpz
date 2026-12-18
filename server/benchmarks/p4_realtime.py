@@ -1,10 +1,10 @@
-"""Paired, isolated Nginx -> Kafka -> Flink -> model -> Journal -> Nginx WS measurement."""
+"""Multi-run, isolated Nginx -> Kafka -> Flink -> model -> Journal -> Nginx WS measurement."""
 from __future__ import annotations
 
 import argparse
 import asyncio
 from collections import Counter
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
@@ -18,17 +18,21 @@ from uuid import uuid4
 from app.services.replay import ReplayDataCatalog
 from market_core.ingestion.assets import AssetRepository
 from .adaptive_batch import AdaptiveBatchPolicy
+from .journal_lane import JournalLane
 from .p4_gateway import Stream, check_item, connect, gateway, page
-from .p4_partitioned import Partitioned, workload
+from .p4_partitioned import Job, Partitioned, workload
 from .preview_commit import _verify_prefix
 from .preview_journal import Journal
+from .preview_model_process import resident
 from .preview_result_service import PreviewResultService, final_digest
 from .preview_stream import _encode, prepare
 from .realtime_features import distribution
 
 STAGES = ("input_to_visible_ms", "ack_ms", "source_ms", "preview_ms", "feature_compute_ms",
           "queue_ms", "batch_wait_ms", "model_ms", "join_ms", "journal_ms", "durable_ms",
-          "websocket_ms", "transaction_ms", "schedule_lag_ms")
+          "websocket_ms", "transaction_ms", "schedule_lag_ms", "journal_queue_ms",
+          "journal_resume_ms", "admission_ms", "planned_to_visible_ms",
+          "dispatch_ms", "response_ms", "model_overhead_ms")
 
 
 def utc():
@@ -51,30 +55,36 @@ def summary(groups, recovery=False):
 
 
 @asynccontextmanager
-async def writer(path, run, contract, services, create):
-    journal = Journal(path, run, contract, create=create)
-    try:
-        with PreviewResultService(journal, run, contract, lease_ttl_ms=15000) as service:
+async def writer(path, run, contract, services, create, *, worker=False):
+    resources = ExitStack()
+    async with JournalLane(worker, on_close=resources.close) as lane:
+
+        def open_writer():
+            journal = Journal(path, run, contract, create=create)
+            resources.callback(journal.close)
+            service = resources.enter_context(
+                PreviewResultService(journal, run, contract, lease_ttl_ms=15000, lane=lane))
             lease = service.acquire(uuid4().hex)
+            resources.callback(service.release, lease.owner, lease.epoch)
+            return service, lease
+
+        try:
+            service, lease = await lane.call(open_writer)
             services[run] = service
 
             async def renew():
                 while True:
                     await asyncio.sleep(4)
-                    service.renew(lease.owner, lease.epoch)
+                    await lane.call(service.renew, lease.owner, lease.epoch)
 
-            try:
-                async with asyncio.TaskGroup() as tasks:
-                    pulse = tasks.create_task(renew())
-                    try:
-                        yield service, lease
-                    finally:
-                        pulse.cancel()
-            finally:
-                services.pop(run)
-                service.release(lease.owner, lease.epoch)
-    finally:
-        journal.close()
+            async with asyncio.TaskGroup() as tasks:
+                pulse = tasks.create_task(renew())
+                try:
+                    yield service, lease
+                finally:
+                    pulse.cancel()
+        finally:
+            services.pop(run, None)
 
 
 async def audit_pages(base, run, contract, rows):
@@ -98,7 +108,7 @@ async def publish_final(base, service, lease, rows):
         raise ValueError("premature FINAL")
     digest = final_digest(rows)
     async with connect(base, f"/ws/{run}?kind=FINAL") as socket:
-        service.finalize(lease.owner, lease.epoch, digest, count=len(rows))
+        await service.lane.call(service.finalize, lease.owner, lease.epoch, digest, count=len(rows))
         message = await socket.recv()
         visible = clock()
         item = json.loads(message)
@@ -127,21 +137,26 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
             stage = {}
             info["phases"].append(stage)
             begin = clock()
-            async with writer(path, run, contract, services, not start) as (service, lease):
-                rows = service.journal.read()
+            async with writer(path, run, contract, services, not start, worker=args.journal == "worker") as (service, lease):
+                rows = await service.lane.call(service.journal.read)
                 prefix = await asyncio.to_thread(_verify_prefix, reference, seed, quotes[:start], rows)
                 stage.update(epoch=lease.epoch, restored_rows=len(rows))
                 async with client.phase(stage, previous):
-                    if not start:
-                        await client.initialize(seed)
-                    else:
-                        info["recovery_ready_ms"] = (clock() - begin) * 1000
-                    stream = streams[run] = Stream(client, service, lease, policy, quotes, samples,
-                                                   start, end, prefix, engine, args)
-                    async with client.fetching(args.fetch):
-                        await stream.exchange(args.base_url, barriers[phase], stage, trace)
-                        # Empty partitions have no quote to trigger a read of their seed.
-                        await client.verify_source()
+                    async with resident(args.model, engine, prefix[0], run, start + 1, stage) as model:
+                        if not start:
+                            await client.initialize(seed)
+                        else:
+                            info["recovery_ready_ms"] = (clock() - begin) * 1000
+                        stream = streams[run] = Stream(client, service, lease, policy, quotes, samples,
+                                                       start, end, prefix, model, args)
+                        # Do not charge slower job/worker startup to another lane's socket timeout.
+                        await barriers[phase].wait()
+                        async with client.fetching(args.fetch):
+                            await stream.exchange(args.base_url, barriers[phase], stage, trace)
+                            # Empty partitions have no quote to trigger a read of their seed.
+                            await client.verify_source()
+                        # Keep scalar audits and shutdown work outside every lane's load window.
+                        await barriers[phase].wait()
                     if start:
                         info["recovery_first_visible_ms"] = (samples[start]["visible"] - begin) * 1000
                     if end == len(quotes):
@@ -157,7 +172,7 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                         await client.send(quotes[0], client.positions[1][0])
                     await client.verify_source()
                 previous = stage["savepoint"]
-                rows = service.journal.read()
+                rows = await service.lane.call(service.journal.read)
                 if (len(rows) != end or stream.visible != [sha256(_encode(r)).digest() for r in rows[start:]]
                         or any((r["kafka_partition"], r["kafka_offset"]) != client.positions[r["seq"]] for r in rows)):
                     raise ValueError("WebSocket or input metadata differs from durable facts")
@@ -198,7 +213,11 @@ async def execute(args, root, report):
     repo = AssetRepository(Path("/data/competition"))
     catalog = ReplayDataCatalog([repo.load(m) for m in repo.catalog()])
     services, streams = {}, {}
-    days = [date(2020, 4, 16)] if args.restore else [date(2020, 4, 15), date(2020, 4, 16)]
+    days = [date(2020, 4, 16)] if args.restore else [date(2020, 4, 15), date(2020, 4, 16)] * (args.runs // 2)
+    manager = Job(dict(rest_url="http://jobmanager:8081"))
+    report["cluster"] = await asyncio.to_thread(manager._request_sync, "/overview")
+    if report["cluster"]["slots-available"] < 2 * len(days):
+        raise RuntimeError("need two free Flink slots per run")
     lanes = report["lanes"] = [{} for _ in days]
     plans = [plan(catalog, config, args, day, info) for day, info in zip(days, lanes)]
     barriers = [asyncio.Barrier(len(days)) for _ in range(2)]
@@ -219,13 +238,19 @@ def options(argv=None):
     parser.add_argument("--burst", type=int, default=8)
     parser.add_argument("--buffer-ms", type=int, choices=[5, 100], default=100)
     parser.add_argument("--fetch", choices=["ordered", "drain"], default="drain")
+    parser.add_argument("--journal", choices=["inline", "worker"], default="inline")
+    parser.add_argument("--model", choices=["thread", "pipe", "shm"], default="thread")
+    parser.add_argument("--runs", type=int, choices=[2, 4, 8], help="paired workload, default 2")
     parser.add_argument("--limit", type=int, choices=[1, 2, 4, 8], default=8)
     parser.add_argument("--max-wait-ms", type=float, default=0)
     parser.add_argument("--restore", action="store_true", help="separate recovery probe, excluded from sustained tests")
     args = parser.parse_args(argv)
+    if args.restore and args.runs is not None:
+        parser.error("recovery is a single, separate run")
+    args.runs = 1 if args.restore else args.runs or 2
     if (not 60 <= args.seconds <= 300 or not 10 <= args.interval_ms <= 1000 or not 1 <= args.burst <= 64
             or not 0 <= args.max_wait_ms <= 10
-            or (args.seconds * 1000 // args.interval_ms + 2) * args.burst > 100000):
+            or (args.seconds * 1000 // args.interval_ms + 2) * args.burst * args.runs > 100000):
         parser.error("expected bounded input and at least 60 s")
     return args
 
@@ -236,7 +261,8 @@ def main():
     root = Path("/results") / uuid4().hex
     root.mkdir(exist_ok=False)
     print(root, flush=True)
-    report = dict(complete=False, started=utc(), config=vars(args), base=os.environ["MARKETLENS_GIT_REVISION"],
+    report = dict(complete=False, started=utc(), monotonic_start=clock(),
+                  config=vars(args), base=os.environ["MARKETLENS_GIT_REVISION"],
                   flink_image=os.environ["RT_FLINK_IMAGE"], python=platform.python_version(), checkpoint_ms=5000,
                   jar_sha256=sha256(Path("/package.jar").read_bytes()).hexdigest(),
                   code={p.name: sha256(p.read_bytes()).hexdigest() for p in Path(__file__).parent.glob("*.py")},

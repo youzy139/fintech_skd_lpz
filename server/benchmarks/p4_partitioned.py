@@ -22,6 +22,18 @@ SESSION = "rt-incremental-partitioned-v1"
 ENTRY = "com.marketlens.flink.PartitionedIncrementalJob"
 
 
+async def _settle_job_call(command):
+    """Cancelling an await cannot stop Flink's blocking REST call in its thread."""
+    task = asyncio.create_task(command)
+    cancelled = None
+    while not task.done():
+        try:
+            await asyncio.wait([task])
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    return task.result(), cancelled
+
+
 def workload(base, size):
     """Synthetic updates around a real daily panel. Last revision restores actual closes."""
     if size < len(base) or size > 100_000 or not base:
@@ -126,9 +138,12 @@ class Partitioned:
     @asynccontextmanager
     async def phase(self, stage, savepoint=None):
         begin = clock()
-        self.job = await self.manager.start(SESSION, self.run, {"topic": self.topics["in"]}, savepoint)
+        self.job, cancelled = await _settle_job_call(
+            self.manager.start(SESSION, self.run, {"topic": self.topics["in"]}, savepoint))
         stage.update(job=self.job, ready_ms=(clock() - begin) * 1000)
         try:
+            if cancelled is not None:
+                raise cancelled  # We now own the job ID and can stop it in finally.
             details = await asyncio.to_thread(self.manager._request_sync, f"/jobs/{self.job}")
             stage["vertices"] = {v["name"]: v["parallelism"] for v in details["vertices"]}
             if 2 not in stage["vertices"].values():
@@ -139,7 +154,10 @@ class Partitioned:
                 raise RuntimeError("Flink did not report restoring the supplied Savepoint")
         finally:
             begin = clock()
-            stage.update(savepoint=await self.manager.stop(self.job), stop_ms=(clock() - begin) * 1000)
+            saved, interrupted = await _settle_job_call(self.manager.stop(self.job))
+            stage.update(savepoint=saved, stop_ms=(clock() - begin) * 1000)
+            if interrupted is not None:
+                raise interrupted
         if not stage["savepoint"]:
             raise RuntimeError("missing Savepoint")
         stage["tails"] = await check_drained(self.consumer, self.inputs + self.outputs)

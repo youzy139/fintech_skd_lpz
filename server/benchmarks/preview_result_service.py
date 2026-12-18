@@ -7,12 +7,14 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import sqlite3
+from threading import Lock
 from time import time_ns
 from typing import AsyncIterator, Iterable, Literal
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 
 from app.core.observability import RequestMetrics, build_request_middleware, install_error_handlers
+from .journal_lane import JournalLane
 from .preview_journal import Journal, _encode, _hex
 
 
@@ -59,7 +61,8 @@ class PreviewResultService:
     prefix but cannot steal its lease. Each run is restricted to one trading day.
     """
 
-    def __init__(self, journal: Journal, run: str, contract: str, *, lease_ttl_ms: int = 5000):
+    def __init__(self, journal: Journal, run: str, contract: str, *, lease_ttl_ms: int = 5000,
+                 lane: JournalLane | None = None):
         if not isinstance(journal, Journal) or not _hex(run, 32) or not _hex(contract):
             raise ValueError("invalid result service binding")
         if type(lease_ttl_ms) is not int or lease_ttl_ms <= 0:
@@ -71,6 +74,8 @@ class PreviewResultService:
         self.contract = contract
         self.lease_ttl_ms = lease_ttl_ms
         self._closed = False
+        self.lane = lane
+        self._notifications = Lock()
         self._waiters: set[asyncio.Future] = set()
         with journal._transaction(write=True) as db:
             managed = journal._managed()
@@ -255,7 +260,7 @@ class PreviewResultService:
             if not future.done():
                 future.set_result(None)
 
-        with self.journal._lock:
+        with self._notifications:
             for waiter in self._waiters:
                 loop = waiter.get_loop()
                 if not loop.is_closed():
@@ -268,11 +273,15 @@ class PreviewResultService:
             waiter = asyncio.get_running_loop().create_future()
             try:
                 # Subscribe before reading to avoid losing a commit between query and wait.
-                with self.journal._lock:
+                with self._notifications:
                     if self._closed:
                         return
                     self._waiters.add(waiter)
+                # Never hold either the notification lock or the SQLite lock across await.
+                if self.lane is None:
                     page, sealed = self._page(after, limit, kind)
+                else:
+                    page, sealed = await self.lane.read(self._page, after, limit, kind)
                 for item in page.items:
                     after = item["seq"]
                     yield item
@@ -285,13 +294,13 @@ class PreviewResultService:
                 except TimeoutError:
                     pass
             finally:
-                with self.journal._lock:
+                with self._notifications:
                     self._waiters.discard(waiter)
 
     def close(self) -> None:
-        with self.journal._lock:
+        with self.journal._lock, self._notifications:
             self._closed = True
-            self._notify()
+        self._notify()
 
     def __enter__(self):
         return self
@@ -313,10 +322,12 @@ def create_app(services: dict[str, PreviewResultService]) -> FastAPI:
         if not service or service.run != run:
             raise HTTPException(404, "未找到该实时运行")
         try:
+            if service.lane is not None:
+                return await service.lane.read(service.read, after=after, limit=limit, kind=kind)
             return service.read(after=after, limit=limit, kind=kind)
         except InvalidCursor:
             raise HTTPException(422, "结果游标超出当前范围") from None
-        except (ValueError, RuntimeError, sqlite3.Error):
+        except (ValueError, RuntimeError, sqlite3.Error, asyncio.QueueFull):
             raise HTTPException(503, "实时结果暂不可用") from None
 
     @app.websocket("/ws/{run}")
@@ -345,7 +356,7 @@ def create_app(services: dict[str, PreviewResultService]) -> FastAPI:
             await socket.close()
         except InvalidCursor:
             await socket.close(1008)
-        except TimeoutError:
+        except (TimeoutError, asyncio.QueueFull):
             await socket.close(1013)
         except WebSocketDisconnect:
             pass

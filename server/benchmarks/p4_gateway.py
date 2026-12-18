@@ -14,11 +14,10 @@ import websockets
 
 from .adaptive_batch import adaptive_group
 from .p4_partitioned import verify_quote
-from .preview_batch import BatchPreview
 from .preview_commit import _infer
 from .preview_result_service import create_app
 from .preview_stream import _encode
-from .realtime_features import verify_features
+from .realtime_features import distribution, verify_features
 
 
 def require_entry(headers):
@@ -87,12 +86,12 @@ def check_item(item, run, contract, seq, kind, source):
 
 class Stream:
     """One phase. Bounded admission, ordered per-run inference and mandatory Flink join."""
-    def __init__(self, client, service, lease, policy, quotes, samples, start, end, prefix, engine, config):
+    def __init__(self, client, service, lease, policy, quotes, samples, start, end, prefix, model, config):
         self.client, self.run = client, client.run
         self.service, self.lease, self.policy = service, lease, policy
         self.quotes, self.samples, self.start, self.end = quotes, samples, start, end
         self.arrived, self.digest = prefix
-        self.model = BatchPreview(engine)
+        self.model = model
         self.config = config
         self.timeout = config.seconds + 90
         self.pending = asyncio.Queue(32)
@@ -121,13 +120,16 @@ class Stream:
         await barrier.wait()
         origin = clock()
         for i in range(self.start, self.end):
+            due = clock()
             if not self.config.restore:
                 due = origin + (i // self.config.burst) * self.config.interval_ms / 1000
                 if due > clock():
                     await asyncio.sleep(due - clock())  # pacing only, never used to assert delivery
+            waiting = clock()
             await self.admission.acquire()
             now = clock()
-            self.samples[i].update(sent=now, schedule_lag_ms=0 if self.config.restore else (now - due) * 1000)
+            self.samples[i].update(sent=now, admission_ms=(now - waiting) * 1000,
+                                   schedule_lag_ms=0 if self.config.restore else (now - due) * 1000)
             self.sent += 1
             self.max_backlog = max(self.max_backlog, self.sent - self.received)
             await socket.send(_encode(self.quotes[i]))
@@ -153,9 +155,18 @@ class Stream:
         while i < self.end:
             group, waited, strategy = await adaptive_group(self.pending, None, i, self.end, self.policy)
             inputs = [(q, digest, ready) for (q, digest), ready in group]
-            facts, begin, end = await asyncio.to_thread(_infer, self.model, self.arrived, inputs)
+            dispatched = clock()
+            if self.config.model == "thread":
+                facts, begin, end = await asyncio.to_thread(_infer, self.model, self.arrived, inputs)
+            else:
+                facts, begin, end = await self.model.infer(inputs)
+            returned = clock()
+            if not dispatched <= begin <= end <= returned:
+                raise ValueError("invalid model worker clock")
             for row, (_, _, ready) in zip(self.samples[i:i + len(group)], inputs, strict=True):
                 row.update(batch=len(group), strategy=strategy, batch_wait_ms=waited, queue_ms=(begin - ready) * 1000,
+                           dispatch_ms=(begin - dispatched) * 1000, response_ms=(returned - end) * 1000,
+                           model_overhead_ms=((returned - end) + (begin - dispatched)) * 1000,
                            model_ms=(end - begin) * 1000)
             await self.predictions.put((i, facts, end))
             i += len(group)
@@ -184,12 +195,14 @@ class Stream:
                 fact.update(features=window["features"], kafka_partition=pos[0], kafka_offset=pos[1])
                 self.samples[i]["feature_compute_ms"] = window["compute_ns"] / 1e6
             begin = clock()
-            added = self.service.append_preview(self.lease.owner, self.lease.epoch, facts)
-            durable = clock()
+            added, started, durable = await self.service.lane.timed(
+                self.service.append_preview, self.lease.owner, self.lease.epoch, facts)
+            resumed = clock()
             if added != len(facts):
                 raise ValueError("unexpected duplicate journal append")
             for row in self.samples[first:first + added]:
-                row.update(durable=durable, join_ms=(begin - computed) * 1000, journal_ms=(durable - begin) * 1000,
+                row.update(durable=durable, join_ms=(begin - computed) * 1000, journal_ms=(durable - started) * 1000,
+                           journal_queue_ms=(started - begin) * 1000, journal_resume_ms=(resumed - durable) * 1000,
                            durable_ms=(durable - row["sent"]) * 1000)
 
     async def receive(self, socket):
@@ -199,11 +212,22 @@ class Stream:
             item = json.loads(raw)
             check_item(item, self.run, self.service.contract, i + 1, "PREVIEW", i + 1)
             row = self.samples[i]
-            row.update(visible=now, input_to_visible_ms=(now - row["sent"]) * 1000,
-                       websocket_ms=(now - row["durable"]) * 1000)
+            row.update(visible=now, input_to_visible_ms=(now - row["sent"]) * 1000)
             self.visible.append(sha256(_encode(item["payload"])).digest())
             self.received += 1
             self.admission.release()
+
+    async def monitor_loop(self, done, stage):
+        """Timer overshoot on the shared event loop, independent of admission backpressure."""
+        lags = []
+        try:
+            while not done.is_set():
+                due = clock() + 0.010
+                await asyncio.sleep(0.010)
+                lags.append(max(0.0, (clock() - due) * 1000))
+        finally:
+            if lags:
+                stage.update(loop_lag_ms=distribution(lags), loop_probes=len(lags))
 
     async def observe(self, done, trace):
         while not done.is_set():
@@ -225,6 +249,7 @@ class Stream:
             async with (asyncio.timeout(self.timeout), connect(base, f"/ingest/{self.run}") as writer,
                         connect(base, f"/ws/{self.run}?after={self.start}") as reader, asyncio.TaskGroup() as group):
                 group.create_task(self.observe(done, trace))
+                group.create_task(self.monitor_loop(done, stage))
                 for work in (self.source(), self.infer(), self.commit(), self.send(writer, barrier)):
                     group.create_task(work)
                 preview = group.create_task(self.capture(True))
@@ -233,6 +258,11 @@ class Stream:
                 done.set()
             if preview.result() != committed.result():
                 raise ValueError("transactional Kafka output differs from preview")
+            # The socket can wake before the committing coroutine. Pair its actual
+            # receipt timestamp with the worker clock only after both have finished.
+            for row in self.samples[self.start:self.end]:
+                row["websocket_ms"] = (row["visible"] - row["durable"]) * 1000
+                row["planned_to_visible_ms"] = row["schedule_lag_ms"] + row["input_to_visible_ms"]
             self.raw = preview.result()
             stage.update(matched=len(self.raw), scalar=self.model.fallback_count, backlog_max=self.max_backlog,
                          backlog_final=self.sent - self.received, oldest_observed_ms=self.max_oldest_ms)

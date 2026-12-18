@@ -1,5 +1,11 @@
 # AGENTS.md
 
+2026-12-18 [v0.7.13 常驻模型与 Journal 基线](docs/releases/v0.7.13.md)已获用户验收。后续仅在全新隔离项目对照 Kafka 批量确认、调度与提交实验，使用原有全部确认、顺序、持久化和恢复保证。保持正式环境、旧卷及候选证据不变。
+
+2026-12-18 [实时模型并行实验](docs/p4-model-workers.md)仅适用于独立无宿主端口的基准。每项目只用一个 driver。默认双运行与线程对照，可选 `--model pipe|shm` 及 `--runs 2|4|8`，每运行需两个空闲 Flink 槽。仅本机可信父子进程可用该通信协议。恢复须更换模型进程并核验持久前缀。禁止将模型单测或 PREVIEW 的吞吐、延迟当作正式 P4 结果。
+
+2026-12-18 [Journal 线程与实时阶梯压测](docs/p4-journal-ladder.md)在 v0.7.12 独立实验栈中比较 `--journal inline` 与 `--journal worker`。前者为默认，后者每运行一个有界线程。仅在新项目、新证据目录运行，不切换正式回放或 5174。按真实计划偏差、排空、最终屏障及业务摘要核验，PREVIEW 和 FINAL 分列，P4 仍开放。
+
 2026-12-18 [v0.7.12 实时预览基准](docs/releases/v0.7.12.md)包含[独立 Nginx 压测](docs/p4-realtime.md)。仅在无宿主端口的新项目中依次叠加 compose.realtime、preview、preview-commit、p4，使用新卷、匹配的 JAR、唯一 driver 和新证据目录。独立订阅区分 PREVIEW 与单日 FINAL，不接入 5174 或正式回放。5000 ms 周期、最终 Checkpoint、全分区提交位点和 Savepoint 均须验证。P4 仍开放，旧候选证据不迁移。
 
 2026-12-18 [增量预览实验](docs/incremental-preview.md)使用 compose.realtime.yaml 与 compose.preview.yaml、新项目、新卷和隔离 JAR。仅验证逐资产单日预览，保留正式事务与位点屏障。交付读取缓存未获稳定收益，不接入生产。v0.7.11 基准与 5174 未变。
