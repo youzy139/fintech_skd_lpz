@@ -8,21 +8,44 @@ import os
 from time import perf_counter as clock, process_time
 
 from .model_ipc import BatchChannel, make_slot
-from .preview_commit import _verify_prefix
+from .preview_commit import _append, _verify_prefix
 from .preview_model_process import _memory, _pack_bootstrap, _unpack_bootstrap
 from .preview_stream import _encode
+from .realtime_features import verify_features
 
 
 PAGE = 100
 _PAGE_TIMEOUT = 30
 
 
-def _worker(pipe, slot, bootstrap):
+def _verify_delta(reference, seed, pairs):
+    """Check Python state (including its six features) and alerts byte for byte."""
+    arrived = {}
+    chain = sha256(_encode(seed)).digest()
+    for quote, fact in pairs:
+        chain = sha256(chain + _encode(quote)).digest()
+        if (fact["source_digest"] != chain.hex() or type(fact["input_offset"]) is not int
+                or fact["input_offset"] != quote["seq"]
+                or any(type(fact[k]) is not type(quote[k]) or fact[k] != quote[k]
+                       for k in ("run_id", "day", "seq", "code", "revision", "value"))):
+            raise ValueError("persisted quote differs from the source")
+        expected = reference.preview(_append(arrived, quote))
+        # The raw Flink window is still subject to the existing cross-language
+        # contract. Its bytes are also verified separately against the out topic.
+        verify_features(fact["features"], expected.features)
+        if _encode([fact["state"], fact["alerts"]]) != _encode([expected.state, expected.alerts]):
+            raise ValueError("persisted decision differs from incremental scalar replay")
+
+
+def _worker(pipe, slot, bootstrap, cached=False, incremental=False):
     """Only a historical engine and checked pairs cross this private channel."""
     with pipe:
         reference, seed, expected = _unpack_bootstrap(bootstrap)
         channel = BatchChannel(pipe, slot)
-        channel.send(("ready", os.getpid(), seed["run_id"], seed["day"], expected))
+        if cached:
+            from .p4_scalar import CachedScalar
+            reference = CachedScalar(reference, incremental=incremental)
+        channel.send(("ready", os.getpid(), seed["run_id"], seed["day"], expected, cached, incremental))
         digest = sha256()
         count = 0
 
@@ -36,8 +59,7 @@ def _worker(pipe, slot, bootstrap):
                             or quote["run_id"] != seed["run_id"] or quote["day"] != seed["day"]):
                         raise ValueError("bad scalar audit cursor")
                     yield quote, fact
-                    # _verify_prefix advances both iterators only after checking
-                    # the prior pair. Never acknowledge unverified rows.
+                    # Both verifiers advance only after checking the prior pair.
                     if count:
                         digest.update(b"\n")
                     digest.update(_encode(fact))
@@ -49,12 +71,16 @@ def _worker(pipe, slot, bootstrap):
         try:
             # zip(strict=True) in _verify_prefix keeps these cursors in lockstep.
             # One invocation retains the original source chain across pages.
-            quotes, facts = tee(pairs())
-            _verify_prefix(reference, seed, (q for q, _ in quotes), (f for _, f in facts))
+            if incremental:
+                _verify_delta(reference, seed, pairs())
+            else:
+                quotes, facts = tee(pairs())
+                _verify_prefix(reference, seed, (q for q, _ in quotes), (f for _, f in facts))
         except (KeyError, TypeError, ValueError) as exc:
             channel.send(("failed", count, type(exc).__name__))
             return
-        channel.send(("closed", count, digest.hexdigest(), process_time(), _memory()))
+        cached_rows, fallback_rows = (reference.cached_rows, reference.fallback_rows) if cached else (0, 0)
+        channel.send(("closed", count, digest.hexdigest(), process_time(), _memory(), cached_rows, fallback_rows))
 
 
 class ScalarAudit:
@@ -65,7 +91,12 @@ class ScalarAudit:
     acknowledgement remains interruptible even when a child stalls.
     """
 
-    def __init__(self, reference, seed, expected_count: int, cancelled=None):
+    def __init__(self, reference, seed, expected_count: int, cancelled=None, *,
+                 cached: bool = False, incremental: bool = False):
+        if type(cached) is not bool or type(incremental) is not bool or incremental and not cached:
+            raise ValueError("invalid scalar audit cache policy")
+        self.cached = cached
+        self.incremental = incremental
         if type(expected_count) is not int or expected_count <= 0 or seed["day"] != reference.day.isoformat():
             raise ValueError("invalid scalar audit count or day")
         if any(row["date"] >= seed["day"] for row in seed.get("history", ())):
@@ -115,11 +146,13 @@ class ScalarAudit:
             self.initial = None
             self.bootstrap = _pack_bootstrap(ctx, reference, seed, self.expected)
             self.bootstrap_bytes = len(self.bootstrap[0])
-            self.process = ctx.Process(target=_worker, args=(self.child, slot, self.bootstrap),
+            self.process = ctx.Process(target=_worker,
+                                       args=(self.child, slot, self.bootstrap, self.cached, self.incremental),
                                        daemon=True, name=f"audit-{self.run[:8]}")
             self.process.start()
             self.child.close()
-            if self._receive(45) != ("ready", self.process.pid, self.run, self.day, self.expected):
+            if self._receive(45) != ("ready", self.process.pid, self.run, self.day, self.expected,
+                                     self.cached, self.incremental):
                 raise ValueError("invalid scalar audit handshake")
             self.bootstrap = None
             self.startup_ms = (clock() - self.started) * 1000
@@ -188,8 +221,10 @@ class ScalarAudit:
             raise ValueError("incomplete scalar audit")
         self._ack()
         self.channel.send(None)
-        kind, rows, digest, cpu, peak = self._receive(10)
+        kind, rows, digest, cpu, peak, hits, fallback = self._receive(10)
         if (kind != "closed" or type(rows) is not int or rows != self.expected
+                or any(type(n) is not int or n < 0 for n in (hits, fallback))
+                or hits + fallback != (rows if self.cached else 0)
                 or digest != expected_digest or digest != self._checked_digest):
             raise ValueError("scalar audit proof mismatch")
         self.process.join(5)
@@ -198,6 +233,7 @@ class ScalarAudit:
             raise RuntimeError("scalar audit did not exit cleanly")
         self.finished = True
         return dict(pid=self.process.pid, exitcode=self.process.exitcode, rows=rows, digest=digest,
+                    cached=self.cached, incremental=self.incremental, cached_rows=hits, fallback_rows=fallback,
                     cpu_s=cpu, peak_rss_kib=peak, startup_ms=self.startup_ms,
                     elapsed_ms=(clock() - self.started) * 1000, pages=self.pages, bootstrap_bytes=self.bootstrap_bytes)
 

@@ -105,11 +105,16 @@ class Partitioned:
         self.tails = dict.fromkeys(self.parts, -1)
         self.hashes = [sha256() for _ in self.parts]
         self.positions = {}
+        self._source_cursor = 0
+        self._source_state = None
+        self._source_partitions = {}
+        self.source_consumer = None
+        self.last_fetch_wait_ms = 0.0
         self.audit = {p: [] for p in self.parts}
         self.outputs = [TopicPartition(self.topics[k], 0) for k in ("preview", "out")]
         self.inputs = [TopicPartition(self.topics["in"], p) for p in self.parts]
 
-    async def open(self, stack: AsyncExitStack):
+    async def open(self, stack: AsyncExitStack, *, split=False):
         self.admin = AIOKafkaAdminClient(bootstrap_servers=BROKER)
         self.producer = AIOKafkaProducer(bootstrap_servers=BROKER, acks="all", enable_idempotence=True)
         for client, stop in ((self.admin, self.admin.close), (self.producer, self.producer.stop)):
@@ -122,13 +127,21 @@ class Partitioned:
             for k, t in self.topics.items()])
         if any(error[1] for error in created.topic_errors):
             raise RuntimeError("dedicated topic creation failed")
-        self.consumer = AIOKafkaConsumer(bootstrap_servers=BROKER, group_id=None, enable_auto_commit=False,
-                                         isolation_level="read_committed", auto_offset_reset="earliest",
-                                         fetch_max_wait_ms=10)
-        stack.push_async_callback(self.consumer.stop)
-        await self.consumer.start()
-        self.consumer.assign(self.inputs + self.outputs)
-        await self.consumer.seek_to_beginning()
+
+        async def reader(partitions):
+            consumer = AIOKafkaConsumer(bootstrap_servers=BROKER, group_id=None, enable_auto_commit=False,
+                                        isolation_level="read_committed", auto_offset_reset="earliest",
+                                        fetch_max_wait_ms=10)
+            stack.push_async_callback(consumer.stop)
+            await consumer.start()
+            consumer.assign(partitions)
+            await consumer.seek_to_beginning()
+            return consumer
+
+        # Assign and seek once per run, never when re-entering a Savepoint phase.
+        self.consumer = await reader(self.outputs if split else self.inputs + self.outputs)
+        if split:
+            self.source_consumer = await reader(self.inputs)
 
     async def barrier(self, stage):
         async def offsets(group):
@@ -177,7 +190,12 @@ class Partitioned:
                 raise interrupted
         if not stage["savepoint"]:
             raise RuntimeError("missing Savepoint")
-        stage["tails"] = await check_drained(self.consumer, self.inputs + self.outputs)
+        if self.source_consumer is None:
+            stage["tails"] = await check_drained(self.consumer, self.inputs + self.outputs)
+        else:
+            inputs = await check_drained(self.source_consumer, self.inputs)
+            outputs = await check_drained(self.consumer, self.outputs)
+            stage["tails"] = inputs | outputs
 
     async def send(self, message, p, *, unique=False):
         if getattr(self, "_batch_state", None) is not None:
@@ -200,6 +218,8 @@ class Partitioned:
         await self.send(quote, p, unique=True)
 
     async def read_through(self, p, offset):
+        if self._source_state is not None:
+            raise RuntimeError(f"Kafka input audit {self._source_state}")
         while self.read[p] <= offset:
             key, raw = self.audit[p][self.read[p]]
             record = await self.next_record(self.inputs[p])
@@ -207,8 +227,106 @@ class Partitioned:
                 raise ValueError("Kafka input audit failed")
             self.read[p] += 1
 
+    async def _read_partition(self, part, size):
+        """Read only this partition's ACKed prefix, leaving later records to their owners."""
+        records = []
+        if getattr(self, "queues", None) is not None:
+            # The drain pump owns getmany, including PREVIEW and transactional outputs.
+            queue = self.queues[part]
+            while len(records) < size:
+                if queue.empty():
+                    begin = clock()
+                    records.append(await queue.get())
+                    self.last_fetch_wait_ms += (clock() - begin) * 1000
+                ready = min(queue.qsize(), size - len(records))
+                for _ in range(ready):
+                    records.append(queue.get_nowait())
+        else:
+            while len(records) < size:
+                remaining = size - len(records)
+                reader = self.source_consumer if self.source_consumer is not None else self.consumer
+                chunk = await reader.getmany(part, timeout_ms=100, max_records=remaining)
+                if not chunk:
+                    continue
+                if len(chunk) != 1 or part not in chunk or not 1 <= len(chunk[part]) <= remaining:
+                    raise ValueError("unexpected Kafka partition batch")
+                records.extend(chunk[part])
+        return records
+
+    async def read_batch(self, start: int, stop: int, planned: list[dict]) -> list[tuple[int, int, bytes]]:
+        """Verify the zero-based ACK range [start, stop) and return original bytes in logical order.
+
+        No source cursor advances until every record checks out. The consumer itself may
+        have advanced on failure, so this client cannot resume or fall back to single reads.
+        """
+        if self._source_state is not None:
+            raise RuntimeError(f"Kafka input audit {self._source_state}")
+        self._source_state = "in progress"
+        self.last_fetch_wait_ms = 0.0
+        try:
+            if (type(start) is not int or type(stop) is not int or start != self._source_cursor
+                    or not 1 <= stop - start <= 32 or stop > len(self.positions)
+                    or not isinstance(planned, list) or len(planned) != stop - start
+                    or getattr(self, "_batch_state", None) == "failed"):
+                raise ValueError("invalid Kafka ACK range")
+            groups = {}
+            for i in range(start, stop):
+                p, offset = self.positions[i + 1]
+                quote = planned[i - start]
+                if (type(p) is not int or p not in self.read or type(offset) is not int
+                        or not isinstance(quote, dict) or quote.get("kind") != "quote" or quote.get("run_id") != self.run
+                        or quote.get("day") != self.day or type(quote.get("seq")) is not int
+                        or quote["seq"] != i + 1 or not isinstance(quote.get("code"), str)
+                        or not quote["code"]):
+                    raise ValueError("invalid Kafka input position")
+                code = quote["code"]
+                expected = self._source_partitions.get(code)
+                if expected is None:
+                    expected = partition_for(code, len(self.parts))
+                    if len(self._source_partitions) < 256:
+                        self._source_partitions[code] = expected
+                if p != expected:
+                    raise ValueError("unexpected asset partition")
+                indices = groups.setdefault(p, [])
+                # Offset zero is the seed. Recovery duplicates are separately audited
+                # by verify_source before restoring the next set of unique quotes.
+                if offset != max(1, self.read[p]) + len(indices) or offset >= self.targets[p]:
+                    raise ValueError("noncontiguous Kafka input position")
+                indices.append(i - start)
+
+            ordered = [None] * (stop - start)
+            async with asyncio.timeout(30):
+                for p, indices in groups.items():
+                    first = self.read[p]
+                    part = self.inputs[p]
+                    records = await self._read_partition(part, len(indices) + (first == 0))
+                    for offset, record in enumerate(records, first):
+                        key, raw = self.audit[p][offset]
+                        if (record.topic != part.topic or type(record.partition) is not int
+                                or record.partition != p or type(record.offset) is not int
+                                or record.offset != offset or record.key != key or record.value != raw):
+                            raise ValueError("Kafka input audit failed")
+                        if offset:
+                            index = indices[offset - max(first, 1)]
+                            quote = planned[index]
+                            if key != quote["code"].encode() or raw != _encode(quote):
+                                raise ValueError("Kafka input differs from quote plan")
+                            ordered[index] = (p, offset, record.value)
+            if getattr(self, "_batch_state", None) == "failed":
+                raise RuntimeError("Kafka batch failed")
+            for p, indices in groups.items():
+                self.read[p] = max(1, self.read[p]) + len(indices)
+            self._source_cursor = stop
+        except BaseException:
+            self._source_state = "failed"
+            raise
+        self._source_state = None
+        return ordered
+
     async def next_record(self, part):
         if getattr(self, "queues", None) is None:
+            if self.source_consumer is not None and part in self.inputs:
+                return await self.source_consumer.getone(part)
             return await self.consumer.getone(part)
         return await self.queues[part].get()
 
@@ -221,24 +339,39 @@ class Partitioned:
         # partition can otherwise hold the same broker's prefetch backoff for 100 ms.
         self.queues = {part: asyncio.Queue(160) for part in self.inputs + self.outputs}
 
-        async def pump():
+        async def pump(reader, assigned):
             while True:
-                batches = await self.consumer.getmany(timeout_ms=100, max_records=128)
-                for part, messages in batches.items():
-                    for message in messages:
-                        await self.queues[part].put(message)
+                batches = await reader.getmany(timeout_ms=100, max_records=128)
+                # getmany already advanced the consumer position. If shutdown
+                # interrupts a full queue, the undispatched suffix is a failure.
+                try:
+                    for part, messages in batches.items():
+                        if part not in assigned:
+                            raise ValueError("unexpected prefetched partition")
+                        for message in messages:
+                            await self.queues[part].put(message)
+                except asyncio.CancelledError as exc:
+                    raise ValueError("unread prefetched batch") from exc
 
         async with asyncio.TaskGroup() as tasks:
-            reader = tasks.create_task(pump())
+            if self.source_consumer is None:
+                readers = [tasks.create_task(pump(self.consumer, self.queues))]
+            else:
+                readers = [tasks.create_task(pump(self.source_consumer, self.inputs)),
+                           tasks.create_task(pump(self.consumer, self.outputs))]
             try:
                 yield
             finally:
-                reader.cancel()
+                for task in readers:
+                    task.cancel()
         if any(not q.empty() for q in self.queues.values()):
             raise ValueError("unread prefetched record")
         self.queues = None
 
     async def verify_source(self):
+        if self._source_cursor and self._source_cursor != len(self.positions):
+            self._source_state = "failed"
+            raise ValueError("incomplete Kafka batch audit")
         await asyncio.gather(*(self.read_through(p, self.targets[p] - 1) for p in self.parts))
         if self.read != self.targets:
             raise ValueError("input tail not reached")

@@ -344,10 +344,25 @@ def _lane_workers(report, lanes, isolation, model, *, restore=False):
             if (not isinstance(inference, dict) or inference.get("mode") != model
                     or inference.get("vector", False) is not vector or ("decision_worker" in phase) != business):
                 return False
+            cache = config.get("audit_cache", False)
+            audit = phase.get("audit_worker")
+            pacing = phase.get("incremental", {})
+            pipeline = config.get("source_pipeline", False)
+            if (not isinstance(audit, dict) or audit.get("cached", False) is not cache
+                    or audit.get("incremental", False) is not config.get("audit_delta", False)
+                    or not isinstance(pacing, dict) or pacing.get("adaptive", False) is not False
+                    or phase.get("split_fetch", False) is not pipeline
+                    or phase.get("source_pipeline", False) is not pipeline):
+                return False
+            counts = audit.get("cached_rows", 0), audit.get("fallback_rows", 0)
+            if (any(type(n) is not int or n < 0 for n in counts)
+                    or sum(counts) != (audit.get("rows") if cache else 0)):
+                return False
             if business:
                 proof = phase["decision_worker"]
                 n = lane.get("planned")
                 if (not isinstance(proof, dict) or type(n) is not int or n <= 0
+                        or proof.get("split_delivery", False) is not config.get("split_delivery", False)
                         or any(type(proof.get(k)) is not int for k in ("rows", "restored_rows", "epoch", "groups"))
                         or proof["groups"] != phase.get("commits") or proof["groups"] < 1
                         or proof["epoch"] != phase.get("epoch") or proof["epoch"] < 1
@@ -390,7 +405,15 @@ def step(report, path=None):
             or type(prime) is not bool or prime and config.get("restore")):
         raise ValueError("invalid audit or startup policy")
     incremental = config.get("incremental_audit", False)
-    for mode in ("vector", "business_commit"):
+    limit = config.get("source_batch", 1)
+    if (type(limit) is not int or not 1 <= limit <= 32 or limit > 1 and isolation != "process"
+            or config.get("source_pipeline") and (limit <= 1 or config.get("fetch") != "drain")
+            or config.get("audit_delta") and not config.get("audit_cache")
+            or config.get("audit_cache") and not incremental
+            or config.get("split_delivery") and not config.get("business_commit")):
+        raise ValueError("incompatible isolated pipeline")
+    for mode in ("vector", "business_commit", "audit_cache", "split_delivery",
+                 "source_pipeline", "audit_delta"):
         enabled = config.get(mode, False)
         if type(enabled) is not bool or enabled and isolation != "process":
             raise ValueError("experimental writers and models require isolated processes")
@@ -398,6 +421,7 @@ def step(report, path=None):
         raise ValueError("incremental audit requires isolated process workers")
     stride = config.get("audit_stride", 1)
     if (type(stride) is not int or not 1 <= stride <= 4 or not incremental and stride != 1
+            or config.get("audit_adaptive", False) is not False
             or any(type(details.get("stride", 1)) is not int or details.get("stride", 1) != stride
                    for lane in lanes for phase in lane.get("phases", [])
                    if isinstance(details := phase.get("incremental"), dict))):
@@ -414,7 +438,7 @@ def step(report, path=None):
         return dict(status="excluded_recovery", journal=journal, isolation=isolation,
                     complete=report.get("complete") is True and not report.get("error")
                     and _lane_workers(report, lanes, isolation, model, restore=True)
-                    and (not config.get("business_commit") or recovery_decisions(path, lanes))
+                    and (not config.get("business_commit") or recovery_decisions(path, lanes, limit))
                     and _auditors(lanes, audit, restore=True, incremental=incremental, path=path))
     count = config.get("runs", 2)
     if type(count) is not int or count not in (2, 4, 8):
@@ -489,7 +513,9 @@ def step(report, path=None):
                 follows=follows, latency_ok=latency_ok, error=report.get("error"), runs=runs, **metrics, **schedule)
 
 
-_COMPARISONS = {"journal": "comparison", "model": "model_comparison", "repeat": "repeat_comparison",
+_COMPARISONS = {"source_pipeline": "source_pipeline_comparison", "audit_delta": "audit_delta_comparison",
+                "audit_cache": "audit_cache_comparison", "source_batch": "source_batch_comparison",
+                "split_delivery": "split_delivery_comparison", "journal": "comparison", "model": "model_comparison", "repeat": "repeat_comparison",
                 "business_commit": "business_commit_comparison", "vector": "vector_comparison",
                 "storage": "storage_comparison", "merge": "merge_comparison",
                 "audit": "audit_comparison", "prime": "prime_comparison",
@@ -505,6 +531,13 @@ def _collect(groups, report, result):
     config.setdefault("storage", "memory")
     config.setdefault("business_commit", False)
     config.setdefault("vector", False)
+    config.setdefault("source_batch", 1)
+    config.setdefault("source_pipeline", False)
+    config.setdefault("audit_delta", False)
+    # Old fixed-stride reports explicitly recorded the retired policy as false.
+    config.pop("audit_adaptive", None)
+    config.setdefault("audit_cache", False)
+    config.setdefault("split_delivery", False)
     config.setdefault("kafka_batch", 1)
     config.setdefault("kafka_inflight", 1)
     config.setdefault("stagger", False)

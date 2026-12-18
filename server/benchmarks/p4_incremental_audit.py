@@ -45,12 +45,17 @@ class IncrementalAudit:
     """
 
     def __init__(self, root, base, contract, reference, seed, quotes, start, end, stage,
-                 *, stride=1, lane=0, runs=1):
+                 *, stride=1, lane=0, runs=1, audit_cache=False, delta=False):
         if not 0 <= start < end <= len(quotes):
             raise ValueError("invalid incremental audit range")
         if (any(type(value) is not int for value in (stride, lane, runs))
                 or not 1 <= stride <= 4 or not 0 <= lane < runs <= 8):
             raise ValueError("invalid audit pacing")
+        if type(audit_cache) is not bool:
+            raise ValueError("invalid audit cache flag")
+        if type(delta) is not bool or delta and not audit_cache:
+            raise ValueError("invalid audit policy")
+        self.audit_cache, self.delta = audit_cache, delta
         self.stride, self.lane, self.runs = stride, lane, runs
         self.waiting_for = None
         self.run = seed["run_id"]
@@ -111,7 +116,9 @@ class IncrementalAudit:
     def _work(self, loop, ready):
         digest = sha256()
         with self.path.open("xb") as trace, ScalarAudit(
-                self.reference, self.seed, self.end, self.cancelled) as worker:
+                self.reference, self.seed, self.end, self.cancelled,
+                **({"cached": True} if self.audit_cache else {}),
+                **({"incremental": True} if self.delta else {})) as worker:
             loop.call_soon_threadsafe(ready.set)
             for after in range(0, self.end, PAGE):
                 stop = min(after + PAGE, self.end)

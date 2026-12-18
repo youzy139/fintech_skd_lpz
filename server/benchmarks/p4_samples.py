@@ -11,11 +11,14 @@ import marshal
 from math import ceil, isfinite
 from pathlib import Path
 import sqlite3
+from struct import Struct
+from tempfile import TemporaryFile
 
 import numpy as np
 
 
 _MAX_LINE = 65536
+_RECEIPT = Struct("<d")
 
 
 def _scratch():
@@ -80,6 +83,7 @@ class SampleStore(_Rows):
             raise ValueError("sample count and capacity must be positive integers")
         super().__init__(self, range(count))
         self.capacity = capacity
+        self._receipts, self._received = None, 0
         self._cache = OrderedDict()
         self._dirty = set()
         self._db = _scratch()
@@ -95,6 +99,34 @@ class SampleStore(_Rows):
         self._cache.clear()
         self._dirty.clear()
         self._db.close()
+        if self._receipts is not None:
+            self._receipts.close()
+
+    def transaction_received(self, index, at):
+        """Sequential capture avoids evicting active rows for each checkpoint burst."""
+        if (type(index) is not int or index != self._received or index >= len(self)
+                or type(at) not in (int, float) or not isfinite(at) or at < 0):
+            raise ValueError("invalid transaction receipt")
+        if self._receipts is None:
+            self._receipts = TemporaryFile()
+        if self._receipts.tell() != self._received * _RECEIPT.size:
+            self._receipts.seek(self._received * _RECEIPT.size)
+        if self._receipts.write(_RECEIPT.pack(at)) != _RECEIPT.size:
+            raise OSError("short transaction receipt")
+        self._received += 1
+
+    def _with_receipt(self, i, row):
+        if i < self._received:
+            if self._receipts.tell() != i * _RECEIPT.size:
+                self._receipts.seek(i * _RECEIPT.size)
+            raw = self._receipts.read(_RECEIPT.size)
+            if len(raw) != _RECEIPT.size or "sent" not in row or "transaction_ms" in row:
+                raise ValueError("unmatched transaction receipt")
+            at, = _RECEIPT.unpack(raw)
+            if not isfinite(at) or at < row["sent"]:
+                raise ValueError("invalid transaction clock")
+            row["transaction_ms"] = (at - row["sent"]) * 1000
+        return row
 
     def _flush(self, i):
         if i in self._dirty:
@@ -129,10 +161,10 @@ class SampleStore(_Rows):
             record = next(cursor, None)
             for i in indices:
                 if record and i == record[0]:
-                    yield marshal.loads(record[1])
+                    yield self._with_receipt(i, marshal.loads(record[1]))
                     record = next(cursor, None)
                 else:
-                    yield {"seq": i + 1}
+                    yield self._with_receipt(i, {"seq": i + 1})
 
     def archive(self, path, stages, *, complete=True):
         """Publish once. Preserve the entire raw trace even if final validation fails."""

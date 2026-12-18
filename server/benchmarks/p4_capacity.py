@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_right
+from collections import Counter
 from contextlib import closing
 from hashlib import sha256
 import json
@@ -49,7 +50,25 @@ def _receipts(path, lane):
                 yield json.loads(raw, object_pairs_hook=_receipt)
 
 
-def _timings(path, lanes, ends, events, business):
+_FLOW = ("ack", "ack_to_take", "partition_wait", "verify", "source_dispatch",
+         "inbox_wait", "inbox_to_model", "model", "check", "verified_wait",
+         "writer_queue", "write", "committed_delivery")
+
+
+def _flow(row):
+    """Disjoint elapsed segments per quote. A fetch wait includes event-loop scheduling."""
+    take, verify, fetch, put = (row["source_" + key + "_ms"] for key in ("take", "verify", "fetch", "put"))
+    durations = (row["ack_ms"], take - row["ack_ms"], fetch, verify - fetch,
+                 row["source_ms"] - take - verify, put, row["queue_ms"] - put,
+                 row["model_ms"], row["join_ms"] - row["verified_wait_ms"], row["verified_wait_ms"],
+                 row["journal_queue_ms"], row["journal_ms"], row["committed_ms"] - row["durable_ms"])
+    if (not all(type(x) in (int, float) and isfinite(x) and x >= -1e-5 for x in durations)
+            or abs(sum(durations) - row["committed_ms"]) > 1e-5):
+        raise ValueError("inconsistent source-to-commit stages")
+    return tuple(max(value, 0.) for value in durations)
+
+
+def _timings(path, lanes, ends, events, business, slowest=None):
     """Collect signed, per-record differences. Never subtract marginal p95s."""
     for lane in lanes:
         phase, = lane["phases"]
@@ -79,7 +98,13 @@ def _timings(path, lanes, ends, events, business):
                 events[bisect_right(ends, sent + txn / 1000)]["flink_received"] += 1
                 if business:
                     events[bisect_right(ends, sample["committed_at"])]["business_received"] += 1
-                yield preview, txn, txn - preview
+                values = (preview, txn, txn - preview)
+                if slowest is not None:
+                    spans = _flow(sample)
+                    if sample["committed_ms"] >= 100:
+                        slowest[_FLOW[spans.index(max(spans))]] += 1
+                    values += spans
+                yield values
         if receipt or "incremental" in phase and checked != lane["verified"]:
             raise ValueError("incomplete audit receipts")
         worker = phase.get("model_worker")
@@ -152,10 +177,22 @@ def _metrics(path, report, verified):
     n = verified["verified"]
     business = report["config"].get("business_commit", False)
     with closing(_scratch()) as db:
-        db.execute("CREATE TABLE timings(v0 REAL, v1 REAL, v2 REAL)")
-        db.executemany("INSERT INTO timings VALUES (?,?,?)", _timings(path, lanes, ends, events, business))
+        flow = business and report["config"].get("source_batch", 1) > 1 and "source_pipeline" in report["config"]
+        slowest = Counter() if flow else None
+        width = 3 + (len(_FLOW) if flow else 0)
+        db.execute("CREATE TABLE timings(" + ",".join(f"v{i} REAL NOT NULL" for i in range(width)) + ")")
+        db.executemany("INSERT INTO timings VALUES (" + ",".join("?" for _ in range(width)) + ")",
+                       _timings(path, lanes, ends, events, business, slowest))
         flink = {label: _percentiles(db, i, n) for i, label in enumerate((
             "preview_received_ms", "read_committed_received_ms", "committed_minus_preview_ms"))}
+
+        extra = {}
+        if flow:
+            if sum(slowest.values()) != verified["business_committed"]["slow"]:
+                raise ValueError("unaccounted slow receipt")
+            extra["source_to_commit"] = dict(
+                stages_ms={label: _percentiles(db, i, n) for i, label in enumerate(_FLOW, 3)},
+                longest_for_slow=dict(slowest), rows=n)
 
     final, start = verified["final_window"], report.get("monotonic_start")
     with_startup = None
@@ -175,7 +212,7 @@ def _metrics(path, report, verified):
     return dict(**{key: verified[key] for key in fields}, preview=preview, flink=flink,
                 business_committed=verified.get("business_committed"),
                 windows_10s=_windows(events, report["config"].get("incremental_audit", False), business),
-                cpu=_cpu(lanes, n), with_startup=with_startup)
+                cpu=_cpu(lanes, n), with_startup=with_startup, **extra)
 
 
 def analyze(path):

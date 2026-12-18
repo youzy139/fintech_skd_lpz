@@ -106,5 +106,12 @@ def test_recovery_includes_physical_duplicate_even_on_an_idle_partition(tmp_path
                  sample_archive=dict(rows=4, sent=4, visible=4, file=name, sha256=sha256(raw).hexdigest()))]
     path = tmp_path / "report.json"
     assert recovery_decisions(path, lanes)
+    for phase in lanes[0]["phases"]:
+        phase.update(source_groups=2, source_peak=1)
+    assert recovery_decisions(path, lanes, 8)
+    lanes[0]["phases"][1]["source_groups"] = 1
+    assert not recovery_decisions(path, lanes, 8)
+    for phase in lanes[0]["phases"]:
+        del phase["source_groups"], phase["source_peak"]
     lanes[0]["phases"][1]["decision_worker"]["positions"][-1] = 1
     assert not recovery_decisions(path, lanes)

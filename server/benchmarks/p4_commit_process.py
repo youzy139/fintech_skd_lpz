@@ -7,6 +7,7 @@ import os
 from time import perf_counter as clock, process_time
 from uuid import uuid4
 
+from .preview_result_service import InvalidCursor, ResultPage
 from .model_ipc import BatchChannel, make_slot
 from .p4_decision import DecisionLedger, DecisionReader
 from .preview_journal import Journal
@@ -46,7 +47,40 @@ def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at):
             channel.send((command, result))
 
 
+class DeliveryLane:
+    """Reader finishes before authority teardown. The RPC channel remains single-flight."""
+
+    def __init__(self, writer, reader):
+        if reader is writer:
+            raise ValueError("separate delivery requires two lanes")
+        self.call = writer.call
+        self.read = reader.read
+
+
 class _Reader(DecisionReader):
+    def _page(self, after, limit, kind):
+        if not isinstance(self.lane, DeliveryLane):
+            return super()._page(after, limit, kind)
+        # SQLite may already contain a later commit while its IPC receipt is
+        # in flight. Never expose a revision beyond the acknowledged prefix.
+        with self._notifications:
+            bound, sealed = self._published
+        if (kind not in ("PREVIEW", "COMMITTED", "FINAL") or type(after) is not int
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise InvalidCursor("invalid result cursor")
+        end = int(sealed) if kind == "FINAL" else bound
+        if not 0 <= after <= end:
+            raise InvalidCursor("cursor beyond acknowledged result")
+        if after == end:
+            self._ensure_open()
+            return ResultPage([], after, True), sealed
+        size = min(limit, end - after)
+        page, closed = super()._page(after, size, kind)
+        if page.next_cursor != after + size or sealed and not closed:
+            raise ValueError("acknowledged prefix unavailable")
+        return ResultPage(page.items, page.next_cursor, page.next_cursor == end), sealed
+
+
     def _call(self, command, *args):
         self._channel.send((command, args))
         if not self._pipe.poll(30):
@@ -67,6 +101,13 @@ class _Reader(DecisionReader):
     def append_verified(self, owner, epoch, facts, windows):
         self._check_lease(owner, epoch)
         result = self._call("decide", facts, windows)
+        if isinstance(self.lane, DeliveryLane):
+            with self._notifications:
+                previous, sealed = self._published
+                if (sealed or type(result[0]) is not int or result[0] != len(facts)
+                        or facts[0]["seq"] != previous + 1 or facts[-1]["seq"] != previous + len(facts)):
+                    raise ValueError("unexpected delivery range")
+                self._published = facts[-1]["seq"], False
         self._notify()
         return result
 
@@ -75,6 +116,9 @@ class _Reader(DecisionReader):
         result = self._call("finalize", digest, count)
         if result != digest:
             raise ValueError("decision seal mismatch")
+        if isinstance(self.lane, DeliveryLane):
+            with self._notifications:
+                self._published = count, True
         self._notify()
         return result
 
@@ -106,6 +150,8 @@ def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, l
               _Reader(journal, run, contract, lane=lane) as service):
             journal._db.execute("PRAGMA query_only=ON")
             service._channel, service._pipe, service.lease = channel, parent, lease
+            service._published = cursor, False
+            stats["split_delivery"] = isinstance(lane, DeliveryLane)
             yield service, lease
         channel.send(("close", ()))
         if not parent.poll(15):

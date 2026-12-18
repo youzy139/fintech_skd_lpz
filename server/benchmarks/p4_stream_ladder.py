@@ -46,6 +46,43 @@ def _records(path, lane, n):
             raise ValueError("invalid sample length or digest")
 
 
+def _source_groups(records, phase, limit):
+    remaining = groups = peak = 0
+    for row in records:
+        size = row.get("source_rows", 1)
+        if type(size) is not int or not 1 <= size <= limit:
+            raise ValueError("invalid source batch")
+        if "source_pipeline" in phase:
+            keys = ("source_take_ms", "source_verify_ms", "source_fetch_ms", "source_put_ms")
+            _validate(row, (*keys, "ack_ms", "source_ms", "queue_ms"), row["seq"])
+            taken, verified, fetch, put = (row[k] for k in keys)
+            if (min(taken, verified, fetch, put) < 0 or fetch > verified + 1e-5
+                    or taken + 1e-5 < row["ack_ms"] or taken + verified > row["source_ms"] + 1e-5
+                    or put > row["queue_ms"] + 1e-5):
+                raise ValueError("invalid input pipeline clocks")
+            # Group members share the same dequeue and validation clocks.
+            # Atomic model handoff also has one acceptance timestamp.
+            clocks = (row["sent"] + taken / 1000, verified, fetch)
+            if phase["source_pipeline"]:
+                clocks += (row["sent"] + (row["source_ms"] + put) / 1000,)
+            if not remaining:
+                expected_clocks = clocks
+            elif any(abs(x - y) > 1e-7 for x, y in zip(clocks, expected_clocks, strict=True)):
+                raise ValueError("inconsistent input batch clocks")
+        if not remaining:
+            remaining = expected = size
+            groups += 1
+            peak = max(peak, size)
+        if size != expected:
+            raise ValueError("inconsistent source group")
+        remaining -= 1
+        yield row
+    actual = phase.get("source_groups"), phase.get("source_peak")
+    if (remaining or limit == 1 and actual != (None, None)
+            or limit > 1 and (any(type(x) is not int for x in actual) or actual != (groups, peak))):
+        raise ValueError("source groups do not match archive")
+
+
 def _rows(path, lane, config, index, n):
     burst, interval = config["burst"], config["interval_ms"]
     width = ceil(n / burst / 10) * burst
@@ -63,7 +100,8 @@ def _rows(path, lane, config, index, n):
             raise ValueError("inconsistent Kafka pipeline depth")
     commit_end = batch_end = commits = merged_commits = largest = 0
     previous = last_commit = None
-    for i, row in enumerate(_records(path, lane, n)):
+    source = _source_groups(_records(path, lane, n), phase, config.get("source_batch", 1))
+    for i, row in enumerate(source):
         _validate(row, _STAGES, i + 1)
         sent, durable, visible = row["sent"], row["durable"], row["visible"]
         lag, latency = row["schedule_lag_ms"], row["input_to_visible_ms"]
@@ -174,7 +212,7 @@ def _stats(db, burst, verified, lane=None):
     return metrics, schedule, (first, last)
 
 
-def recovery_decisions(path, lanes):
+def recovery_decisions(path, lanes, source_batch=1):
     """Check the two durable cursors, including the duplicate before the Savepoint."""
     try:
         lane, = lanes
@@ -183,7 +221,11 @@ def recovery_decisions(path, lanes):
         if not 2 <= n <= 256:
             return False
         positions = [0] * 7
-        for i, row in enumerate(_records(Path(path), lane, n)):
+        def restored_rows():
+            with closing(_records(Path(path), lane, n)) as source:
+                yield from _source_groups(islice(source, n // 2), first, source_batch)
+                yield from _source_groups(source, second, source_batch)
+        for i, row in enumerate(restored_rows()):
             _validate(row, ("committed_at", "committed_ms", "planned_to_committed_ms", "decision_write_ms",
                             "schedule_lag_ms", "journal_ms"), i + 1)
             part = row["partition"]

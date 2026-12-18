@@ -63,9 +63,15 @@ def summary(groups, recovery=False):
 
 
 @asynccontextmanager
-async def writer(path, run, contract, services, create, *, worker=False, decision=None):
+async def writer(path, run, contract, services, create, *, worker=False, decision=None, split_delivery=False):
     resources = ExitStack()
-    async with JournalLane(worker, on_close=resources.close) as lane:
+    async with JournalLane(worker, on_close=resources.close) as lane, AsyncExitStack() as readers:
+        if split_delivery:
+            if not worker or decision is None:
+                raise ValueError("separate readers require the business writer")
+            from .p4_commit_process import DeliveryLane
+            reader = await readers.enter_async_context(JournalLane(True))
+            lane = DeliveryLane(lane, reader)
 
         def open_writer():
             if decision is not None:
@@ -249,7 +255,7 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
         if args.storage == "stream":
             spool = stack.enter_context(Spool(client.parts))
             client.audit, client.positions = spool.audit, spool.positions
-        await client.open(stack)
+        await client.open(stack, split=args.source_pipeline)
         trace = stack.enter_context((root / f"{run}.jsonl").open("x", buffering=1))
         for phase, (start, end) in enumerate(zip(cuts, cuts[1:])):
             stage = {}
@@ -259,7 +265,8 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                              duplicate_at=len(quotes) // 2 if args.restore else None)
                         if args.business_commit else None)
             async with (writer(path, run, contract, services, not start,
-                               worker=args.journal == "worker", decision=decision) as (service, lease),
+                               worker=args.journal == "worker", decision=decision,
+                               split_delivery=args.split_delivery) as (service, lease),
                         AsyncExitStack() as resources):
                 rows = await service.lane.call(service.prefix if decision else service.journal.read)
                 if args.incremental_audit:
@@ -269,7 +276,8 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                 online = None
                 if args.incremental_audit:
                     auditor = IncrementalAudit(root, args.base_url, contract, reference, seed, quotes,
-                                               start, end, stage, stride=args.audit_stride, lane=lane, runs=args.runs)
+                                               start, end, stage, stride=args.audit_stride, lane=lane, runs=args.runs,
+                                               audit_cache=args.audit_cache, delta=args.audit_delta)
                     online = await resources.enter_async_context(auditor.running())
                 async with client.phase(stage, previous):
                     async with resident(args.model, engine, prefix[0], run, start + 1, stage, vector=args.vector) as model:
@@ -431,6 +439,12 @@ def options(argv=None):
                         help="release one online page per N visible pages until end of input")
     parser.add_argument("--business-commit", action="store_true",
                         help="separate FULL business writer, transactional outbox and COMMITTED subscription")
+    parser.add_argument("--audit-cache", action="store_true", help="reuse pre-day constants in the scalar auditor")
+    parser.add_argument("--source-pipeline", action="store_true",
+                        help="split input consumer, bounded group handoff and sequential transaction timing")
+    parser.add_argument("--audit-delta", action="store_true", help="update changed scalar columns per revision")
+    parser.add_argument("--source-batch", type=int, default=1, help="read up to 32 already confirmed inputs")
+    parser.add_argument("--split-delivery", action="store_true", help="dedicated reader for settled business writes")
     parser.add_argument("--vector", action="store_true", help="isolated vectorized model experiment")
     parser.add_argument("--prime", action="store_true",
                         help="verify Kafka partition seeds before admitting the first real burst")
@@ -442,6 +456,16 @@ def options(argv=None):
     args = parser.parse_args(argv)
     if (args.business_commit or args.vector) and args.isolation != "process":
         parser.error("business commit and vector trials require --isolation process")
+    if args.source_pipeline and (args.fetch != "drain" or args.source_batch <= 1):
+        parser.error("--source-pipeline requires drain and a batched source")
+    if args.audit_delta and not args.audit_cache:
+        parser.error("--audit-delta requires --audit-cache")
+    if args.audit_cache and not args.incremental_audit:
+        parser.error("--audit-cache requires --incremental-audit")
+    if args.split_delivery and not args.business_commit:
+        parser.error("--split-delivery requires --business-commit")
+    if not 1 <= args.source_batch <= 32 or args.source_batch > 1 and args.isolation != "process":
+        parser.error("source batch requires 1..32 and isolated processes for batches")
     if args.audit_stride != 1 and not args.incremental_audit:
         parser.error("--audit-stride requires --incremental-audit")
     if args.incremental_audit and args.isolation != "process":

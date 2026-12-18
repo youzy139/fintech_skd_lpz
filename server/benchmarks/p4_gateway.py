@@ -16,6 +16,7 @@ from .adaptive_batch import adaptive_group
 from .p4_decision import check_delivery
 from .p4_kafka_batch import send_batch, send_pipeline
 from .p4_merge import merged
+from .p4_model_inbox import ModelInbox
 from .p4_partitioned import verify_quote
 from .preview_commit import _infer
 from .preview_result_service import create_app
@@ -129,11 +130,13 @@ class Stream:
         self.config = config
         self.spool = spool
         self.offset_ms = config.interval_ms * lane / config.runs if config.stagger else 0
+        self.source_groups = self.source_peak = 0
         self.sends = self.commits = self.merged_commits = self.max_commit = 0
         self.peak_inflight = 1
         self.send_epoch = None
         self.timeout = config.seconds + 90
-        self.pending = asyncio.Queue(32)
+        self.pipeline = getattr(config, "source_pipeline", False)
+        self.pending = ModelInbox() if self.pipeline else asyncio.Queue(32)
         self.predictions = asyncio.Queue(4)
         self.acknowledged = asyncio.Queue(64)
         self.admission = asyncio.BoundedSemaphore(128)
@@ -214,6 +217,10 @@ class Stream:
 
     async def source(self):
         # Validate the exact Kafka bytes and the source position before any Journal append.
+        limit = getattr(self.config, "source_batch", 1)
+        if limit > 1:
+            await self._source_batches(limit)
+            return
         for i in range(self.start, self.end):
             if await self.acknowledged.get() != i:
                 raise ValueError("unexpected ACK order")
@@ -225,6 +232,47 @@ class Stream:
             self.samples[i].update(source_ms=(now - self.samples[i]["sent"]) * 1000,
                                    partition=p, offset=offset, depth=self.pending.qsize())
             await self.pending.put(((q, self.digest.hex()), now))
+
+    async def _source_batches(self, limit):
+        first = self.start
+        while first < self.end:
+            if await self.acknowledged.get() != first:
+                raise ValueError("unexpected ACK order")
+            stop = min(first + 1 + self.acknowledged.qsize(), first + limit, self.end)
+            for i in range(first + 1, stop):
+                if self.acknowledged.get_nowait() != i:
+                    raise ValueError("unexpected ACK order")
+            taken = clock()
+            quotes = [self.quotes[i] for i in range(first, stop)]
+            records = await self.client.read_batch(first, stop, quotes)
+            verified = clock()
+            if len(records) != len(quotes):
+                raise ValueError("incomplete Kafka input batch")
+            self.source_groups += 1
+            self.source_peak = max(self.source_peak, stop - first)
+            batch = []
+            pipeline = getattr(self, "pipeline", False)
+            for i, (q, (p, offset, raw)) in enumerate(zip(quotes, records, strict=True), first):
+                self.digest = sha256(self.digest + raw).digest()
+                now = clock()
+                row = self.samples[i]
+                row.update(source_ms=(now - row["sent"]) * 1000, partition=p, offset=offset,
+                           depth=self.pending.qsize(), source_rows=stop - first,
+                           source_take_ms=(taken - row["sent"]) * 1000,
+                           source_verify_ms=(verified - taken) * 1000,
+                           source_fetch_ms=getattr(self.client, "last_fetch_wait_ms", 0.0))
+                item = ((q, self.digest.hex()), now)
+                if pipeline:
+                    batch.append(item)
+                else:
+                    await self.pending.put(item)
+                    row["source_put_ms"] = (clock() - now) * 1000
+            if pipeline:
+                await self.pending.put_group(batch)
+                entered = clock()
+                for i, (_, ready) in enumerate(batch, first):
+                    self.samples[i]["source_put_ms"] = (entered - ready) * 1000
+            first = stop
 
     async def watch_ingress(self):
         # Waiting for admission can prevent the client from reaching recv()
@@ -260,8 +308,13 @@ class Stream:
         for i in range(self.start, self.end):
             record = await self.client.next_record(part)
             now = clock()
-            row = self.samples[i]
-            row["preview_ms" if preview else "transaction_ms"] = (now - row["sent"]) * 1000
+            if not preview and getattr(self, "pipeline", False):
+                # Preserve the original receive clock without bringing a checkpoint's
+                # cold rows back through the event loop's live sample cache.
+                self.samples.transaction_received(i, now)
+            else:
+                row = self.samples[i]
+                row["preview_ms" if preview else "transaction_ms"] = (now - row["sent"]) * 1000
             if preview:
                 await self.windows.put(record.value)
             values.append(record.value)
@@ -437,6 +490,9 @@ class Stream:
                 self.finish_samples()
             self.raw = preview.result()
             self.record_startup(stage)
+            if self.source_groups:
+                stage.update(source_groups=self.source_groups, source_peak=self.source_peak,
+                             source_pipeline=self.pipeline, split_fetch=self.client.source_consumer is not None)
             stage.update(matched=self.end - self.start, scalar=self.model.fallback_count, backlog_max=self.max_backlog,
                          ingress_groups=self.sends, peak_inflight_groups=self.peak_inflight,
                          send_epoch=self.send_epoch, commits=self.commits, merged_commits=self.merged_commits,
