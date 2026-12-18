@@ -1,5 +1,9 @@
 # 独立实时基准与结果订阅
 
+最新[独立审计与容量测试](p4-audit-capacity.md)可用 `--storage stream --audit process` 隔离逐条复核。新建持续运行可用 `--prime` 在首批前读回已确认的 Kafka 种子。两项默认均不开启。
+
+后续[输入与提交实验](p4-ingress-pipeline.md)提供 `--kafka-batch`、`--stagger`、`--merge-rows`、`--merge-ms` 和 `--storage stream`。默认保留逐条回执、同时起步、单批提交与内存样本。
+
 [常驻模型与多运行实验](p4-model-workers.md)新增可选的 `--model pipe|shm` 与 `--runs 2|4|8`。不指定时保留双运行和线程模型。恢复探针使用单运行，不能同时指定 `--runs`。
 
 后续[独立 Journal 线程与阶梯压测](p4-journal-ladder.md)复用下文的实验项目创建流程。追加 `--journal worker` 可将每运行的存储操作移出事件循环，默认 `inline` 保持原对照口径。以下数字为 v0.7.12 当时的测量。

@@ -1,7 +1,8 @@
 """Durable, single-writer quote previews for the independent streaming benchmark."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import date
 from hashlib import sha256
 import json
@@ -54,7 +55,8 @@ class Journal:
         elif not path.is_file():
             raise FileNotFoundError(path)
         self._lock = RLock()
-        self._db = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True,
+        self._uri = path.resolve().as_uri()
+        self._db = sqlite3.connect(self._uri + "?mode=rw", uri=True,
                                    isolation_level=None, check_same_thread=False)
         try:
             with self._db as db:
@@ -73,8 +75,10 @@ class Journal:
                     db.execute("INSERT INTO progress VALUES(1, ?, ?, 0, -1, ?)",
                                (self._binding, self._owner, self._binding))
                 else:
-                    self._verified(takeover=True)
-                    if not self._managed():
+                    managed = self._managed()
+                    for _ in self._scan(db, takeover=True, indexed=managed):
+                        pass
+                    if not managed:
                         db.execute("UPDATE progress SET owner=? WHERE id=1", (self._owner,))
         except BaseException:
             self.close()
@@ -86,44 +90,71 @@ class Journal:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
 
-    def _managed(self):
-        version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        attached = self._db.execute(
+    def _managed(self, db=None):
+        db = self._db if db is None else db
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        attached = db.execute(
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('service_state','service_checks')"
         ).fetchone()[0]
         if (version, attached) not in ((0, 0), (1, 2)):
             raise ValueError("damaged result service schema")
         return version == 1
 
-    def _progress(self, takeover=False):
-        state = self._db.execute("SELECT binding,owner,seq,offset,digest FROM progress WHERE id=1").fetchone()
+    def _progress(self, takeover=False, *, db=None):
+        db = self._db if db is None else db
+        state = db.execute("SELECT binding,owner,seq,offset,digest FROM progress WHERE id=1").fetchone()
         if not state or state[0] != self._binding:
             raise ValueError("run or contract changed")
         if not takeover and state[1] != self._owner:
             raise RuntimeError("journal writer superseded")
         return state[2:]
 
-    def _verified(self, takeover=False, *, indexed=False):
-        end = self._progress(takeover)
+    def _scan(self, db, *, takeover=False, indexed=False):
+        """Stream canonical rows, bytes and chain digests inside one transaction."""
+        end = self._progress(takeover, db=db)
+        # Scan the UNIQUE(day, code, revision) covering index. Increasing seq
+        # in revision order is equivalent to increasing revision in seq order,
+        # without retaining a map of every asset ever observed.
+        previous = None
+        for day, code, revision, index in db.execute(
+                "SELECT day,code,revision,seq FROM previews ORDER BY day,code,revision"):
+            if type(revision) is not int or (
+                    previous and previous[:2] == (day, code) and (revision <= previous[2] or index <= previous[3])):
+                raise ValueError("damaged preview sequence")
+            previous = day, code, revision, index
+
         seq, offset, digest = 0, -1, self._binding
-        revisions, rows = {}, []
         query = ("SELECT p.seq,p.day,p.code,p.revision,p.payload,c.digest FROM previews p "
                  "LEFT JOIN service_checks c ON p.seq=c.seq ORDER BY p.seq" if indexed else
                  "SELECT seq,day,code,revision,payload,NULL FROM previews ORDER BY seq")
-        for index, day, code, revision, raw, checksum in self._db.execute(query):
+        for index, day, code, revision, raw, checksum in db.execute(query):
             item = json.loads(raw)
             if (_encode(item, self._run) != raw or index != seq + 1
                     or (index, day, code, revision) != (item["seq"], item["day"], item["code"], item["revision"])
-                    or revision <= revisions.get((day, code), 0) or item["input_offset"] <= offset):
+                    or item["input_offset"] <= offset):
                 raise ValueError("damaged preview sequence")
-            revisions[day, code] = revision
-            rows.append(item)
             seq, offset, digest = index, item["input_offset"], sha256(digest + raw).digest()
             if indexed and checksum != digest:
                 raise ValueError("damaged journal page index")
+            yield item, raw, digest
         if (seq, offset, digest) != end:
             raise ValueError("damaged journal progress or digest")
-        return rows
+
+    def _verified(self, takeover=False, *, indexed=False):
+        return [item for item, _, _ in self._scan(self._db, takeover=takeover, indexed=indexed)]
+
+    def iter_verified(self) -> Iterator[dict]:
+        """Audit a WAL snapshot without holding the writer lock or delaying renewals.
+
+        Exhaust this iterator to verify the final progress and digest. On an
+        aborted audit close the iterator promptly to release the WAL snapshot.
+        """
+        with closing(sqlite3.connect(self._uri + "?mode=ro", uri=True, isolation_level=None,
+                                     check_same_thread=False)) as db:
+            db.execute("BEGIN")
+            managed = self._managed(db)
+            for item, _, _ in self._scan(db, takeover=managed, indexed=managed):
+                yield item
 
     def commit(self, rows: list[dict]) -> int:
         with self._transaction(write=True):

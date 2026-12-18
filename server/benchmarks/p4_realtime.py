@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import Counter
-from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, closing
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import platform
+from threading import Event
 from time import perf_counter as clock, process_time
 from uuid import uuid4
 
@@ -19,11 +20,14 @@ from app.services.replay import ReplayDataCatalog
 from market_core.ingestion.assets import AssetRepository
 from .adaptive_batch import AdaptiveBatchPolicy
 from .journal_lane import JournalLane
+from .p4_audit_process import ScalarAudit
 from .p4_gateway import Stream, check_item, connect, gateway, page
-from .p4_partitioned import Job, Partitioned, workload
+from .p4_partitioned import Job, Partitioned, QuotePlan, workload
+from .p4_samples import SampleStore, streaming_summary
+from .p4_spool import Spool
 from .preview_commit import _verify_prefix
 from .preview_journal import Journal
-from .preview_model_process import resident
+from .preview_model_process import _settled, resident
 from .preview_result_service import PreviewResultService, final_digest
 from .preview_stream import _encode, prepare
 from .realtime_features import distribution
@@ -32,7 +36,7 @@ STAGES = ("input_to_visible_ms", "ack_ms", "source_ms", "preview_ms", "feature_c
           "queue_ms", "batch_wait_ms", "model_ms", "join_ms", "journal_ms", "durable_ms",
           "websocket_ms", "transaction_ms", "schedule_lag_ms", "journal_queue_ms",
           "journal_resume_ms", "admission_ms", "planned_to_visible_ms",
-          "dispatch_ms", "response_ms", "model_overhead_ms")
+          "dispatch_ms", "response_ms", "model_overhead_ms", "verified_wait_ms")
 
 
 def utc():
@@ -103,17 +107,20 @@ async def audit_pages(base, run, contract, rows):
 
 
 async def publish_final(base, service, lease, rows):
+    return await publish_proof(base, service, lease, len(rows), rows[-1], final_digest(rows))
+
+
+async def publish_proof(base, service, lease, count, last, digest):
     run = service.run
     if (await asyncio.to_thread(page, base, run, "FINAL"))["items"]:
         raise ValueError("premature FINAL")
-    digest = final_digest(rows)
     async with connect(base, f"/ws/{run}?kind=FINAL") as socket:
-        await service.lane.call(service.finalize, lease.owner, lease.epoch, digest, count=len(rows))
+        await service.lane.call(service.finalize, lease.owner, lease.epoch, digest, count=count)
         message = await socket.recv()
         visible = clock()
         item = json.loads(message)
-        check_item(item, run, service.contract, 1, "FINAL", len(rows))
-        if item["final_digest"] != digest or _encode(item["payload"]) != _encode(rows[-1]):
+        check_item(item, run, service.contract, 1, "FINAL", count)
+        if item["final_digest"] != digest or _encode(item["payload"]) != _encode(last):
             raise ValueError("wrong final snapshot")
         result = await asyncio.to_thread(page, base, run, "FINAL")
         if result != dict(items=[item], next_cursor=1, done=True):
@@ -121,16 +128,95 @@ async def publish_final(base, service, lease, rows):
     return visible
 
 
-async def run_lane(args, root, info, services, streams, seed, quotes, engine, barriers):
+def input_digest(quotes):
+    """Same canonical JSON array as the in-memory workload, streamed in input order."""
+    digest = sha256(b"[")
+    for i, item in enumerate(quotes):
+        if i:
+            digest.update(b",")
+        digest.update(_encode({k: v for k, v in item.items() if k != "run_id"}))
+    digest.update(b"]")
+    return digest.hexdigest()
+
+
+def audit_stream(base, service, spool, reference, seed, quotes, end, stage, cancelled=None, audit="thread"):
+    """Check every source, subscriber, page and scalar decision with one live HTTP page."""
+    if len(spool.visible) != end or len(spool.positions) != end:
+        raise ValueError("missing streaming proofs")
+    run = seed["run_id"]
+    full, business = sha256(), sha256()
+    last, count = None, 0
+    http_seconds = 0
+
+    def checked_rows(rows):
+        nonlocal last, count, http_seconds
+        while count < end:
+            if cancelled is not None and cancelled.is_set():
+                raise InterruptedError("segmented audit cancelled")
+            before = clock()
+            response = page(base, run, "PREVIEW", count)
+            http_seconds += clock() - before
+            if not 1 <= len(response["items"]) <= min(100, end - count):
+                raise ValueError("invalid durable page size")
+            for item in response["items"]:
+                count += 1
+                check_item(item, run, service.contract, count, "PREVIEW", count)
+                last = next(rows, None)
+                if last is None:
+                    raise ValueError("missing Journal row")
+                raw = _encode(last)
+                if (_encode(item["payload"]) != raw or sha256(raw).digest() != spool.visible[count - 1]
+                        or (last["kafka_partition"], last["kafka_offset"]) != spool.positions[count]):
+                    raise ValueError("WebSocket, HTTP or Kafka position differs from Journal")
+                if count > 1:
+                    full.update(b"\n")
+                    business.update(b"\n")
+                full.update(raw)
+                business.update(_encode({k: last[k] for k in ("day", "seq", "code", "features", "state", "alerts")}))
+                yield last
+            if response["next_cursor"] != count or response["done"] != (count == end):
+                raise ValueError("invalid durable cursor")
+        # Exhaustion also checks the snapshot's final progress and hash chain.
+        if next(rows, None) is not None:
+            raise ValueError("unexpected Journal tail")
+
+    started = clock()
+    with closing(service.journal.iter_verified()) as rows:
+        if audit == "thread":
+            _verify_prefix(reference, seed, quotes[:end], checked_rows(rows))
+        elif audit == "process":
+            with ScalarAudit(reference, seed, end, cancelled) as worker:
+                for quote, fact in zip(quotes[:end], checked_rows(rows), strict=True):
+                    worker.submit(quote, fact)
+                proof = worker.finish(full.hexdigest())
+            if (proof["digest"] != full.hexdigest() or proof["rows"] != end or proof["exitcode"] != 0
+                    or proof["pid"] <= 0 or proof["pid"] == os.getpid()):
+                raise ValueError("unconfirmed scalar process audit")
+            stage["audit_worker"] = proof
+        else:
+            raise ValueError("unknown audit mode")
+    if cancelled is not None and cancelled.is_set():
+        raise InterruptedError("segmented audit cancelled")
+    stage.update(segmented_audit_ms=(clock() - started) * 1000, http_audit_ms=http_seconds * 1000,
+                 audit_digest=full.hexdigest())
+    return full.hexdigest(), business.hexdigest(), last
+
+
+async def run_lane(args, root, info, services, streams, seed, quotes, engine, barriers, lane):
     run, contract = seed["run_id"], info["contract"]
     path = Path("/journal") / f"{run}.sqlite"
     client = Partitioned(seed, args.buffer_ms)
-    samples = info["samples"] = [dict(seq=q["seq"]) for q in quotes]
+    samples = info["samples"] = (SampleStore(len(quotes)) if args.storage == "stream"
+                                 else [dict(seq=q["seq"]) for q in quotes])
     policy = AdaptiveBatchPolicy(args.limit, args.max_wait_ms)
     cuts = (0, len(quotes) // 2, len(quotes)) if args.restore else (0, len(quotes))
     reference = deepcopy(engine)
     previous = None
     async with AsyncExitStack() as stack:
+        spool = None
+        if args.storage == "stream":
+            spool = stack.enter_context(Spool(client.parts))
+            client.audit, client.positions = spool.audit, spool.positions
         await client.open(stack)
         trace = stack.enter_context((root / f"{run}.jsonl").open("x", buffering=1))
         for phase, (start, end) in enumerate(zip(cuts, cuts[1:])):
@@ -144,19 +230,27 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                 async with client.phase(stage, previous):
                     async with resident(args.model, engine, prefix[0], run, start + 1, stage) as model:
                         if not start:
+                            sending_seed = clock()
                             await client.initialize(seed)
+                            stage["seed_ack_ms"] = (clock() - sending_seed) * 1000
                         else:
                             info["recovery_ready_ms"] = (clock() - begin) * 1000
                         stream = streams[run] = Stream(client, service, lease, policy, quotes, samples,
-                                                       start, end, prefix, model, args)
+                                                       start, end, prefix, model, args, lane=lane, spool=spool)
                         # Do not charge slower job/worker startup to another lane's socket timeout.
                         await barriers[phase].wait()
                         async with client.fetching(args.fetch):
+                            if args.prime and not start:
+                                await client.prime(stage)
                             await stream.exchange(args.base_url, barriers[phase], stage, trace)
                             # Empty partitions have no quote to trigger a read of their seed.
                             await client.verify_source()
                         # Keep scalar audits and shutdown work outside every lane's load window.
                         await barriers[phase].wait()
+                        if spool is not None:
+                            checking = clock()
+                            await _settled(stream.finish_samples)
+                            stage["spool_check_ms"] = (clock() - checking) * 1000
                     if start:
                         info["recovery_first_visible_ms"] = (samples[start]["visible"] - begin) * 1000
                     if end == len(quotes):
@@ -172,6 +266,24 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                         await client.send(quotes[0], client.positions[1][0])
                     await client.verify_source()
                 previous = stage["savepoint"]
+                if spool is not None:
+                    cancelled = Event()
+                    digest, business, last = await _settled(
+                        audit_stream, args.base_url, service, spool, reference, seed, quotes, end, stage,
+                        cancelled, args.audit, interrupt=cancelled.set)
+                    if end == len(quotes):
+                        # Start the atomic recheck with a freshly renewed lease. Expiry
+                        # during verification still rolls back the whole finalization.
+                        await service.lane.call(service.renew, lease.owner, lease.epoch)
+                        publishing = clock()
+                        when = await publish_proof(args.base_url, service, lease, end, last, digest)
+                        stage["final_publish_ms"] = (when - publishing) * 1000
+                        info.update(final_from_first_ms=(when - samples[0]["sent"]) * 1000,
+                                    seal_to_final_ms=(when - stage["seal_start"]) * 1000,
+                                    final_sha256=digest, verified=end, result_sha256=business)
+                    elif (await asyncio.to_thread(page, args.base_url, run, "FINAL"))["items"]:
+                        raise ValueError("partial run exposed FINAL")
+                    continue
                 rows = await service.lane.call(service.journal.read)
                 if (len(rows) != end or stream.visible != [sha256(_encode(r)).digest() for r in rows[start:]]
                         or any((r["kafka_partition"], r["kafka_offset"]) != client.positions[r["seq"]] for r in rows)):
@@ -191,7 +303,10 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                         for row in rows)
                 elif (await asyncio.to_thread(page, args.base_url, run, "FINAL"))["items"]:
                     raise ValueError("partial run exposed FINAL")
-    info["summary"] = summary([samples], args.restore)
+    if spool is None:
+        info["summary"] = summary([samples], args.restore)
+    else:
+        info["summary"] = await _settled(streaming_summary, [samples], STAGES, args.restore)
 
 
 def plan(catalog, config, args, day, info):
@@ -199,12 +314,11 @@ def plan(catalog, config, args, day, info):
     seed, raw, engine = prepare(catalog, config, day, run)
     seed["partitions"] = list(range(7))
     size = len(raw) if args.restore else (args.seconds * 1000 // args.interval_ms + 2) * args.burst
-    quotes = list(workload(raw, size))
+    quotes = QuotePlan(raw, size) if args.storage == "stream" else list(workload(raw, size))
     version = catalog.input_version(day - timedelta(days=1))
     contract = sha256(_encode([seed, version, config["model"], config["alerts"]])).hexdigest()
-    normalized = [{k: v for k, v in q.items() if k != "run_id"} for q in quotes]
     info.update(run=run, day=str(day), contract=contract, history=version, phases=[], daily_assets=len(raw),
-                input_sha256=sha256(_encode(normalized)).hexdigest(), planned=size)
+                input_sha256=input_digest(quotes), planned=size)
     return seed, quotes, engine
 
 
@@ -222,10 +336,16 @@ async def execute(args, root, report):
     plans = [plan(catalog, config, args, day, info) for day, info in zip(days, lanes)]
     barriers = [asyncio.Barrier(len(days)) for _ in range(2)]
     report["ready_utc"] = utc()
-    async with gateway(services, streams), asyncio.timeout(args.seconds + 300), asyncio.TaskGroup() as tasks:
-        for info, inputs in zip(lanes, plans):
-            tasks.create_task(run_lane(args, root, info, services, streams, *inputs, barriers))
-    report["summary"] = summary([info["samples"] for info in lanes], args.restore)
+    # Larger disk-backed audits can outlive the fixed allowance. Exchange and
+    # broker deadlines stay unchanged; the extra time never counts as throughput.
+    audit_budget = max(300, sum(l["planned"] for l in lanes) // 100) if args.storage == "stream" else 300
+    report["audit_budget_s"] = audit_budget
+    async with gateway(services, streams), asyncio.timeout(args.seconds + audit_budget), asyncio.TaskGroup() as tasks:
+        for lane, (info, inputs) in enumerate(zip(lanes, plans)):
+            tasks.create_task(run_lane(args, root, info, services, streams, *inputs, barriers, lane))
+    groups = [info["samples"] for info in lanes]
+    report["summary"] = (streaming_summary(groups, STAGES, args.restore) if args.storage == "stream"
+                         else summary(groups, args.restore))
     if not args.restore and not report["summary"]["sustained"]:
         raise RuntimeError("less than 60 seconds of overlapping inputs")
 
@@ -239,6 +359,15 @@ def options(argv=None):
     parser.add_argument("--buffer-ms", type=int, choices=[5, 100], default=100)
     parser.add_argument("--fetch", choices=["ordered", "drain"], default="drain")
     parser.add_argument("--journal", choices=["inline", "worker"], default="inline")
+    parser.add_argument("--kafka-batch", type=int, default=1)
+    parser.add_argument("--stagger", action="store_true")
+    parser.add_argument("--merge-rows", type=int, default=0)
+    parser.add_argument("--merge-ms", type=float, default=0)
+    parser.add_argument("--storage", choices=["memory", "stream"], default="memory")
+    parser.add_argument("--audit", choices=["thread", "process"], default="thread",
+                        help="independent per-run scalar verification process (stream storage only)")
+    parser.add_argument("--prime", action="store_true",
+                        help="verify Kafka partition seeds before admitting the first real burst")
     parser.add_argument("--model", choices=["thread", "pipe", "shm"], default="thread")
     parser.add_argument("--runs", type=int, choices=[2, 4, 8], help="paired workload, default 2")
     parser.add_argument("--limit", type=int, choices=[1, 2, 4, 8], default=8)
@@ -247,12 +376,54 @@ def options(argv=None):
     args = parser.parse_args(argv)
     if args.restore and args.runs is not None:
         parser.error("recovery is a single, separate run")
+    if args.audit == "process" and args.storage != "stream":
+        parser.error("process audit requires --storage stream")
+    if args.prime and args.restore:
+        parser.error("--prime is only for fresh sustained runs")
     args.runs = 1 if args.restore else args.runs or 2
-    if (not 60 <= args.seconds <= 300 or not 10 <= args.interval_ms <= 1000 or not 1 <= args.burst <= 64
+    if (not 1 <= args.kafka_batch <= 32 or args.stagger and args.restore
+            or not 0 <= args.merge_ms <= 5 or not args.merge_rows and args.merge_ms
+            or args.merge_rows and not 8 <= args.merge_rows <= 64):
+        parser.error("invalid Kafka group, Journal budget or recovery schedule")
+    minimum = 1 if args.storage == "stream" else 10
+    if (not 60 <= args.seconds <= 300 or not minimum <= args.interval_ms <= 1000 or not 1 <= args.burst <= 64
             or not 0 <= args.max_wait_ms <= 10
-            or (args.seconds * 1000 // args.interval_ms + 2) * args.burst * args.runs > 100000):
+            or (args.seconds * 1000 // args.interval_ms + 2) * args.burst >
+            (999_000 if args.storage == "stream" else 100_000 // args.runs)):
         parser.error("expected bounded input and at least 60 s")
     return args
+
+
+def archive_samples(root, report):
+    sent = seen = 0
+    failures = []
+    for lane in report.get("lanes", []):
+        samples = lane.get("samples", [])
+        if not isinstance(samples, SampleStore):
+            sent += sum("sent" in row for row in samples)
+            seen += sum("visible" in row for row in samples)
+            continue
+        del lane["samples"]
+        try:
+            path = root / (lane["run"] + ".samples.jsonl")
+            archive = samples.archive(path, STAGES, complete=report["complete"])
+            lane["sample_archive"] = archive
+            sent += archive["sent"]
+            seen += archive["visible"]
+        except Exception as exc:
+            failures.append(exc)
+            lane["archive_failure"] = type(exc).__name__
+            try:
+                sent += sum("sent" in row for row in samples.rows())
+                seen += sum("visible" in row for row in samples.rows())
+            except Exception as counter_error:
+                failures.append(counter_error)
+                lane["unknown_counts"] = True
+        finally:
+            samples.close()
+    if failures:
+        report.update(complete=False, archive_errors=len(failures))
+    return sent, seen, failures
 
 
 def main():
@@ -276,16 +447,19 @@ def main():
         raise
     finally:
         lanes = report.get("lanes", [])
-        sent = sum("sent" in row for lane in lanes for row in lane.get("samples", []))
-        seen = sum("visible" in row for lane in lanes for row in lane.get("samples", []))
+        sent, seen, failures = archive_samples(root, report)
         verified = sum(lane.get("verified", 0) for lane in lanes)
+        unknown = any(lane.get("unknown_counts") for lane in lanes)
         report.update(finished=utc(), driver_cpu_s=process_time() - cpu,
                       peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                      sent=sent, visible=seen, verified=verified, failed_or_unverified=sent - verified,
-                      error_rate=(sent - verified) / sent if sent else None)
+                      sent=None if unknown else sent, visible=None if unknown else seen, verified=verified,
+                      failed_or_unverified=None if unknown else sent - verified,
+                      error_rate=(sent - verified) / sent if sent and not unknown else None)
         with (root / "report.json").open("x", encoding="utf-8") as output:
             json.dump(report, output, indent=2, allow_nan=False)
         print(json.dumps({k: v for k, v in report.items() if k not in ("lanes", "code")}), flush=True)
+        if failures:
+            raise ExceptionGroup("sample archival failed", failures)
 
 
 if __name__ == "__main__":

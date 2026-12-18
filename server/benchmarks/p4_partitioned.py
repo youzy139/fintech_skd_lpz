@@ -34,19 +34,35 @@ async def _settle_job_call(command):
     return task.result(), cancelled
 
 
-def workload(base, size):
-    """Synthetic updates around a real daily panel. Last revision restores actual closes."""
-    if size < len(base) or size > 100_000 or not base:
-        raise ValueError("invalid quote count")
-    for i in range(size):
-        cycle, pos = divmod(i, len(base))
-        item = base[pos]
-        factor = 1 if not cycle or i + len(base) >= size else 1 + (cycle % 11 - 5) / 10000
+class QuotePlan:
+    """Random access to deterministic revisions without materializing the entire run."""
+    def __init__(self, base, size):
+        if not base or not len(base) <= size <= 999_000:
+            raise ValueError("invalid quote count")
+        self.base, self.indices = base, range(size)
+
+    def __len__(self):
+        return len(self.indices)
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            return (self[i] for i in self.indices[key])
+        i = self.indices[key]
+        cycle, pos = divmod(i, len(self.base))
+        item = self.base[pos]
+        factor = 1 if not cycle or i + len(self.base) >= len(self) else 1 + (cycle % 11 - 5) / 10000
         # Simulated exchange clock, not a claim about the source files.
         stamp = datetime.fromisoformat(item["day"] + "T09:30:00+00:00")
         stamp += timedelta(milliseconds=i ^ 1)
-        yield dict(item, seq=i + 1, revision=cycle + 1, value=item["value"] * factor,
-                   event_time=stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+        return dict(item, seq=i + 1, revision=cycle + 1, value=item["value"] * factor,
+                    event_time=stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+
+
+def workload(base, size):
+    """Synthetic updates around a real daily panel. Last revision restores actual closes."""
+    if size > 100_000:
+        raise ValueError("invalid quote count")
+    yield from QuotePlan(base, size)
 
 
 class Job(FlinkJobManager):
@@ -138,6 +154,7 @@ class Partitioned:
     @asynccontextmanager
     async def phase(self, stage, savepoint=None):
         begin = clock()
+        stage["phase_start"] = begin
         self.job, cancelled = await _settle_job_call(
             self.manager.start(SESSION, self.run, {"topic": self.topics["in"]}, savepoint))
         stage.update(job=self.job, ready_ms=(clock() - begin) * 1000)
@@ -227,6 +244,30 @@ class Partitioned:
     async def initialize(self, seed):
         self.read = dict.fromkeys(self.parts, 0)
         await asyncio.gather(*(self.send(seed, p) for p in self.parts))
+
+    async def prime(self, stage):
+        """Validate the existing per-partition seed before the shared send barrier."""
+        begin = clock()
+        if (not self.parts or self.positions or self.targets != dict.fromkeys(self.parts, 1)
+                or self.read != dict.fromkeys(self.parts, 0)
+                or any(len(self.audit[p]) != 1 for p in self.parts)):
+            raise ValueError("priming requires fresh, seeded partitions")
+        key, raw = self.audit[self.parts[0]][0]
+        seed = json.loads(raw)
+        if (key is not None or seed.get("kind") != "seed" or seed.get("seq") != 0
+                or seed.get("run_id") != self.run or seed.get("day") != self.day
+                or seed.get("partitions") != self.parts
+                or any(self.audit[p][0] != (None, raw) for p in self.parts)):
+            raise ValueError("invalid partition seed")
+        # No business producers are active yet. Limit the read to offset zero
+        # even if a caller accidentally advances the live target vector.
+        async with asyncio.timeout(30):
+            for p in self.parts:
+                await self.read_through(p, 0)
+        end = clock()
+        if self.read != self.targets or self.positions:
+            raise ValueError("input advanced during seed verification")
+        stage.update(seed_prime_ms=(end - begin) * 1000, seed_prime_at=end, seed_prime_offsets=self.read.copy())
 
     async def seal(self, stage, fault):
         async def close(p):

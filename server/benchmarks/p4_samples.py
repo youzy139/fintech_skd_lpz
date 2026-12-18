@@ -1,0 +1,237 @@
+"""Bounded scratch space for the isolated load driver, independent of its result Journal."""
+from __future__ import annotations
+
+from collections import Counter, OrderedDict
+from collections.abc import MutableMapping, Sequence
+from contextlib import closing
+from hashlib import sha256
+from itertools import islice
+import json
+import marshal
+from math import ceil, isfinite
+from pathlib import Path
+import sqlite3
+
+import numpy as np
+
+
+def _scratch():
+    # Empty name creates a private temporary database. Never open an existing
+    # path. Handoff to an audit thread is allowed only after the writer stops.
+    db = sqlite3.connect("", check_same_thread=False)
+    db.execute("PRAGMA temp_store=FILE")
+    db.execute("PRAGMA cache_size=-1024")
+    db.execute("PRAGMA temp.cache_size=-1024")
+    db.execute("PRAGMA mmap_size=0")
+    return db
+
+
+class _Row(MutableMapping):
+    """Keep only the index across an await. A late update must see the latest snapshot."""
+    def __init__(self, store, index):
+        self.store, self.index = store, index
+
+    def __getitem__(self, key):
+        return self.store._load(self.index)[key]
+
+    def __setitem__(self, key, value):
+        if key == "seq" and (type(value) is not int or value != self.index + 1):
+            raise ValueError("sample sequence mismatch")
+        self.store._load(self.index, write=True)[key] = value
+
+    def update(self, *args, **kwargs):
+        values = dict(*args, **kwargs) if args else kwargs
+        if "seq" in values:
+            self["seq"] = values.pop("seq")
+        self.store._load(self.index, write=True).update(values)
+
+    def __delitem__(self, key):
+        if key == "seq":
+            raise ValueError("sample sequence is required")
+        del self.store._load(self.index, write=True)[key]
+
+    def __iter__(self):
+        return iter(self.store._load(self.index))
+
+    def __len__(self):
+        return len(self.store._load(self.index))
+
+
+class _Rows(Sequence):
+    """Like a list slice of mutable records without copying the slice."""
+    def __init__(self, store, indices):
+        self.store, self.indices = store, indices
+
+    def __len__(self):
+        return len(self.indices)
+
+    def __getitem__(self, key):
+        index = self.indices[key]
+        return _Rows(self.store, index) if isinstance(key, slice) else _Row(self.store, index)
+
+
+class SampleStore(_Rows):
+    """Single writer. Backpressure is synchronous eviction, never a lossy queue."""
+    def __init__(self, count, *, capacity=512):
+        if any(type(n) is not int or n <= 0 for n in (count, capacity)):
+            raise ValueError("sample count and capacity must be positive integers")
+        super().__init__(self, range(count))
+        self.capacity = capacity
+        self._cache = OrderedDict()
+        self._dirty = set()
+        self._db = _scratch()
+        self._db.execute("CREATE TABLE samples(i INTEGER PRIMARY KEY, body BLOB NOT NULL)")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        self._cache.clear()
+        self._dirty.clear()
+        self._db.close()
+
+    def _flush(self, i):
+        if i in self._dirty:
+            # Only this process writes and reads these private temporary blobs.
+            # External evidence uses JSONL exclusively, never marshal.
+            body = marshal.dumps(self._cache[i])
+            self._db.execute("INSERT OR REPLACE INTO samples VALUES (?,?)", (i, body))
+            self._dirty.remove(i)
+
+    def _load(self, i, write=False):
+        if i in self._cache:
+            self._cache.move_to_end(i)
+        else:
+            if len(self._cache) == self.capacity:
+                oldest = next(iter(self._cache))
+                self._flush(oldest)
+                del self._cache[oldest]
+            record = self._db.execute("SELECT body FROM samples WHERE i=?", (i,)).fetchone()
+            self._cache[i] = marshal.loads(record[0]) if record else {"seq": i + 1}
+        if write:
+            self._dirty.add(i)
+        return self._cache[i]
+
+    def rows(self, start=0, stop=None):
+        """Sequential snapshots for a quiescent [start, stop) range, including gaps."""
+        for i in self._cache:
+            self._flush(i)
+        indices = self.indices[start:stop]
+        cursor = self._db.execute("SELECT i,body FROM samples WHERE i>=? AND i<? ORDER BY i",
+                                  (indices.start, indices.stop))
+        with closing(cursor):
+            record = next(cursor, None)
+            for i in indices:
+                if record and i == record[0]:
+                    yield marshal.loads(record[1])
+                    record = next(cursor, None)
+                else:
+                    yield {"seq": i + 1}
+
+    def archive(self, path, stages, *, complete=True):
+        """Publish once. Preserve the entire raw trace even if final validation fails."""
+        path = Path(path)
+        digest, sent, visible = sha256(), 0, 0
+        error = None
+        with path.open("xb") as stream:
+            for seq, row in enumerate(self.rows(), 1):
+                if complete and error is None:
+                    try:
+                        _validate(row, stages, seq)
+                    except ValueError as exc:
+                        error = exc
+                sent += "sent" in row
+                visible += "visible" in row
+                raw = (json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n").encode()
+                stream.write(raw)
+                digest.update(raw)
+        if error:
+            raise error
+        return dict(file=path.name, sha256=digest.hexdigest(), rows=len(self), sent=sent, visible=visible)
+
+
+def read_samples(path, start=0, stop=None):
+    """Read an ordered zero-based half-open interval from the JSONL evidence."""
+    with Path(path).open("rb") as stream:
+        for seq, raw in enumerate(islice(stream, start, stop), start + 1):
+            row = json.loads(raw)
+            if type(row.get("seq")) is not int or row["seq"] != seq:
+                raise ValueError("sample sequence mismatch")
+            yield row
+
+
+def _validate(row, stages, seq):
+    if "seq" in row and (type(row["seq"]) is not int or row["seq"] != seq):
+        raise ValueError("sample sequence mismatch")
+    for key in ("sent", "durable", "visible", "input_to_visible_ms", *stages):
+        value = row.get(key)
+        if type(value) not in (int, float) or not isfinite(value):
+            raise ValueError(f"missing or invalid {key} at sample {seq}")
+    if type(row.get("batch")) is not int or not 1 <= row["batch"] <= 8:
+        raise ValueError(f"invalid batch size at sample {seq}")
+    if not row["sent"] <= row["durable"] <= row["visible"]:
+        raise ValueError(f"invalid delivery clock at sample {seq}")
+
+
+def _percentiles(db, column, count):
+    # One external sort per column. Retain only the neighboring ranks.
+    # NumPy applies the same linear interpolation as the
+    # original np.percentile(values, [50, 95, 99, 100]) including rounding.
+    ranks = [(count - 1) * q for q in (.50, .95, .99, 1.)]
+    selected = sorted({i for rank in ranks for i in (int(rank), ceil(rank))})
+    values, offset = {}, 0
+    with closing(db.execute(f"SELECT v{column} FROM timings ORDER BY v{column}")) as cursor:
+        for i in selected:
+            values[i] = next(islice(cursor, i - offset, None))[0]
+            offset = i + 1
+    return {key: float(np.quantile([values[int(r)], values[ceil(r)]], r - int(r)))
+            for key, r in zip(("p50", "p95", "p99", "max"), ranks, strict=True)}
+
+
+def streaming_summary(groups, stages, recovery=False):
+    """Match p4_realtime.summary for complete inputs without materializing sample lists."""
+    stages = tuple(stages)
+    if not stages or len(stages) != len(set(stages)):
+        raise ValueError("expected distinct stage names")
+    count = under = 0
+    earliest = overlap_end = float("inf")
+    latest = overlap_start = -float("inf")
+    batches = Counter()
+
+    def timings():
+        nonlocal earliest, latest, overlap_start, overlap_end, count, under
+        for group in groups:
+            rows = group.rows() if isinstance(group, SampleStore) else group
+            last = None
+            for seq, row in enumerate(rows, 1):
+                _validate(row, stages, seq)
+                if seq == 1:
+                    overlap_start = max(overlap_start, row["sent"])
+                last = row["sent"]
+                earliest = min(earliest, last)
+                latest = max(latest, row["visible"])
+                count += 1
+                under += row["input_to_visible_ms"] < 100
+                batches[row["batch"]] += 1
+                yield tuple(row[key] for key in stages)
+            if last is None:
+                raise ValueError("no full samples")
+            overlap_end = min(overlap_end, last)
+
+    with closing(_scratch()) as db:
+        names = ",".join(f"v{i} REAL NOT NULL" for i in range(len(stages)))
+        db.execute(f"CREATE TABLE timings({names})")
+        placeholders = ",".join("?" for _ in stages)
+        db.executemany(f"INSERT INTO timings VALUES ({placeholders})", timings())
+        if not count:
+            raise ValueError("no full samples")
+        span, elapsed = overlap_end - overlap_start, latest - earliest
+        if elapsed <= 0:
+            raise ValueError("invalid delivery clock")
+        return dict(samples=count, overlap_s=span, elapsed_with_drain_s=elapsed,
+                    sustained=not recovery and span >= 60, verified_previews_per_s=count / elapsed,
+                    under_100=under, batch_sizes=dict(batches),
+                    stages={key: _percentiles(db, i, count) for i, key in enumerate(stages)})

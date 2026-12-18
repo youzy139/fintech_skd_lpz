@@ -18,14 +18,22 @@ from .journal_lane import JournalLane
 from .preview_journal import Journal, _encode, _hex
 
 
+def _digest_bytes(rows: Iterable[bytes]) -> tuple[int, str]:
+    digest = sha256()
+    count = 0
+    for raw in rows:
+        if count:
+            digest.update(b"\n")
+        digest.update(raw)
+        count += 1
+    return count, digest.hexdigest()
+
+
 def final_digest(rows: Iterable[dict]) -> str:
     """Digest the canonical, ordered facts independently of transport envelopes."""
-    digest = sha256()
-    for index, row in enumerate(rows):
-        if index:
-            digest.update(b"\n")
-        digest.update(json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False).encode())
-    return digest.hexdigest()
+    return _digest_bytes(
+        json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False).encode() for row in rows
+    )[1]
 
 
 @dataclass(frozen=True)
@@ -79,8 +87,6 @@ class PreviewResultService:
         self._waiters: set[asyncio.Future] = set()
         with journal._transaction(write=True) as db:
             managed = journal._managed()
-            rows = journal._verified(takeover=managed, indexed=managed)
-            self._validate_day(rows)
             if not managed:
                 db.execute("""CREATE TABLE service_state(
                     id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT, epoch INTEGER NOT NULL,
@@ -92,13 +98,22 @@ class PreviewResultService:
                 db.execute("INSERT INTO service_state VALUES(1,NULL,0,0,0,NULL)")
                 db.execute("CREATE TABLE service_checks(seq INTEGER PRIMARY KEY, digest BLOB NOT NULL)")
                 db.execute("PRAGMA user_version=1")
-                chain = journal._binding
-                for row in rows:
-                    chain = sha256(chain + _encode(row, run)).digest()
-                    db.execute("INSERT INTO service_checks VALUES(?,?)", (row["seq"], chain))
             _, _, _, count, digest = self._state(db)
-            if count and (count != len(rows) or final_digest(rows) != digest):
+            # On attachment the schema and all newly built checks roll back
+            # together if the prefix, day or final progress proves invalid.
+            actual = _digest_bytes(self._audit(db, takeover=managed, indexed=managed))
+            if count and actual != (count, digest):
                 raise ValueError("final result state does not match Journal")
+
+    def _audit(self, db, *, takeover=False, indexed=True):
+        day = None
+        for row, raw, chain in self.journal._scan(db, takeover=takeover, indexed=indexed):
+            self._validate_day((row,), day)
+            day = row["day"]
+            if not indexed:
+                db.execute("INSERT INTO service_checks VALUES(?,?)", (row["seq"], chain))
+            # _scan already checked that raw is exactly the canonical encoding.
+            yield raw
 
     @staticmethod
     def _validate_day(rows, day=None):
@@ -191,8 +206,7 @@ class PreviewResultService:
         with self._writer(owner, epoch, now_ms) as (db, _, sealed, proof):
             if sealed and (sealed != count or proof != digest):
                 raise ValueError("conflicting final result")
-            rows = self.journal._verified(indexed=True)
-            if len(rows) != count or final_digest(rows) != digest:
+            if _digest_bytes(self._audit(db)) != (count, digest):
                 raise ValueError("final proof does not match Journal")
             if not sealed:
                 db.execute("UPDATE service_state SET final_seq=?,final_digest=? WHERE id=1", (count, digest))

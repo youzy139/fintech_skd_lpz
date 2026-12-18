@@ -13,6 +13,8 @@ import uvicorn
 import websockets
 
 from .adaptive_batch import adaptive_group
+from .p4_kafka_batch import send_batch
+from .p4_merge import merged
 from .p4_partitioned import verify_quote
 from .preview_commit import _infer
 from .preview_result_service import create_app
@@ -86,13 +88,17 @@ def check_item(item, run, contract, seq, kind, source):
 
 class Stream:
     """One phase. Bounded admission, ordered per-run inference and mandatory Flink join."""
-    def __init__(self, client, service, lease, policy, quotes, samples, start, end, prefix, model, config):
+    def __init__(self, client, service, lease, policy, quotes, samples, start, end, prefix, model, config,
+                 *, lane=0, spool=None):
         self.client, self.run = client, client.run
         self.service, self.lease, self.policy = service, lease, policy
         self.quotes, self.samples, self.start, self.end = quotes, samples, start, end
         self.arrived, self.digest = prefix
         self.model = model
         self.config = config
+        self.spool = spool
+        self.offset_ms = config.interval_ms * lane / config.runs if config.stagger else 0
+        self.sends = self.commits = self.merged_commits = self.max_commit = 0
         self.timeout = config.seconds + 90
         self.pending = asyncio.Queue(32)
         self.predictions = asyncio.Queue(4)
@@ -103,22 +109,36 @@ class Stream:
         self.max_backlog = 0
         self.max_oldest_ms = 0
         self.raw = []
-        self.visible = []
+        self.visible = [] if spool is None else spool.visible
+        self.verified = asyncio.Queue(4)
 
     async def ingest(self, socket):
-        for i in range(self.start, self.end):
-            raw = await socket.receive_bytes()
-            quote = self.quotes[i]
-            if raw != _encode(quote):
-                raise ValueError("input differs from the planned run")
-            await self.client.offer(quote)
+        cursor = self.start
+        while cursor < self.end:
+            # Never wait for the next scheduled burst to complete a send group.
+            stop = min(cursor + self.config.kafka_batch, self.end,
+                       (cursor // self.config.burst + 1) * self.config.burst)
+            batch = []
+            for i in range(cursor, stop):
+                raw = await socket.receive_bytes()
+                quote = self.quotes[i]
+                if raw != _encode(quote):
+                    raise ValueError("input differs from the planned run")
+                batch.append(quote)
+            if self.config.kafka_batch == 1:
+                await self.client.offer(batch[0])
+            else:
+                await send_batch(self.client, batch)
+            self.sends += 1
             now = clock()
-            self.samples[i]["ack_ms"] = (now - self.samples[i]["sent"]) * 1000
-            await self.acknowledged.put(i)
+            for i in range(cursor, stop):
+                self.samples[i]["ack_ms"] = (now - self.samples[i]["sent"]) * 1000
+                await self.acknowledged.put(i)
+            cursor = stop
 
     async def send(self, socket, barrier):
         await barrier.wait()
-        origin = clock()
+        origin = clock() + self.offset_ms / 1000
         for i in range(self.start, self.end):
             due = clock()
             if not self.config.restore:
@@ -174,7 +194,7 @@ class Stream:
 
     async def capture(self, preview):
         part = self.client.outputs[0 if preview else 1]
-        values = []
+        values = [] if self.spool is None else (self.spool.preview if preview else self.spool.committed)
         for i in range(self.start, self.end):
             record = await self.client.next_record(part)
             now = clock()
@@ -185,7 +205,7 @@ class Stream:
             values.append(record.value)
         return values
 
-    async def commit(self):
+    async def check_batches(self):
         while (chunk := await self.predictions.get()) is not None:
             first, facts, computed = chunk
             for i, fact in enumerate(facts, first):
@@ -194,14 +214,35 @@ class Stream:
                 verify_features(window["features"], fact["features"])
                 fact.update(features=window["features"], kafka_partition=pos[0], kafka_offset=pos[1])
                 self.samples[i]["feature_compute_ms"] = window["compute_ns"] / 1e6
-            begin = clock()
-            added, started, durable = await self.service.lane.timed(
-                self.service.append_preview, self.lease.owner, self.lease.epoch, facts)
-            resumed = clock()
-            if added != len(facts):
-                raise ValueError("unexpected duplicate journal append")
-            for row in self.samples[first:first + added]:
+            checked = clock()
+            for row in self.samples[first:first + len(facts)]:
+                row["checked"] = checked
+            if self.config.merge_rows:
+                await self.verified.put(chunk)
+            else:
+                await self.write_group([chunk])
+        if self.config.merge_rows:
+            await self.verified.put(None)
+
+    async def commit(self):
+        async for group in merged(self.verified, self.config.merge_rows, self.config.merge_ms):
+            await self.write_group(group)
+
+    async def write_group(self, group):
+        facts = [fact for _, batch, _ in group for fact in batch]
+        begin = clock()
+        added, started, durable = await self.service.lane.timed(
+            self.service.append_preview, self.lease.owner, self.lease.epoch, facts)
+        resumed = clock()
+        if added != len(facts):
+            raise ValueError("unexpected duplicate journal append")
+        self.commits += 1
+        self.merged_commits += int(len(group) > 1)
+        self.max_commit = max(self.max_commit, added)
+        for first, batch, computed in group:
+            for row in self.samples[first:first + len(batch)]:
                 row.update(durable=durable, join_ms=(begin - computed) * 1000, journal_ms=(durable - started) * 1000,
+                           commit_rows=added, verified_wait_ms=(begin - row["checked"]) * 1000,
                            journal_queue_ms=(started - begin) * 1000, journal_resume_ms=(resumed - durable) * 1000,
                            durable_ms=(durable - row["sent"]) * 1000)
 
@@ -236,11 +277,35 @@ class Stream:
             self.max_oldest_ms = max(oldest, self.max_oldest_ms)
             trace.write(json.dumps(dict(at=now, sent=self.sent, visible=self.received,
                                         backlog=self.sent - self.received, oldest_ms=oldest,
-                                        model_queue=self.pending.qsize(), predictions=self.predictions.qsize())) + "\n")
+                                        model_queue=self.pending.qsize(), predictions=self.predictions.qsize(),
+                                        verified_queue=self.verified.qsize())) + "\n")
             try:
                 await asyncio.wait_for(done.wait(), 0.25)
             except TimeoutError:
                 continue
+
+    def finish_samples(self):
+        # Read only after all WebSocket and transaction callbacks have settled.
+        if self.spool is not None:
+            self.spool.verify_outputs()
+            if len(self.spool.preview) != self.end:
+                raise ValueError("missing spooled output")
+        for row in self.samples[self.start:self.end]:
+            row["websocket_ms"] = (row["visible"] - row["durable"]) * 1000
+            row["planned_to_visible_ms"] = row["schedule_lag_ms"] + row["input_to_visible_ms"]
+
+    def record_startup(self, stage):
+        # Use already captured timestamps, including the first real quote.
+        # Keep launch-to-visible separate from the input-to-visible latency.
+        stop = min(self.end, (self.start // self.config.burst + 1) * self.config.burst)
+        rows = self.samples[self.start:stop]
+        first = rows[0]
+        keys = ("ack_ms", "source_ms", "preview_ms", "queue_ms", "model_ms", "input_to_visible_ms")
+        burst = {key: distribution([row[key] for row in rows]) for key in keys}
+        burst.update(rows=len(rows), source_after_ack_ms=distribution(
+            [row["source_ms"] - row["ack_ms"] for row in rows]))
+        stage.update(first_visible_ms=(first["visible"] - stage["phase_start"]) * 1000,
+                     first_burst=burst)
 
     async def exchange(self, base, barrier, stage, trace):
         self.windows = asyncio.Queue(64)
@@ -250,21 +315,23 @@ class Stream:
                         connect(base, f"/ws/{self.run}?after={self.start}") as reader, asyncio.TaskGroup() as group):
                 group.create_task(self.observe(done, trace))
                 group.create_task(self.monitor_loop(done, stage))
-                for work in (self.source(), self.infer(), self.commit(), self.send(writer, barrier)):
+                for work in (self.source(), self.infer(), self.check_batches(), self.send(writer, barrier)):
                     group.create_task(work)
+                if self.config.merge_rows:
+                    group.create_task(self.commit())
                 preview = group.create_task(self.capture(True))
                 committed = group.create_task(self.capture(False))
                 await self.receive(reader)
                 done.set()
-            if preview.result() != committed.result():
-                raise ValueError("transactional Kafka output differs from preview")
-            # The socket can wake before the committing coroutine. Pair its actual
-            # receipt timestamp with the worker clock only after both have finished.
-            for row in self.samples[self.start:self.end]:
-                row["websocket_ms"] = (row["visible"] - row["durable"]) * 1000
-                row["planned_to_visible_ms"] = row["schedule_lag_ms"] + row["input_to_visible_ms"]
+            if self.spool is None:
+                if preview.result() != committed.result():
+                    raise ValueError("transactional Kafka output differs from preview")
+                self.finish_samples()
             self.raw = preview.result()
-            stage.update(matched=len(self.raw), scalar=self.model.fallback_count, backlog_max=self.max_backlog,
+            self.record_startup(stage)
+            stage.update(matched=self.end - self.start, scalar=self.model.fallback_count, backlog_max=self.max_backlog,
+                         ingress_groups=self.sends, commits=self.commits, merged_commits=self.merged_commits,
+                         largest_commit=self.max_commit, offset_ms=self.offset_ms,
                          backlog_final=self.sent - self.received, oldest_observed_ms=self.max_oldest_ms)
         except BaseException as exc:
             if self.failure:

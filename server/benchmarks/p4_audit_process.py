@@ -1,0 +1,187 @@
+"""One bounded, independent scalar verifier per isolated P4 run."""
+from __future__ import annotations
+
+from hashlib import sha256
+from itertools import tee
+import multiprocessing as mp
+import os
+from time import perf_counter as clock, process_time
+
+from .model_ipc import BatchChannel, make_slot
+from .preview_commit import _verify_prefix
+from .preview_model_process import _memory, _pack_bootstrap, _unpack_bootstrap
+from .preview_stream import _encode
+
+
+PAGE = 100
+_PAGE_TIMEOUT = 30
+
+
+def _worker(pipe, slot, bootstrap):
+    """Only a historical engine and checked pairs cross this private channel."""
+    with pipe:
+        reference, seed, expected = _unpack_bootstrap(bootstrap)
+        channel = BatchChannel(pipe, slot)
+        channel.send(("ready", os.getpid(), seed["run_id"], seed["day"], expected))
+        digest = sha256()
+        count = 0
+
+        def pairs():
+            nonlocal count
+            while (page := channel.recv()) is not None:
+                if not isinstance(page, list) or len(page) != min(PAGE, expected - count) or not page:
+                    raise ValueError("bad scalar audit page")
+                for quote, fact in page:
+                    if (type(quote["seq"]) is not int or quote["seq"] != count + 1
+                            or quote["run_id"] != seed["run_id"] or quote["day"] != seed["day"]):
+                        raise ValueError("bad scalar audit cursor")
+                    yield quote, fact
+                    # _verify_prefix advances both iterators only after checking
+                    # the prior pair. Never acknowledge unverified rows.
+                    if count:
+                        digest.update(b"\n")
+                    digest.update(_encode(fact))
+                    count += 1
+                channel.send(("checked", count))
+            if count != expected:
+                raise ValueError("incomplete scalar audit")
+
+        try:
+            # zip(strict=True) in _verify_prefix keeps these cursors in lockstep.
+            # One invocation retains the original source chain across pages.
+            quotes, facts = tee(pairs())
+            _verify_prefix(reference, seed, (q for q, _ in quotes), (f for _, f in facts))
+        except (KeyError, TypeError, ValueError) as exc:
+            channel.send(("failed", count, type(exc).__name__))
+            return
+        channel.send(("closed", count, digest.hexdigest(), process_time(), _memory()))
+
+
+class ScalarAudit:
+    """Single use. One 512 KiB shared slot, plus one page in the parent.
+
+    The parent can verify the next HTTP page while the child checks this one.
+    Only small framing notices use the pipe, one at a time, so waiting for
+    acknowledgement remains interruptible even when a child stalls.
+    """
+
+    def __init__(self, reference, seed, expected_count: int, cancelled=None):
+        if type(expected_count) is not int or expected_count <= 0 or seed["day"] != reference.day.isoformat():
+            raise ValueError("invalid scalar audit count or day")
+        if any(row["date"] >= seed["day"] for row in seed.get("history", ())):
+            raise ValueError("future scalar audit history")
+        ctx = mp.get_context("spawn")
+        self.parent, self.child = ctx.Pipe()
+        slot = make_slot(ctx, "shm")
+        self.channel = BatchChannel(self.parent, slot)
+        self.initial = (ctx, slot, reference, seed)
+        self.process = self.bootstrap = None
+        self.run, self.day = seed["run_id"], seed["day"]
+        self.expected, self.cancelled = expected_count, cancelled
+        self.page = []
+        self.sent = self.pages = 0
+        self.used = self.ready = self.finished = False
+
+    def _check(self):
+        if self.cancelled is not None and self.cancelled.is_set():
+            raise InterruptedError("scalar audit cancelled")
+
+    def _receive(self, timeout):
+        deadline = clock() + timeout
+        while True:
+            self._check()
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise TimeoutError("scalar audit timed out")
+            if self.parent.poll(min(0.05, remaining)):
+                reply = self.channel.recv()
+                if reply[0] == "failed":
+                    raise ValueError(f"scalar audit failed after {reply[1]} rows ({reply[2]})")
+                return reply
+            if self.process.exitcode is not None and not self.parent.poll():
+                raise EOFError("scalar audit exited before reply")
+
+    def __enter__(self):
+        if self.used:
+            raise RuntimeError("cannot reuse scalar audit")
+        self.used = True
+        self.started = clock()
+        try:
+            self._check()
+            ctx, slot, reference, seed = self.initial
+            self.initial = None
+            self.bootstrap = _pack_bootstrap(ctx, reference, seed, self.expected)
+            self.bootstrap_bytes = len(self.bootstrap[0])
+            self.process = ctx.Process(target=_worker, args=(self.child, slot, self.bootstrap),
+                                       daemon=True, name=f"audit-{self.run[:8]}")
+            self.process.start()
+            self.child.close()
+            if self._receive(45) != ("ready", self.process.pid, self.run, self.day, self.expected):
+                raise ValueError("invalid scalar audit handshake")
+            self.bootstrap = None
+            self.startup_ms = (clock() - self.started) * 1000
+            self.ready = True
+            return self
+        except BaseException:
+            self._close()
+            raise
+
+    def _ack(self):
+        if self.sent and self._receive(_PAGE_TIMEOUT) != ("checked", self.sent):
+            raise ValueError("invalid scalar audit acknowledgement")
+
+    def submit(self, quote, fact):
+        if not self.ready:
+            raise RuntimeError("scalar audit unavailable")
+        self.ready = False
+        self._check()
+        if self.sent >= self.expected:
+            raise ValueError("extra scalar audit row")
+        self.page.append((quote, fact))
+        if len(self.page) == PAGE or self.sent + len(self.page) == self.expected:
+            self._ack()
+            self.channel.send(self.page)
+            self.sent += len(self.page)
+            self.pages += 1
+            self.page.clear()
+        self.ready = True
+
+    def finish(self, expected_digest: str) -> dict:
+        if not self.ready:
+            raise RuntimeError("scalar audit unavailable")
+        self.ready = False
+        self._check()
+        if self.page or self.sent != self.expected:
+            raise ValueError("incomplete scalar audit")
+        self._ack()
+        self.channel.send(None)
+        kind, rows, digest, cpu, peak = self._receive(10)
+        if kind != "closed" or rows != self.expected or digest != expected_digest:
+            raise ValueError("scalar audit proof mismatch")
+        self.process.join(5)
+        self._check()
+        if self.process.exitcode != 0:
+            raise RuntimeError("scalar audit did not exit cleanly")
+        self.finished = True
+        return dict(pid=self.process.pid, exitcode=self.process.exitcode, rows=rows, digest=digest,
+                    cpu_s=cpu, peak_rss_kib=peak, startup_ms=self.startup_ms,
+                    elapsed_ms=(clock() - self.started) * 1000, pages=self.pages, bootstrap_bytes=self.bootstrap_bytes)
+
+    def _close(self):
+        self.ready = False
+        self.child.close()
+        self.parent.close()
+        if self.process is not None and self.process.pid is not None and self.process.is_alive():
+            self.process.terminate()
+            self.process.join(3)
+            if self.process.is_alive():
+                self.process.kill()
+                self.process.join(3)
+        if self.process is not None:
+            self.process.close()
+        self.bootstrap = None
+
+    def __exit__(self, exc_type, *_):
+        self._close()
+        if exc_type is None and not self.finished:
+            raise RuntimeError("scalar audit exited without proof")
