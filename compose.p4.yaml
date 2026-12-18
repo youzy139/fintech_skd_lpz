@@ -9,6 +9,9 @@ services:
       interval: 3s
       retries: 20
   driver:
+    # Eight lanes can bootstrap both the run and its resident model at once.
+    # tmpfs limit only, no new host mount or persistent storage.
+    shm_size: 256m
     entrypoint: ["python", "-m", "benchmarks.p4_realtime"]
     environment:
       MARKETLENS_GIT_REVISION: ${MARKETLENS_GIT_REVISION:?Supply the base Git revision}

@@ -1,5 +1,7 @@
 # 独立实时基准与结果订阅
 
+[每运行独立事件循环实验](p4-lane-isolation.md)用相同输入比较 2、4、8 路的共享和独立进程。可选 `--isolation process` 要求流式取证、独立审计、Journal 专属线程和常驻模型进程。
+
 最新[独立审计与容量测试](p4-audit-capacity.md)可用 `--storage stream --audit process` 隔离逐条复核。新建持续运行可用 `--prime` 在首批前读回已确认的 Kafka 种子。两项默认均不开启。
 
 后续[输入与提交实验](p4-ingress-pipeline.md)提供 `--kafka-batch`、`--stagger`、`--merge-rows`、`--merge-ms` 和 `--storage stream`。默认保留逐条回执、同时起步、单批提交与内存样本。

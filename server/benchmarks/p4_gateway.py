@@ -22,20 +22,48 @@ from .preview_stream import _encode
 from .realtime_features import distribution, verify_features
 
 
-def require_entry(headers):
-    if headers.get("X-MarketLens-Entry") != "p4-nginx-v1":
+_ENTRY = "http://gateway:8080"
+_LANES = tuple(f"{_ENTRY}/lane/{i}" for i in range(8))
+
+
+def lane_url(base: str, lane: int) -> str:
+    if base != _ENTRY or type(lane) is not int or not 0 <= lane < len(_LANES):
+        raise ValueError("expected the private Nginx entry and lane 0..7")
+    return _LANES[lane]
+
+
+def _lane(base: str) -> str | None:
+    if base == _ENTRY:
+        return None
+    if base not in _LANES:
+        raise ValueError("unknown private Nginx entry")
+    return base[-1]
+
+
+def require_entry(headers, lane=None):
+    def values(name):
+        if hasattr(headers, "get_all"):
+            return headers.get_all(name) or []
+        return [headers[name]] if name in headers else []
+
+    if values("X-MarketLens-Entry") != ["p4-nginx-v1"]:
         raise RuntimeError("expected private Nginx gateway")
+    if values("X-MarketLens-Lane") != ([] if lane is None else [lane]):
+        raise RuntimeError("wrong private Nginx lane")
 
 
 def page(base, run, kind, after=0):
+    lane = _lane(base)
     url = f"{base}/results/{run}?kind={kind}&after={after}&limit=100"
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=10) as response:
-        require_entry(response.headers)
+        require_entry(response.headers, lane)
         return json.load(response)
 
 
 @asynccontextmanager
-async def gateway(services, streams):
+async def gateway(services, streams, *, port=8001):
+    if type(port) is not int or not (port == 8001 or 8100 <= port <= 8107):
+        raise ValueError("expected a private driver port")
     # The read-only result app has no write endpoint. Only this isolated harness
     # accepts an exact, predeclared workload, once, on the internal network.
     app = create_app(services)
@@ -56,7 +84,7 @@ async def gateway(services, streams):
             stream.failure = exc
             await socket.close(1011)
 
-    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=8001, ws="websockets",
+    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, ws="websockets",
                                           access_log=False, log_level="warning", timeout_graceful_shutdown=5))
     task = asyncio.create_task(server.serve())
     try:
@@ -74,9 +102,10 @@ async def gateway(services, streams):
 
 @asynccontextmanager
 async def connect(base, path):
+    lane = _lane(base)
     async with websockets.connect("ws" + base[4:] + path, proxy=None, open_timeout=10,
                                   compression=None, max_queue=32, close_timeout=3) as socket:
-        require_entry(socket.response.headers)
+        require_entry(socket.response.headers, lane)
         yield socket
 
 

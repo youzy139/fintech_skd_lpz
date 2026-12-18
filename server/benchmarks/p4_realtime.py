@@ -22,6 +22,7 @@ from .adaptive_batch import AdaptiveBatchPolicy
 from .journal_lane import JournalLane
 from .p4_audit_process import ScalarAudit
 from .p4_gateway import Stream, check_item, connect, gateway, page
+from .p4_lane_process import archived_rows, run_processes
 from .p4_partitioned import Job, Partitioned, QuotePlan, workload
 from .p4_samples import SampleStore, streaming_summary
 from .p4_spool import Spool
@@ -334,16 +335,22 @@ async def execute(args, root, report):
         raise RuntimeError("need two free Flink slots per run")
     lanes = report["lanes"] = [{} for _ in days]
     plans = [plan(catalog, config, args, day, info) for day, info in zip(days, lanes)]
-    barriers = [asyncio.Barrier(len(days)) for _ in range(2)]
     report["ready_utc"] = utc()
     # Larger disk-backed audits can outlive the fixed allowance. Exchange and
     # broker deadlines stay unchanged; the extra time never counts as throughput.
     audit_budget = max(300, sum(l["planned"] for l in lanes) // 100) if args.storage == "stream" else 300
     report["audit_budget_s"] = audit_budget
-    async with gateway(services, streams), asyncio.timeout(args.seconds + audit_budget), asyncio.TaskGroup() as tasks:
-        for lane, (info, inputs) in enumerate(zip(lanes, plans)):
-            tasks.create_task(run_lane(args, root, info, services, streams, *inputs, barriers, lane))
-    groups = [info["samples"] for info in lanes]
+    if args.isolation == "process":
+        report["coordinator_pid"] = os.getpid()
+        async with asyncio.timeout(args.seconds + audit_budget):
+            await run_processes(args, root, lanes, plans)
+        groups = [archived_rows(root, info) for info in lanes]
+    else:
+        barriers = [asyncio.Barrier(len(days)) for _ in range(2)]
+        async with gateway(services, streams), asyncio.timeout(args.seconds + audit_budget), asyncio.TaskGroup() as tasks:
+            for lane, (info, inputs) in enumerate(zip(lanes, plans)):
+                tasks.create_task(run_lane(args, root, info, services, streams, *inputs, barriers, lane))
+        groups = [info["samples"] for info in lanes]
     report["summary"] = (streaming_summary(groups, STAGES, args.restore) if args.storage == "stream"
                          else summary(groups, args.restore))
     if not args.restore and not report["summary"]["sustained"]:
@@ -364,6 +371,8 @@ def options(argv=None):
     parser.add_argument("--merge-rows", type=int, default=0)
     parser.add_argument("--merge-ms", type=float, default=0)
     parser.add_argument("--storage", choices=["memory", "stream"], default="memory")
+    parser.add_argument("--isolation", choices=["shared", "process"], default="shared",
+                        help="per-run private gateway, event loop and clients (isolated benchmark only)")
     parser.add_argument("--audit", choices=["thread", "process"], default="thread",
                         help="independent per-run scalar verification process (stream storage only)")
     parser.add_argument("--prime", action="store_true",
@@ -374,6 +383,9 @@ def options(argv=None):
     parser.add_argument("--max-wait-ms", type=float, default=0)
     parser.add_argument("--restore", action="store_true", help="separate recovery probe, excluded from sustained tests")
     args = parser.parse_args(argv)
+    if args.isolation == "process" and (args.storage != "stream" or args.journal != "worker"
+                                       or args.model == "thread" or args.audit != "process"):
+        parser.error("process isolation requires stream storage, worker Journal, pipe/shm model and process audit")
     if args.restore and args.runs is not None:
         parser.error("recovery is a single, separate run")
     if args.audit == "process" and args.storage != "stream":
@@ -398,6 +410,11 @@ def archive_samples(root, report):
     sent = seen = 0
     failures = []
     for lane in report.get("lanes", []):
+        if "sample_archive" in lane:
+            # The isolated owner has already closed its temporary sample store.
+            sent += lane["sample_archive"]["sent"]
+            seen += lane["sample_archive"]["visible"]
+            continue
         samples = lane.get("samples", [])
         if not isinstance(samples, SampleStore):
             sent += sum("sent" in row for row in samples)

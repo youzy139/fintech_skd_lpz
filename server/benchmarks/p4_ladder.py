@@ -199,7 +199,7 @@ def _workers(lanes, model):
         if len(phases) != 1:
             return False
         worker = phases[0].get("model_worker", {})
-        if worker.get("mode", "thread") != model:
+        if not isinstance(worker, dict) or worker.get("mode", "thread") != model:
             return False
         if model == "thread":
             continue
@@ -247,6 +247,41 @@ def _auditors(lanes, audit, restore=False):
                for lane in lanes for phase in lane["phases"])
 
 
+def _lane_workers(report, lanes, isolation, model, *, restore=False):
+    """All roles use one PID namespace. A resumed lane retains its process,
+    but both model and audit processes must be fresh for each phase.
+    """
+    if isolation == "shared":
+        return "coordinator_pid" not in report and all("lane_worker" not in lane for lane in lanes)
+    coordinator = report.get("coordinator_pid")
+    if type(coordinator) is not int or coordinator <= 0 or (restore and len(lanes) != 1):
+        return False
+    pids = {coordinator}
+    for index, lane in enumerate(lanes):
+        worker = lane.get("lane_worker")
+        if (not isinstance(worker, dict)
+                or type(worker.get("port")) is not int or worker["port"] != 8100 + index
+                or not _number(worker.get("cpu_s")) or worker["cpu_s"] < 0
+                or type(worker.get("peak_rss_kib")) is not int or worker["peak_rss_kib"] <= 0):
+            return False
+        phases = lane.get("phases", [])
+        if len(phases) != (2 if restore else 1):
+            return False
+        processes = [worker]
+        for phase in phases:
+            inference = phase.get("model_worker")
+            if not isinstance(inference, dict) or inference.get("mode") != model:
+                return False
+            processes.extend((inference, phase.get("audit_worker")))
+        for process in processes:
+            if (not isinstance(process, dict) or type(process.get("pid")) is not int
+                    or process["pid"] <= 0 or process["pid"] in pids
+                    or type(process.get("exitcode")) is not int or process["exitcode"] != 0):
+                return False
+            pids.add(process["pid"])
+    return True
+
+
 def step(report, path=None):
     config, lanes = report["config"], report.get("lanes", [])
     journal = config.get("journal", "inline")
@@ -254,13 +289,21 @@ def step(report, path=None):
         raise ValueError("unknown Journal policy")
     audit = config.get("audit", "thread")
     prime = config.get("prime", False)
+    isolation = config.get("isolation", "shared")
+    model = config.get("model", "thread")
+    if isolation not in ("shared", "process") or isolation == "process" and (
+            config.get("storage") != "stream" or journal != "worker"
+            or model not in ("pipe", "shm") or audit != "process"):
+        raise ValueError("invalid lane isolation policy")
     if (audit not in ("thread", "process") or audit == "process" and config.get("storage") != "stream"
             or type(prime) is not bool or prime and config.get("restore")):
         raise ValueError("invalid audit or startup policy")
     if config.get("restore"):
-        return dict(status="excluded_recovery", journal=journal,
-                    complete=report.get("complete") is True and _auditors(lanes, audit, restore=True))
-    count, model = config.get("runs", 2), config.get("model", "thread")
+        return dict(status="excluded_recovery", journal=journal, isolation=isolation,
+                    complete=report.get("complete") is True and not report.get("error")
+                    and _lane_workers(report, lanes, isolation, model, restore=True)
+                    and _auditors(lanes, audit, restore=True))
+    count = config.get("runs", 2)
     if type(count) is not int or count not in (2, 4, 8):
         raise ValueError("expected 2, 4 or 8 runs")
     if model not in ("thread", "pipe", "shm"):
@@ -302,7 +345,7 @@ def step(report, path=None):
              and config.get("base_url") == "http://gateway:8080" and report.get("checkpoint_ms") == 5000
              and all(days) and days[0] != days[1] and days == days[:2] * (count // 2)
              and len({r["run"] for r in runs}) == count and all(r["run"] and not r["invalid"] for r in runs)
-             and _workers(lanes, model) and _auditors(lanes, audit)
+             and _lane_workers(report, lanes, isolation, model) and _workers(lanes, model) and _auditors(lanes, audit)
              and all(metrics[k] == report.get(k) for k in ("sent", "visible", "verified"))
              and report.get("failed_or_unverified") == report.get("error_rate") == 0)
     overlap = None
@@ -317,7 +360,7 @@ def step(report, path=None):
     status = "incomplete" if not valid else "overloaded" if not follows else "following"
     if not valid:
         metrics["first_60s_visible_per_s"] = None
-    return dict(status=status, config=config, journal=journal, model=model, run_count=count,
+    return dict(status=status, config=config, journal=journal, model=model, isolation=isolation, run_count=count,
                 overlap_s=overlap, target_per_s=target,
                 planned=sum(r["planned"] for r in runs),
                 visible_to_target=metrics["visible_per_s"] / target if metrics["visible_per_s"] is not None else None,
@@ -327,6 +370,7 @@ def step(report, path=None):
 _COMPARISONS = {"journal": "comparison", "model": "model_comparison", "repeat": "repeat_comparison",
                 "storage": "storage_comparison", "merge": "merge_comparison",
                 "audit": "audit_comparison", "prime": "prime_comparison",
+                "isolation": "isolation_comparison",
                 "kafka_batch": "kafka_batch_comparison", "stagger": "stagger_comparison"}
 
 
@@ -339,6 +383,7 @@ def _collect(groups, report, result):
     config.setdefault("stagger", False)
     config.setdefault("audit", "thread")
     config.setdefault("prime", False)
+    config.setdefault("isolation", "shared")
     config["merge"] = (config.pop("merge_rows", 0), float(config.pop("merge_ms", 0)))
     code, jar = report.get("code"), report.get("jar_sha256")
     provenance = code and all(map(_digest, code.values())) and _digest(jar)
