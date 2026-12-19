@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, closing
+import gc
 from hashlib import sha256
+from http.client import HTTPConnection
 import json
 from time import perf_counter as clock
 import urllib.request
@@ -54,9 +56,23 @@ def require_entry(headers, lane=None):
         raise RuntimeError("wrong private Nginx lane")
 
 
-def page(base, run, kind, after=0):
+def page_session(base):
+    _lane(base)
+    return closing(HTTPConnection("gateway", 8080, timeout=10))
+
+
+def page(base, run, kind, after=0, *, fast=False, session=None):
     lane = _lane(base)
     url = f"{base}/results/{run}?kind={kind}&after={after}&limit=100"
+    if fast:
+        url += "&compact=true"
+    if session is not None:
+        session.request("GET", url.removeprefix(_ENTRY))
+        with session.getresponse() as response:
+            require_entry(response.headers, lane)
+            if response.status != 200:
+                raise RuntimeError(f"result page returned HTTP {response.status}")
+            return json.load(response)
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=10) as response:
         require_entry(response.headers, lane)
         return json.load(response)
@@ -144,6 +160,9 @@ class Stream:
         self.ingress_failed = asyncio.Event()
         self.online_audit = None
         self.business = getattr(config, "business_commit", False)
+        self.provisional = getattr(config, "provisional", False)
+        self.early_received = start
+        self.unpaired = {}
         self.delivered = self.released = start
         self.sent = self.received = start
         self.max_backlog = 0
@@ -332,6 +351,8 @@ class Stream:
             checked = clock()
             for row in self.samples[first:first + len(facts)]:
                 row["checked"] = checked
+            if self.provisional:
+                self.service.provisional(facts)
             if self.config.merge_rows:
                 await self.verified.put(chunk)
             else:
@@ -340,7 +361,8 @@ class Stream:
             await self.verified.put(None)
 
     async def commit(self):
-        async for group in merged(self.verified, self.config.merge_rows, self.config.merge_ms, self.samples):
+        async for group in merged(self.verified, self.config.merge_rows, self.config.merge_ms, self.samples,
+                                  batch_limit=self.config.limit):
             await self.write_group(group)
 
     async def write_group(self, group):
@@ -376,16 +398,47 @@ class Stream:
             check_item(item, self.run, self.service.contract, i + 1, "PREVIEW", i + 1)
             row = self.samples[i]
             row.update(visible=now, input_to_visible_ms=(now - row["sent"]) * 1000)
-            self.visible.append(sha256(_encode(item["payload"])).digest())
+            digest = sha256(_encode(item["payload"])).digest()
+            self.visible.append(digest)
+            if self.provisional:
+                self.pair_preview(i, digest)
             self.received += 1
             if self.online_audit is not None:
                 self.online_audit.advance(self.received)
             self.release_received()
 
+    def pair_preview(self, i, digest):
+        if i in self.unpaired:
+            if self.unpaired.pop(i) != digest:
+                raise ValueError("provisional result differs from durable preview")
+        else:
+            self.unpaired[i] = digest
+
+    async def receive_provisional(self, socket):
+        for i in range(self.start, self.end):
+            raw = await socket.recv()
+            now = clock()
+            item = json.loads(raw)
+            check_item(item, self.run, self.service.contract, i + 1, "PROVISIONAL", i + 1)
+            if (item.get("durable") is not False or type(item.get("epoch")) is not int
+                    or item["epoch"] != self.lease.epoch):
+                raise ValueError("invalid provisional subscription")
+            self.pair_preview(i, sha256(_encode(item["payload"])).digest())
+            row = self.samples[i]
+            row.update(provisional_at=now, provisional_ms=(now - row["sent"]) * 1000)
+            self.early_received += 1
+            self.release_received()
+
     def release_received(self):
-        # Both subscriptions share the original 128-row bound.
+        # Keep raw arrival clocks. A COMMITTED received first is buffered until
+        # the earlier state is verified. All streams share one admission limit.
         end = min(self.received, self.delivered) if self.business else self.received
+        if self.provisional:
+            end = min(end, self.early_received)
         while self.released < end:
+            if self.business:
+                row = self.samples[self.released]
+                row["ordered_commit_ms"] = (clock() - row["sent"]) * 1000
             self.released += 1
             self.admission.release()
 
@@ -424,14 +477,35 @@ class Stream:
                                         backlog=self.sent - self.received, oldest_ms=oldest,
                                         model_queue=self.pending.qsize(), predictions=self.predictions.qsize(),
                                         verified_queue=self.verified.qsize(),
+                                        gc_collections=[g["collections"] for g in gc.get_stats()],
                                         audit_checked=self.online_audit.checked if self.online_audit else None)) + "\n")
             try:
                 await asyncio.wait_for(done.wait(), 0.25)
             except TimeoutError:
                 continue
 
+    async def observe_group(self, done, stage):
+        # A separate task keeps the 250 ms queue trace independent of Kafka RPC time.
+        samples = stage["input_group_lag"] = []
+        while not done.is_set():
+            started = clock()
+            try:
+                async with asyncio.timeout(3):
+                    lag = await self.client.group_lag()
+                samples.append(dict(at=started, lag=lag, rpc_ms=(clock() - started) * 1000))
+            except Exception as exc:
+                # No inference from missing telemetry. Never substitute a source
+                # read cursor or an old offset for a failed broker observation.
+                samples.append(dict(at=started, error=type(exc).__name__))
+            try:
+                await asyncio.wait_for(done.wait(), 1)
+            except TimeoutError:
+                continue
+
     def finish_samples(self):
         # Read only after all WebSocket and transaction callbacks have settled.
+        if self.provisional and (self.early_received != self.end or self.unpaired):
+            raise ValueError("incomplete provisional delivery")
         if self.spool is not None:
             self.spool.verify_outputs()
             if len(self.spool.preview) != self.end:
@@ -442,7 +516,11 @@ class Stream:
             if self.business:
                 if not row["sent"] <= row["durable"] <= row["committed_at"]:
                     raise ValueError("business delivery before commit")
+                if self.provisional and not row["checked"] <= row["provisional_at"]:
+                    raise ValueError("unverified provisional delivery")
                 elapsed = (row["committed_at"] - row["sent"]) * 1000
+                if row["ordered_commit_ms"] < max(elapsed, row["input_to_visible_ms"], row.get("provisional_ms", 0)):
+                    raise ValueError("out-of-order decision release")
                 row.update(committed_ms=elapsed, planned_to_committed_ms=elapsed + row["schedule_lag_ms"],
                            decision_write_ms=row["journal_ms"])
 
@@ -470,7 +548,13 @@ class Stream:
                     decisions = await sockets.enter_async_context(
                         connect(base, f"/ws/{self.run}?kind=COMMITTED&after={self.start}"))
                     delivery = group.create_task(self.receive_decisions(decisions))
+                if self.provisional:
+                    early = await sockets.enter_async_context(
+                        connect(base, f"/ws/{self.run}?kind=PROVISIONAL&after={self.start}"))
+                    early_delivery = group.create_task(self.receive_provisional(early))
                 group.create_task(self.observe(done, trace))
+                if self.business and not self.config.restore:
+                    group.create_task(self.observe_group(done, stage))
                 watchdog = group.create_task(self.watch_ingress())
                 group.create_task(self.monitor_loop(done, stage))
                 for work in (self.source(), self.infer(), self.check_batches(), self.send(writer, barrier)):
@@ -482,6 +566,8 @@ class Stream:
                 await self.receive(reader)
                 if self.business:
                     await delivery
+                if self.provisional:
+                    await early_delivery
                 watchdog.cancel()
                 done.set()
             if self.spool is None:

@@ -46,15 +46,39 @@ def _records(path, lane, n):
             raise ValueError("invalid sample length or digest")
 
 
-def _source_groups(records, phase, limit):
+def _delivery_clocks(row, worker, batch_limit):
+    if "direct_delivery" not in worker:
+        return
+    early = worker.get("provisional", False)
+    stages = ("ordered_commit_ms", "committed_at", "committed_ms")
+    if early:
+        stages += ("provisional_at", "provisional_ms", "checked")
+    _validate(row, stages, row["seq"], batch_limit)
+    if early:
+        elapsed = (row["provisional_at"] - row["sent"]) * 1000
+        if (not row["sent"] <= row["checked"] <= row["durable"]
+                or row["provisional_at"] < row["checked"]
+                or not isclose(row["provisional_ms"], elapsed, abs_tol=1e-5)):
+            raise ValueError("invalid provisional clock")
+    elif "provisional_ms" in row or "provisional_at" in row:
+        raise ValueError("unexpected provisional sample")
+    if row["ordered_commit_ms"] < max(row["committed_ms"], row["input_to_visible_ms"], row.get("provisional_ms", 0)):
+        raise ValueError("invalid ordered decision clock")
+
+
+def _source_groups(records, phase, limit, batch_limit=8):
     remaining = groups = peak = 0
+    worker = phase.get("model_worker", {})
+    prove_batches = batch_limit > 8 or "batch_limit" in worker
+    pending = batches = 0
     for row in records:
+        _delivery_clocks(row, phase.get("decision_worker", {}), batch_limit)
         size = row.get("source_rows", 1)
         if type(size) is not int or not 1 <= size <= limit:
             raise ValueError("invalid source batch")
         if "source_pipeline" in phase:
             keys = ("source_take_ms", "source_verify_ms", "source_fetch_ms", "source_put_ms")
-            _validate(row, (*keys, "ack_ms", "source_ms", "queue_ms"), row["seq"])
+            _validate(row, (*keys, "ack_ms", "source_ms", "queue_ms"), row["seq"], batch_limit)
             taken, verified, fetch, put = (row[k] for k in keys)
             if (min(taken, verified, fetch, put) < 0 or fetch > verified + 1e-5
                     or taken + 1e-5 < row["ack_ms"] or taken + verified > row["source_ms"] + 1e-5
@@ -76,7 +100,18 @@ def _source_groups(records, phase, limit):
         if size != expected:
             raise ValueError("inconsistent source group")
         remaining -= 1
+        # A restored phase starts a fresh worker. No request may straddle
+        # the cursor cut, even when a line has an otherwise valid digest.
+        if prove_batches:
+            if not pending:
+                pending = batch = row["batch"]
+                batches += 1
+            if type(pending) is not int or not 1 <= pending <= batch_limit or row["batch"] != batch:
+                raise ValueError("inconsistent model request")
+            pending -= 1
         yield row
+    if prove_batches and (pending or type(worker.get("batches")) is not int or batches != worker["batches"]):
+        raise ValueError("model request count differs from archive")
     actual = phase.get("source_groups"), phase.get("source_peak")
     if (remaining or limit == 1 and actual != (None, None)
             or limit > 1 and (any(type(x) is not int for x in actual) or actual != (groups, peak))):
@@ -90,6 +125,7 @@ def _rows(path, lane, config, index, n):
     offsets = Counter()
     phase = lane["phases"][0]
     merged = config.get("merge_rows", 0)
+    batch_limit = config.get("limit", 8)
     send_groups = ceil(burst / config.get("kafka_batch", 1)) * (n // burst)
     shift = interval * index / config.get("runs", 2) if config.get("stagger") else 0
     if phase.get("ingress_groups") != send_groups or phase.get("offset_ms") != shift:
@@ -99,14 +135,13 @@ def _rows(path, lane, config, index, n):
         if type(peak) is not int or not 1 <= peak <= min(send_groups, config["kafka_inflight"]):
             raise ValueError("inconsistent Kafka pipeline depth")
     commit_end = batch_end = commits = merged_commits = largest = 0
-    previous = last_commit = None
-    source = _source_groups(_records(path, lane, n), phase, config.get("source_batch", 1))
+    previous = last_commit = last_release = last_early = None
+    source = _source_groups(_records(path, lane, n), phase, config.get("source_batch", 1), batch_limit)
     for i, row in enumerate(source):
-        _validate(row, _STAGES, i + 1)
+        _validate(row, _STAGES, i + 1, batch_limit)
         sent, durable, visible = row["sent"], row["durable"], row["visible"]
         lag, latency = row["schedule_lag_ms"], row["input_to_visible_ms"]
-        if (row["batch"] > config.get("limit", 8)
-                or min(row[k] for k in _STAGES) < 0 or latency < 0
+        if (min(row[k] for k in _STAGES) < 0 or latency < 0
                 or previous and any(a < b for a, b in zip((sent, durable, visible), previous))
                 or not row["ack_ms"] <= row["source_ms"] <= row["durable_ms"]
                 or row["preview_ms"] > row["durable_ms"]
@@ -120,7 +155,7 @@ def _rows(path, lane, config, index, n):
         if "commits" not in phase or "commit_rows" not in row:
             raise ValueError("missing commit metadata")
         size = row["commit_rows"]
-        if type(size) is not int or not 1 <= size <= (merged or 8):
+        if type(size) is not int or not 1 <= size <= (merged or batch_limit):
             raise ValueError("invalid commit size")
         if i == commit_end:
             commits += 1
@@ -143,10 +178,10 @@ def _rows(path, lane, config, index, n):
         if type(p) is not int or not 0 <= p < 256 or type(row["offset"]) is not int or row["offset"] != offsets[p] + 1:
             raise ValueError("invalid sample offset")
         offsets[p] += 1
-        decision = planned_decision = None
+        decision = planned_decision = ordered = provisional = None
         if config.get("business_commit"):
             fields = ("committed_at", "committed_ms", "planned_to_committed_ms", "decision_write_ms")
-            _validate(row, fields, i + 1)
+            _validate(row, fields, i + 1, batch_limit)
             at, decision, planned_decision, write = (row[k] for k in fields)
             if (at < durable or last_commit is not None and at < last_commit
                     or not isclose(decision, (at - sent) * 1000, abs_tol=1e-5)
@@ -154,11 +189,24 @@ def _rows(path, lane, config, index, n):
                     or write != row["journal_ms"] or at > phase["seal_start"]):
                 raise ValueError("invalid COMMITTED clock")
             last_commit = at
+            if "direct_delivery" in config:
+                if "direct_delivery" not in phase["decision_worker"]:
+                    raise ValueError("missing delivery policy")
+                ordered = row["ordered_commit_ms"]
+                release = sent + ordered / 1000
+                if (release > phase["seal_start"] or last_release is not None and release < last_release - 1e-8):
+                    raise ValueError("invalid release sequence")
+                last_release = release
+                if config.get("provisional"):
+                    provisional = row["provisional_ms"]
+                    if last_early is not None and row["provisional_at"] < last_early:
+                        raise ValueError("invalid provisional sequence")
+                    last_early = row["provisional_at"]
         elif "committed_at" in row or "committed_ms" in row:
             raise ValueError("unexpected business decision")
         yield (index, sent, visible, latency, latency + lag, lag,
                lag if i < width else None, lag if i >= n - width else None, lag if i >= tail else None,
-               decision, planned_decision)
+               decision, planned_decision, ordered, provisional)
     if commits and (commit_end != n or phase["commits"] != commits or phase["merged_commits"] != merged_commits
                     or phase["largest_commit"] != largest):
         raise ValueError("commit totals differ from samples")
@@ -212,7 +260,7 @@ def _stats(db, burst, verified, lane=None):
     return metrics, schedule, (first, last)
 
 
-def recovery_decisions(path, lanes, source_batch=1):
+def recovery_decisions(path, lanes, source_batch=1, batch_limit=8):
     """Check the two durable cursors, including the duplicate before the Savepoint."""
     try:
         lane, = lanes
@@ -223,11 +271,11 @@ def recovery_decisions(path, lanes, source_batch=1):
         positions = [0] * 7
         def restored_rows():
             with closing(_records(Path(path), lane, n)) as source:
-                yield from _source_groups(islice(source, n // 2), first, source_batch)
-                yield from _source_groups(source, second, source_batch)
+                yield from _source_groups(islice(source, n // 2), first, source_batch, batch_limit)
+                yield from _source_groups(source, second, source_batch, batch_limit)
         for i, row in enumerate(restored_rows()):
             _validate(row, ("committed_at", "committed_ms", "planned_to_committed_ms", "decision_write_ms",
-                            "schedule_lag_ms", "journal_ms"), i + 1)
+                            "schedule_lag_ms", "journal_ms"), i + 1, batch_limit)
             part = row["partition"]
             if i == 0:
                 duplicate = part
@@ -250,14 +298,17 @@ def recovery_decisions(path, lanes, source_batch=1):
         return False
 
 
-def _decisions(db, lanes):
+def _decisions(db, lanes, column="decision"):
+    if column not in ("decision", "ordered", "provisional"):
+        raise ValueError("unknown subscription metric")
+
     def metrics(index=None):
         where, args = ("1", ()) if index is None else ("lane=?", (index,))
         n, first, last, slow = db.execute(
-            f"SELECT count(*),min(sent),max(sent+decision/1000.0),sum(decision>=100) FROM samples WHERE {where}",
+            f"SELECT count(*),min(sent),max(sent+{column}/1000.0),sum({column}>=100) FROM samples WHERE {where}",
             args).fetchone()
-        p50, p95, p99 = _quantiles(db, where, args, "decision", n, (.5, .95, .99))
-        planned, = _quantiles(db, where, args, "planned_decision", n)
+        p50, p95, p99 = _quantiles(db, where, args, column, n, (.5, .95, .99))
+        planned, = _quantiles(db, where, args, "planned_decision" if column == "decision" else column + "+lag", n)
         return dict(rows=n, p50_ms=p50, p95_ms=p95, p99_ms=p99, planned_p95_ms=planned,
                     slow=slow, received_per_s=n / (last - first))
 
@@ -280,7 +331,8 @@ def stream_metrics(path, report, *, windows=None):
         raise ValueError("stream report exceeds the driver limits")
     audited, bounds = [], []
     with closing(_scratch()) as db:
-        db.execute("CREATE TABLE samples(lane,sent,visible,latency,planned,lag,early,late,tail,decision,planned_decision)")
+        db.execute("CREATE TABLE samples(lane,sent,visible,latency,planned,lag,early,late,tail,"
+                   "decision,planned_decision,ordered,provisional)")
         db.execute("CREATE INDEX by_lane ON samples(lane)")
         for index, lane in enumerate(lanes):
             reasons = []
@@ -291,7 +343,7 @@ def stream_metrics(path, report, *, windows=None):
                         and lane["phases"][0]["send_epoch"] != lanes[0]["phases"][0]["send_epoch"]):
                     raise ValueError("independent lanes do not share a common schedule")
                 with db:
-                    db.executemany("INSERT INTO samples VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    db.executemany("INSERT INTO samples VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                    _rows(path, lane, config, index, n))
             except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, OverflowError, RecursionError):
                 reasons.append("sample_archive")
@@ -306,6 +358,10 @@ def stream_metrics(path, report, *, windows=None):
         metrics, schedule, (first, _) = _stats(db, config["burst"] * len(lanes), verified)
         if config.get("business_commit") and lanes and verified == n * len(lanes):
             metrics["business_committed"] = _decisions(db, lanes)
+            if "direct_delivery" in config:
+                metrics["ordered_commit"] = _decisions(db, lanes, "ordered")
+            if config.get("provisional"):
+                metrics["provisional"] = _decisions(db, lanes, "provisional")
         if windows is not None:
             metrics.update(windows(first, db.execute("SELECT sent,visible,latency,planned FROM samples")))
     return audited, metrics, schedule, bounds

@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 from math import ceil, isclose, isfinite
 from pathlib import Path
 import re
 
 if __package__:
+    from .adaptive_batch import validate_p4_policy
     from .p4_audit_trace import verify_trace
 else:
+    from adaptive_batch import validate_p4_policy
     from p4_audit_trace import verify_trace
 
 
@@ -184,10 +186,36 @@ def _startup(phase, prime, first):
         return not any(key in phase for key in ("seed_prime_offsets", "seed_prime_ms", "seed_prime_at"))
     offsets = phase.get("seed_prime_offsets")
     started, ready, elapsed = (phase.get(k) for k in ("phase_start", "seed_prime_at", "seed_prime_ms"))
-    return (isinstance(offsets, dict) and offsets.keys() == phase["partition_quotes"].keys()
+    # A pre-Savepoint prefix has no window seal, but still has seven seed receipts.
+    parts = phase.get("partition_quotes", {str(i): 0 for i in range(7)})
+    return (isinstance(offsets, dict) and offsets.keys() == parts.keys()
             and all(type(v) is int and v == 1 for v in offsets.values())
             and all(_number(x) for x in (started, ready, elapsed, first))
             and started <= ready <= first and 0 <= elapsed <= (ready - started) * 1000 + 1e-5)
+
+
+def _warmup_proof(phase, enabled):
+    worker = phase.get("model_worker", {})
+    if not isinstance(worker, dict) or worker.get("warmup_enabled", False) is not enabled:
+        return False
+    if not enabled:
+        return (not any(k.startswith("seed_ready_") for k in phase)
+                and not any(k.startswith("warmup_") and k != "warmup_enabled" for k in worker))
+    batches, collections = worker.get("warmup_batches"), worker.get("warmup_gc_collections")
+    cost, cpu, startup = (worker.get(k) for k in ("warmup_ms", "warmup_cpu_s", "startup_ms"))
+    prime, ready, send = (phase.get(k) for k in ("seed_prime_at", "seed_ready_at", "send_epoch"))
+    elapsed, polls, offsets = (phase.get(k) for k in ("seed_ready_ms", "seed_ready_polls", "seed_ready_offsets"))
+    return (batches == [8, 16] and all(type(n) is int for n in batches)
+            and type(worker.get("warmup_fit_reused")) is bool
+            and isinstance(collections, list) and len(collections) == 3
+            and all(type(n) is int and n >= 0 for n in collections)
+            and all(_number(n) and n >= 0 for n in (cost, cpu, startup, prime, ready, elapsed, send))
+            and _startup(phase, True, ready)
+            and 0 < cost <= startup <= (prime - phase["phase_start"]) * 1000 + 1e-5
+            and ready <= send and elapsed <= (ready - prime) * 1000 + 1e-5
+            and type(polls) is int and polls > 0
+            and offsets == {str(i): 1 for i in range(7)} == phase["seed_prime_offsets"]
+            and all(type(n) is int for n in offsets.values()))
 
 
 def _finish_lane(lane, config, metrics, schedule, reasons, first):
@@ -216,7 +244,7 @@ def _finish_lane(lane, config, metrics, schedule, reasons, first):
                 follows=follows, latency_ok=not reasons and metrics["p95_ms"] < TARGET_MS, invalid=reasons)
 
 
-def _workers(lanes, model):
+def _workers(lanes, model, batch_limit=8):
     """Do not credit parallelism based solely on a requested process count."""
     pids = set()
     for lane in lanes:
@@ -232,7 +260,7 @@ def _workers(lanes, model):
         if (type(pid) is not int or pid <= 0 or pid in pids or worker.get("exitcode") != 0
                 or any(type(worker.get(k)) is not int or worker[k] <= 0
                        for k in ("input_bytes", "result_bytes", "batches"))
-                or not ceil(lane["planned"] / 8) <= worker["batches"] <= lane["planned"]):
+                or not ceil(lane["planned"] / batch_limit) <= worker["batches"] <= lane["planned"]):
             return False
         pids.add(pid)
     return True
@@ -274,7 +302,61 @@ def _incremental_proof(phase, worker, replayed, prefix, tail_ms):
             and 0 < final_http <= recheck and max(live, drain) + recheck <= total + 1e-5)
 
 
-def _auditors(lanes, audit, restore=False, *, incremental=False, path=None):
+def _write_profile(proof):
+    timings = proof.get("write_profile")
+    if not isinstance(timings, dict) or set(timings) != {
+            "sqlite_begin_ms", "journal_outbox_full_ms", "outbox_ms", "full_commit_ms"}:
+        return False
+    for stats in timings.values():
+        if (not isinstance(stats, dict) or type(stats.get("n")) is not int or stats["n"] != proof["groups"]
+                or not all(_number(stats.get(k)) for k in ("mean", "p50", "p95", "p99", "max"))
+                or not 0 <= stats["p50"] <= stats["p95"] <= stats["p99"] <= stats["max"]
+                or not 0 <= stats["mean"] <= stats["max"] + 1e-6):
+            return False
+    return True
+
+
+def _seal_proof(path, lane, phase, *, prefix, restored):
+    """Bind the cumulative page manifest to the checked trace and business offsets."""
+    seal, worker, audit = phase.get("seal_pipeline"), phase["decision_worker"], phase["incremental"]
+    if (not isinstance(seal, dict) or not _write_profile(worker)
+            or worker.get("seal_mode") not in (("unsealed",) if prefix else ("incremental", "rescan"))
+            or any(type(seal.get(k)) is not int or seal[k] != audit[k] for k in ("rows", "pages"))
+            or seal.get("digest") != audit["digest"]):
+        return False
+    http = [seal.get(k) for k in ("preview_http_ms", "committed_http_ms", "receipt_check_ms")]
+    if (not all(_number(v) and v > 0 for v in http)
+            or not isclose(sum(http), phase["http_audit_ms"], abs_tol=1e-5)):
+        return False
+    counts, offsets = seal.get("partition_counts"), seal.get("partition_offsets")
+    if not all(isinstance(values, list) and len(values) == 7
+               and all(type(n) is int and n >= 0 for n in values) for values in (counts, offsets)):
+        return False
+    try:
+        # verify_trace already checked identity, regular file, epoch, every
+        # page and the final scalar digest. Bind the exact receipt bytes too.
+        with (path.parent / audit["progress_file"]).open("rb") as trace:
+            if seal.get("manifest_sha256") != file_digest(trace, "sha256").hexdigest():
+                return False
+        expected = last = worker["positions"]
+        if restored:
+            # Only recovery probes (<=256 rows) have a physical duplicate.
+            # It advances the broker, but is never a business observation.
+            if __package__:
+                from .p4_stream_ladder import _records
+            else:
+                from p4_stream_ladder import _records
+            expected, last = [0] * 7, [0] * 7
+            for sample in _records(path, lane, audit["rows"]):
+                part = sample["partition"]
+                expected[part] += 1
+                last[part] = sample["offset"]
+        return counts == expected and offsets == last and sum(counts) == audit["rows"]
+    except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError):
+        return False
+
+
+def _auditors(lanes, audit, restore=False, *, incremental=False, path=None, seal_pipeline=False):
     if not incremental and any("incremental" in phase for lane in lanes for phase in lane.get("phases", [])):
         return False
     if audit == "thread":
@@ -311,6 +393,8 @@ def _auditors(lanes, audit, restore=False, *, incremental=False, path=None):
                     return False
                 if not verify_trace(Path(path).parent, lane, phase) or i and phase["epoch"] <= phases[i - 1]["epoch"]:
                     return False
+                if seal_pipeline and not _seal_proof(Path(path), lane, phase, prefix=prefix, restored=bool(i)):
+                    return False
             pids.add(pid)
     return all(phase.get("model_worker", {}).get("pid") not in pids
                for lane in lanes for phase in lane["phases"])
@@ -322,6 +406,15 @@ def _lane_workers(report, lanes, isolation, model, *, restore=False):
     """
     config = report["config"]
     business, vector = config.get("business_commit", False), config.get("vector", False)
+    for lane in lanes:
+        for i, phase in enumerate(lane.get("phases", [])):
+            warm = config.get("warmup", False) and i == 0
+            if not _warmup_proof(phase, warm) or restore and not warm and not _startup(phase, False, None):
+                return False
+            writer = phase.get("decision_worker", {})
+            if not config.get("seal_pipeline") and ("seal_pipeline" in phase or isinstance(writer, dict)
+                                                    and ("write_profile" in writer or "seal_mode" in writer)):
+                return False
     if isolation == "shared":
         return "coordinator_pid" not in report and all("lane_worker" not in lane for lane in lanes)
     coordinator = report.get("coordinator_pid")
@@ -344,6 +437,10 @@ def _lane_workers(report, lanes, isolation, model, *, restore=False):
             if (not isinstance(inference, dict) or inference.get("mode") != model
                     or inference.get("vector", False) is not vector or ("decision_worker" in phase) != business):
                 return False
+            batch_limit = config.get("limit", 8)
+            if ("batch_limit" in inference or batch_limit > 8) and (
+                    type(inference.get("batch_limit")) is not int or inference["batch_limit"] != batch_limit):
+                return False
             cache = config.get("audit_cache", False)
             audit = phase.get("audit_worker")
             pacing = phase.get("incremental", {})
@@ -363,6 +460,8 @@ def _lane_workers(report, lanes, isolation, model, *, restore=False):
                 n = lane.get("planned")
                 if (not isinstance(proof, dict) or type(n) is not int or n <= 0
                         or proof.get("split_delivery", False) is not config.get("split_delivery", False)
+                        or proof.get("direct_delivery", False) is not config.get("direct_delivery", False)
+                        or proof.get("provisional", False) is not config.get("provisional", False)
                         or any(type(proof.get(k)) is not int for k in ("rows", "restored_rows", "epoch", "groups"))
                         or proof["groups"] != phase.get("commits") or proof["groups"] < 1
                         or proof["epoch"] != phase.get("epoch") or proof["epoch"] < 1
@@ -377,6 +476,15 @@ def _lane_workers(report, lanes, isolation, model, *, restore=False):
                         or not restore and dict(enumerate(proof["positions"])) != {
                             int(p): v for p, v in phase["partition_quotes"].items()}):
                     return False
+                if config.get("direct_delivery"):
+                    counts = proof.get("delivery_rows")
+                    keys = {"PREVIEW", "COMMITTED", "sqlite"}
+                    rows = proof["rows"] - proof["restored_rows"]
+                    if (not isinstance(counts, dict) or set(counts) != keys
+                            or any(type(x) is not int or x < 0 for x in counts.values())
+                            or max(counts["PREVIEW"], counts["COMMITTED"]) > rows
+                            or sum(counts.values()) != 2 * rows):
+                        return False
                 processes.append(proof)
             processes.extend((inference, phase.get("audit_worker")))
         for process in processes:
@@ -410,10 +518,12 @@ def step(report, path=None):
             or config.get("source_pipeline") and (limit <= 1 or config.get("fetch") != "drain")
             or config.get("audit_delta") and not config.get("audit_cache")
             or config.get("audit_cache") and not incremental
-            or config.get("split_delivery") and not config.get("business_commit")):
+            or config.get("split_delivery") and not config.get("business_commit")
+            or config.get("direct_delivery") and not config.get("split_delivery")
+            or config.get("provisional") and not config.get("direct_delivery")):
         raise ValueError("incompatible isolated pipeline")
-    for mode in ("vector", "business_commit", "audit_cache", "split_delivery",
-                 "source_pipeline", "audit_delta"):
+    for mode in ("vector", "business_commit", "audit_cache", "split_delivery", "warmup", "seal_pipeline",
+                 "source_pipeline", "audit_delta", "direct_delivery", "provisional"):
         enabled = config.get(mode, False)
         if type(enabled) is not bool or enabled and isolation != "process":
             raise ValueError("experimental writers and models require isolated processes")
@@ -430,6 +540,14 @@ def step(report, path=None):
     if (type(depth) is not int or depth not in (1, 2, 4)
             or depth > 1 and (type(config.get("kafka_batch")) is not int or not 2 <= config["kafka_batch"] <= 32)):
         raise ValueError("invalid Kafka pipeline depth")
+    policy = validate_p4_policy(config)
+    batch_limit = policy.max_batch_size
+    if config.get("warmup") and (batch_limit != 16 or policy.max_wait_ms != 0
+                                 or not (prime or config.get("restore") is True)):
+        raise ValueError("warmup requires limit 16, zero batch wait and prime or recovery")
+    sealed = config.get("seal_pipeline", False)
+    if sealed and not (incremental and config.get("business_commit")):
+        raise ValueError("seal pipeline requires incremental audit and business commitment")
     if config.get("restore"):
         if __package__:
             from .p4_stream_ladder import recovery_decisions
@@ -438,8 +556,8 @@ def step(report, path=None):
         return dict(status="excluded_recovery", journal=journal, isolation=isolation,
                     complete=report.get("complete") is True and not report.get("error")
                     and _lane_workers(report, lanes, isolation, model, restore=True)
-                    and (not config.get("business_commit") or recovery_decisions(path, lanes, limit))
-                    and _auditors(lanes, audit, restore=True, incremental=incremental, path=path))
+                    and (not config.get("business_commit") or recovery_decisions(path, lanes, limit, batch_limit))
+                    and _auditors(lanes, audit, restore=True, incremental=incremental, path=path, seal_pipeline=sealed))
     count = config.get("runs", 2)
     if type(count) is not int or count not in (2, 4, 8):
         raise ValueError("expected 2, 4 or 8 runs")
@@ -482,8 +600,8 @@ def step(report, path=None):
              and config.get("base_url") == "http://gateway:8080" and report.get("checkpoint_ms") == 5000
              and all(days) and days[0] != days[1] and days == days[:2] * (count // 2)
              and len({r["run"] for r in runs}) == count and all(r["run"] and not r["invalid"] for r in runs)
-             and _lane_workers(report, lanes, isolation, model) and _workers(lanes, model)
-             and _auditors(lanes, audit, incremental=incremental, path=path)
+             and _lane_workers(report, lanes, isolation, model) and _workers(lanes, model, batch_limit)
+             and _auditors(lanes, audit, incremental=incremental, path=path, seal_pipeline=sealed)
              and all(metrics[k] == report.get(k) for k in ("sent", "visible", "verified"))
              and report.get("failed_or_unverified") == report.get("error_rate") == 0)
     overlap = final_window = None
@@ -506,6 +624,8 @@ def step(report, path=None):
     if not valid:
         metrics["first_60s_visible_per_s"] = None
         metrics.pop("business_committed", None)
+        metrics.pop("ordered_commit", None)
+        metrics.pop("provisional", None)
     return dict(status=status, config=config, journal=journal, model=model, isolation=isolation, run_count=count,
                 overlap_s=overlap, target_per_s=target, final_window=final_window,
                 planned=sum(r["planned"] for r in runs),
@@ -513,7 +633,10 @@ def step(report, path=None):
                 follows=follows, latency_ok=latency_ok, error=report.get("error"), runs=runs, **metrics, **schedule)
 
 
-_COMPARISONS = {"source_pipeline": "source_pipeline_comparison", "audit_delta": "audit_delta_comparison",
+_COMPARISONS = {"limit": "limit_comparison", "max_wait_ms": "max_wait_ms_comparison",
+                "warmup": "warmup_comparison", "seal_pipeline": "seal_pipeline_comparison",
+                "direct_delivery": "direct_delivery_comparison", "provisional": "provisional_comparison",
+                "source_pipeline": "source_pipeline_comparison", "audit_delta": "audit_delta_comparison",
                 "audit_cache": "audit_cache_comparison", "source_batch": "source_batch_comparison",
                 "split_delivery": "split_delivery_comparison", "journal": "comparison", "model": "model_comparison", "repeat": "repeat_comparison",
                 "business_commit": "business_commit_comparison", "vector": "vector_comparison",
@@ -529,6 +652,8 @@ def _collect(groups, report, result):
     # at a time, keeping load, parallelism, history and input identical.
     config = dict(result["config"], journal=result["journal"], model=result["model"], runs=result["run_count"])
     config.setdefault("storage", "memory")
+    config.setdefault("limit", 8)
+    config.setdefault("max_wait_ms", 0)
     config.setdefault("business_commit", False)
     config.setdefault("vector", False)
     config.setdefault("source_batch", 1)
@@ -538,17 +663,25 @@ def _collect(groups, report, result):
     config.pop("audit_adaptive", None)
     config.setdefault("audit_cache", False)
     config.setdefault("split_delivery", False)
+    config.setdefault("direct_delivery", False)
+    config.setdefault("provisional", False)
     config.setdefault("kafka_batch", 1)
     config.setdefault("kafka_inflight", 1)
     config.setdefault("stagger", False)
     config.setdefault("audit", "thread")
     config["incremental_audit"] = (config.get("incremental_audit", False), config.pop("audit_stride", 1))
     config.setdefault("prime", False)
+    config.setdefault("warmup", False)
+    config.setdefault("seal_pipeline", False)
     config.setdefault("isolation", "shared")
     config["merge"] = (config.pop("merge_rows", 0), float(config.pop("merge_ms", 0)))
     code, jar = report.get("code"), report.get("jar_sha256")
     provenance = code and all(map(_digest, code.values())) and _digest(jar)
     for run, lane in zip(result["runs"], report["lanes"], strict=True):
+        if config["seal_pipeline"] and lane["phases"][0]["decision_worker"]["seal_mode"] == "rescan":
+            for field in _COMPARISONS.values():
+                run[field] = "excluded_rescan"
+            continue
         digest = lane.get("result_sha256")
         if not provenance or not _digest(digest):
             for field in _COMPARISONS.values():

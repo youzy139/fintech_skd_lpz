@@ -7,6 +7,7 @@ from collections import Counter
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, closing
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 from hashlib import sha256
 import json
 import os
@@ -18,7 +19,7 @@ from uuid import uuid4
 
 from app.services.replay import ReplayDataCatalog
 from market_core.ingestion.assets import AssetRepository
-from .adaptive_batch import AdaptiveBatchPolicy
+from .adaptive_batch import P4_BATCH_SIZES, validate_p4_policy
 from .journal_lane import JournalLane
 from .p4_audit_process import ScalarAudit
 from .p4_commit_process import authority
@@ -152,12 +153,17 @@ def input_digest(quotes):
 
 
 def audit_stream(base, service, spool, reference, seed, quotes, end, stage, cancelled=None, audit="thread",
-                 online_proof=None):
+                 online_proof=None, seal_pipeline=False, root=None):
     """Check every source, subscriber, page and scalar decision with one live HTTP page."""
     if ("incremental" in stage) != (online_proof is not None) or online_proof is not None and audit != "process":
         raise ValueError("missing or unexpected incremental audit")
     if len(spool.visible) != end or len(spool.positions) != end:
         raise ValueError("missing streaming proofs")
+    if seal_pipeline:
+        if online_proof is None:
+            raise ValueError("sealed snapshot requires incremental audit")
+        from .p4_seal import reconcile
+        return reconcile(base, service, spool, seed, end, stage, cancelled, online_proof, root)
     run = seed["run_id"]
     full, business = sha256(), sha256()
     last, count = None, 0
@@ -246,7 +252,7 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
     client = Partitioned(seed, args.buffer_ms)
     samples = info["samples"] = (SampleStore(len(quotes)) if args.storage == "stream"
                                  else [dict(seq=q["seq"]) for q in quotes])
-    policy = AdaptiveBatchPolicy(args.limit, args.max_wait_ms)
+    policy = validate_p4_policy(vars(args))
     cuts = (0, len(quotes) // 2, len(quotes)) if args.restore else (0, len(quotes))
     reference = deepcopy(engine)
     previous = None
@@ -262,6 +268,8 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
             info["phases"].append(stage)
             begin = clock()
             decision = (dict(seed=seed, plan=quotes, start=start, end=end, stage=stage,
+                             direct_delivery=args.direct_delivery, provisional=args.provisional,
+                             seal_pipeline=args.seal_pipeline,
                              duplicate_at=len(quotes) // 2 if args.restore else None)
                         if args.business_commit else None)
             async with (writer(path, run, contract, services, not start,
@@ -277,10 +285,13 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                 if args.incremental_audit:
                     auditor = IncrementalAudit(root, args.base_url, contract, reference, seed, quotes,
                                                start, end, stage, stride=args.audit_stride, lane=lane, runs=args.runs,
-                                               audit_cache=args.audit_cache, delta=args.audit_delta)
+                                               audit_cache=args.audit_cache, delta=args.audit_delta,
+                                               seal_pipeline=args.seal_pipeline)
                     online = await resources.enter_async_context(auditor.running())
                 async with client.phase(stage, previous):
-                    async with resident(args.model, engine, prefix[0], run, start + 1, stage, vector=args.vector) as model:
+                    async with resident(args.model, engine, prefix[0], run, start + 1, stage,
+                                        vector=args.vector, batch_limit=args.limit,
+                                        warmup=args.warmup and not start) as model:
                         if not start:
                             sending_seed = clock()
                             await client.initialize(seed)
@@ -293,8 +304,11 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                         # Do not charge slower job/worker startup to another lane's socket timeout.
                         await barriers[phase].wait()
                         async with client.fetching(args.fetch):
-                            if args.prime and not start:
+                            if (args.prime or args.warmup) and not start:
                                 await client.prime(stage)
+                            if args.warmup and not start:
+                                await client.wait_seed_commit(stage)
+                                await asyncio.to_thread(warm_readers, args.base_url, run, stage)
                             await stream.exchange(args.base_url, barriers[phase], stage, trace)
                             # Empty partitions have no quote to trigger a read of their seed.
                             await client.verify_source()
@@ -326,7 +340,7 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                     proof = await online.drain() if online is not None else None
                     digest, business, last = await _settled(
                         audit_stream, args.base_url, service, spool, reference, seed, quotes, end, stage,
-                        cancelled, args.audit, proof, interrupt=cancelled.set)
+                        cancelled, args.audit, proof, args.seal_pipeline, root, interrupt=cancelled.set)
                     if end == len(quotes):
                         # Start the atomic recheck with a freshly renewed lease. Expiry
                         # during verification still rolls back the whole finalization.
@@ -362,7 +376,17 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
     if spool is None:
         info["summary"] = summary([samples], args.restore)
     else:
-        info["summary"] = await _settled(streaming_summary, [samples], STAGES, args.restore)
+        info["summary"] = await _settled(partial(streaming_summary, batch_limit=args.limit),
+                                         [samples], STAGES, args.restore)
+
+
+def warm_readers(base, run, stage):
+    """Exercise both read-only projections through Nginx without inserting a fact."""
+    before = clock()
+    for kind in ("PREVIEW", "COMMITTED"):
+        if page(base, run, kind) != dict(items=[], next_cursor=0, done=True):
+            raise ValueError("expected an empty business stream before admission")
+    stage["reader_warmup_ms"] = (clock() - before) * 1000
 
 
 def plan(catalog, config, args, day, info):
@@ -407,7 +431,11 @@ async def execute(args, root, report):
                 tasks.create_task(run_lane(args, root, info, services, streams, *inputs, barriers, lane))
         groups = [info["samples"] for info in lanes]
     stages = STAGES + (("committed_ms", "planned_to_committed_ms", "decision_write_ms") if args.business_commit else ())
-    report["summary"] = (streaming_summary(groups, stages, args.restore) if args.storage == "stream"
+    if args.business_commit:
+        stages += ("ordered_commit_ms",)
+    if args.provisional:
+        stages += ("provisional_ms",)
+    report["summary"] = (streaming_summary(groups, stages, args.restore, batch_limit=args.limit) if args.storage == "stream"
                          else summary(groups, args.restore))
     if not args.restore and not report["summary"]["sustained"]:
         raise RuntimeError("less than 60 seconds of overlapping inputs")
@@ -445,15 +473,36 @@ def options(argv=None):
     parser.add_argument("--audit-delta", action="store_true", help="update changed scalar columns per revision")
     parser.add_argument("--source-batch", type=int, default=1, help="read up to 32 already confirmed inputs")
     parser.add_argument("--split-delivery", action="store_true", help="dedicated reader for settled business writes")
+    parser.add_argument("--direct-delivery", action="store_true",
+                        help="serve the acknowledged outbox tail to both live subscriptions")
+    parser.add_argument("--provisional", action="store_true",
+                        help="additional non-durable, non-resumable model/Flink subscription")
     parser.add_argument("--vector", action="store_true", help="isolated vectorized model experiment")
     parser.add_argument("--prime", action="store_true",
                         help="verify Kafka partition seeds before admitting the first real burst")
+    parser.add_argument("--warmup", action="store_true",
+                        help="exercise a private model copy and wait for the Flink seed offsets before admission")
+    parser.add_argument("--seal-pipeline", action="store_true",
+                        help="pipeline the final HTTP reconciliation and validate the writer's running digest")
     parser.add_argument("--model", choices=["thread", "pipe", "shm"], default="thread")
     parser.add_argument("--runs", type=int, choices=[2, 4, 8], help="paired workload, default 2")
-    parser.add_argument("--limit", type=int, choices=[1, 2, 4, 8], default=8)
+    parser.add_argument("--limit", type=int, choices=P4_BATCH_SIZES, default=8)
     parser.add_argument("--max-wait-ms", type=float, default=0)
     parser.add_argument("--restore", action="store_true", help="separate recovery probe, excluded from sustained tests")
     args = parser.parse_args(argv)
+    try:
+        validate_p4_policy(vars(args))
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.direct_delivery and not args.split_delivery:
+        parser.error("--direct-delivery requires --split-delivery")
+    if args.provisional and not args.direct_delivery:
+        parser.error("--provisional requires --direct-delivery")
+    if args.warmup and not (args.vector and args.limit == 16 and args.max_wait_ms == 0
+                            and args.business_commit and (args.prime or args.restore)):
+        parser.error("--warmup requires vector business commits, limit 16, no batching delay and --prime or --restore")
+    if args.seal_pipeline and not (args.incremental_audit and args.business_commit):
+        parser.error("--seal-pipeline requires --incremental-audit and --business-commit")
     if (args.business_commit or args.vector) and args.isolation != "process":
         parser.error("business commit and vector trials require --isolation process")
     if args.source_pipeline and (args.fetch != "drain" or args.source_batch <= 1):
@@ -494,7 +543,7 @@ def options(argv=None):
     return args
 
 
-def archive_samples(root, report):
+def archive_samples(root, report, *, batch_limit=8):
     sent = seen = 0
     failures = []
     for lane in report.get("lanes", []):
@@ -511,7 +560,7 @@ def archive_samples(root, report):
         del lane["samples"]
         try:
             path = root / (lane["run"] + ".samples.jsonl")
-            archive = samples.archive(path, STAGES, complete=report["complete"])
+            archive = samples.archive(path, STAGES, complete=report["complete"], batch_limit=batch_limit)
             lane["sample_archive"] = archive
             sent += archive["sent"]
             seen += archive["visible"]
@@ -552,7 +601,7 @@ def main():
         raise
     finally:
         lanes = report.get("lanes", [])
-        sent, seen, failures = archive_samples(root, report)
+        sent, seen, failures = archive_samples(root, report, batch_limit=args.limit)
         verified = sum(lane.get("verified", 0) for lane in lanes)
         unknown = any(lane.get("unknown_counts") for lane in lanes)
         report.update(finished=utc(), driver_cpu_s=process_time() - cpu,

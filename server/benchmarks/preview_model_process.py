@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from copy import deepcopy
+import gc
 from hashlib import sha256
+from math import isfinite
 import multiprocessing as mp
 from multiprocessing.connection import wait
 import os
 import pickle
 from time import perf_counter as clock, process_time
 
+from .adaptive_batch import P4_BATCH_SIZES
 from .model_ipc import BatchChannel, make_slot
 from .preview_batch import BatchPreview
 from .preview_commit import _infer
@@ -64,9 +68,10 @@ async def _settled(function, *args, interrupt=None):
         raise
 
 
-def _validate(inputs, run, day, first):
-    if not 1 <= len(inputs) <= 8:
-        raise ValueError("expected 1..8 quotes")
+def _validate(inputs, run, day, first, batch_limit=8):
+    if (type(batch_limit) is not int or batch_limit not in P4_BATCH_SIZES
+            or not 1 <= len(inputs) <= batch_limit):
+        raise ValueError("quote count exceeds the model batch policy or is empty")
     for i, (q, digest, _) in enumerate(inputs, first):
         if ((q["run_id"], q["day"], q["seq"]) != (run, day, i)
                 or type(q["seq"]) is not int or len(digest) != 64):
@@ -80,21 +85,69 @@ def _check_reply(inputs, facts):
             raise ValueError("model reply differs from acknowledged quotes")
 
 
-def _worker(connection, slot, bootstrap, vector=False):
+_WARM_BATCHES = (8, 16)
+
+
+def _warm_vector(engine):
+    """Exercise both shapes before ready, with no access to the live quotes or cursor."""
+    from .preview_vector import VectorPreview
+
+    before, cpu, collections = clock(), process_time(), gc.get_stats()
+    # Prepare a scheduled refit from closed days only. No state ever flows
+    # back from the synthetic session. _DayModel checks the live training
+    # frame for exact equality before serving its private fitted estimators.
+    base, live = engine._base, engine._model
+    count = len(base.features)
+    reuse = count >= live.minimum_history and (base.model_session.fitted is None
+                                              or (count - live.minimum_history) % live.refit_interval == 0)
+    if reuse:
+        history = base.features.tail(live.training_window)
+        if history.index.max().date() >= engine.day:
+            raise ValueError("model warmup used an unexpected training prefix")
+        if live._train is None:
+            live._fit(history)
+    trial = VectorPreview(deepcopy(engine), batch_limit=16)
+    prices = [(code, float(base._closes[-1][i])) for i, code in enumerate(base._codes)
+              if base._closes and all(isfinite(row[i]) and row[i] > 0 for row in base._closes)]
+    if not prices:
+        raise ValueError("model warmup requires a complete historical price series")
+    arrived, run, day = {}, "warmup", engine.day.isoformat()
+    seq = 1
+    for size in _WARM_BATCHES:
+        group = []
+        for _ in range(size):
+            revision, pos = divmod(seq - 1, len(prices))
+            code, close = prices[pos]
+            quote = dict(run_id=run, day=day, seq=seq, code=code, revision=revision + 1,
+                         value=close * (1 + (-1 if seq % 2 else 1) * seq / 10000))
+            group.append((quote, sha256(f"warmup-{seq}".encode()).hexdigest(), 0.))
+            seq += 1
+        facts, _, _ = _infer(trial, arrived, group)
+        _check_reply(group, facts)
+    if trial._session is None:
+        raise ValueError("model warmup did not exercise vector inference")
+    return dict(warmup_batches=list(_WARM_BATCHES), warmup_ms=(clock() - before) * 1000,
+                warmup_cpu_s=process_time() - cpu, warmup_fit_reused=reuse,
+                warmup_gc_collections=[new["collections"] - old["collections"]
+                                       for old, new in zip(collections, gc.get_stats(), strict=True)])
+
+
+def _worker(connection, slot, bootstrap, vector=False, batch_limit=8, warmup=False):
     with connection:
         engine, arrived, run, cursor = _unpack_bootstrap(bootstrap)
         channel = BatchChannel(connection, slot)
+        stats = _warm_vector(engine) if warmup else None
         if vector:
             from .preview_vector import VectorPreview
-            model = VectorPreview(engine)
+            model = VectorPreview(engine, batch_limit=batch_limit)
         else:
             model = BatchPreview(engine)
         day = engine.day.isoformat()
-        channel.send(("ready", os.getpid(), run, day, cursor))
+        channel.send(("ready", os.getpid(), run, day, cursor, batch_limit, stats))
         started = process_time()
         output_bytes = 0
         while (inputs := channel.recv()) is not None:
-            _validate(inputs, run, day, cursor)
+            _validate(inputs, run, day, cursor, batch_limit)
             result = _infer(model, arrived, inputs)
             cursor += len(inputs)
             output_bytes += channel.send((*result, model.fallback_count))
@@ -114,6 +167,7 @@ class Resident:
         self.process = self.bootstrap = None
         self.run, self.day, self.cursor = run, engine.day.isoformat(), cursor
         self.metrics = metrics
+        self.batch_limit = metrics["batch_limit"]
         self.metrics.update(mode=mode, batches=0, input_bytes=0)
         self.ready = False
         self.fallback_count = 0
@@ -124,7 +178,9 @@ class Resident:
             self.initial = None
             self.bootstrap = _pack_bootstrap(ctx, engine, arrived, self.run, self.cursor)
             self.metrics["bootstrap_bytes"] = len(self.bootstrap[0])
-            self.process = ctx.Process(target=_worker, args=(self.child, slot, self.bootstrap, self.metrics.get("vector", False)),
+            self.process = ctx.Process(target=_worker, args=(self.child, slot, self.bootstrap,
+                                                            self.metrics.get("vector", False), self.batch_limit,
+                                                            self.metrics["warmup_enabled"]),
                                        daemon=True, name=f"preview-{self.run[:8]}")
             self.process.start()
         finally:
@@ -143,8 +199,15 @@ class Resident:
         self.metrics["pid"] = self.process.pid
         async with asyncio.timeout(45):
             reply = await _settled(self._handshake, interrupt=self.process.kill)
-        if reply != ("ready", self.process.pid, self.run, self.day, self.cursor):
+        if reply[:-1] != ("ready", self.process.pid, self.run, self.day, self.cursor, self.batch_limit):
             raise ValueError("wrong worker handshake")
+        stats = reply[-1]
+        if self.metrics["warmup_enabled"]:
+            if not isinstance(stats, dict) or stats.get("warmup_batches") != list(_WARM_BATCHES):
+                raise ValueError("model warmup not confirmed")
+            self.metrics.update(stats)
+        elif stats is not None:
+            raise ValueError("unexpected model warmup")
         self.bootstrap = None
         self.metrics["startup_ms"] = (clock() - before) * 1000
         self.ready = True
@@ -157,7 +220,7 @@ class Resident:
         if not self.ready:
             raise RuntimeError("model unavailable or busy")
         self.ready = False
-        _validate(inputs, self.run, self.day, self.cursor)
+        _validate(inputs, self.run, self.day, self.cursor, self.batch_limit)
         async with asyncio.timeout(15):
             size, (facts, begin, end, self.fallback_count) = await _settled(
                 self._exchange, inputs, interrupt=self.process.kill)
@@ -199,8 +262,13 @@ class Resident:
 
 
 @asynccontextmanager
-async def resident(mode, engine, arrived, run, first, stage, *, vector=False):
-    metrics = stage["model_worker"] = {"mode": mode}
+async def resident(mode, engine, arrived, run, first, stage, *, vector=False, batch_limit=8, warmup=False):
+    if (type(batch_limit) is not int or batch_limit not in P4_BATCH_SIZES
+            or batch_limit > 8 and not vector):
+        raise ValueError("invalid model batch limit or missing vector mode")
+    if type(warmup) is not bool or warmup and (not vector or batch_limit != 16):
+        raise ValueError("model warmup requires vector mode and a batch limit of 16")
+    metrics = stage["model_worker"] = {"mode": mode, "warmup_enabled": warmup}
     if vector:
         if mode == "thread":
             raise ValueError("vector mode requires a separate model process")
@@ -208,6 +276,7 @@ async def resident(mode, engine, arrived, run, first, stage, *, vector=False):
     if mode == "thread":
         yield BatchPreview(engine)
         return
+    metrics["batch_limit"] = batch_limit
     worker = Resident(mode, engine, arrived, run, first, metrics)
     try:
         await worker.start()

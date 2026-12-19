@@ -12,6 +12,7 @@ from time import time_ns
 from typing import AsyncIterator, Iterable, Literal
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 
 from app.core.observability import RequestMetrics, build_request_middleware, install_error_handlers
 from .journal_lane import JournalLane
@@ -331,14 +332,20 @@ def create_app(services: dict[str, PreviewResultService]) -> FastAPI:
 
     @app.get("/results/{run}")
     async def results(run: str, kind: Literal["PREVIEW", "COMMITTED", "FINAL"] = "PREVIEW",
-                      after: int = Query(0, ge=0), limit: int = Query(64, ge=1, le=100)):
+                      after: int = Query(0, ge=0), limit: int = Query(64, ge=1, le=100), compact: bool = False):
         service = services.get(run)
         if not service or service.run != run:
             raise HTTPException(404, "未找到该实时运行")
         try:
             if service.lane is not None:
-                return await service.lane.read(service.read, after=after, limit=limit, kind=kind)
-            return service.read(after=after, limit=limit, kind=kind)
+                result = await service.lane.read(service.read, after=after, limit=limit, kind=kind)
+            else:
+                result = service.read(after=after, limit=limit, kind=kind)
+            if compact:
+                # Durable payloads are already JSON values. Avoid a second recursive
+                # dataclass conversion without changing pagination or the projection.
+                return JSONResponse(dict(items=result.items, next_cursor=result.next_cursor, done=result.done))
+            return result
         except InvalidCursor:
             raise HTTPException(422, "结果游标超出当前范围") from None
         except (ValueError, RuntimeError, sqlite3.Error, asyncio.QueueFull):

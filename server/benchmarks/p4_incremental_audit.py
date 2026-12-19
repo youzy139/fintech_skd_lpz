@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, ExitStack
 from hashlib import sha256
 import os
 from threading import Condition, Event
 from time import perf_counter as clock
 
 from .p4_audit_process import PAGE, ScalarAudit
-from .p4_gateway import check_item, page
+from .p4_gateway import check_item, page, page_session
 from .preview_model_process import _settled
 from .preview_result_service import final_digest
 from .preview_stream import _encode
@@ -45,7 +45,7 @@ class IncrementalAudit:
     """
 
     def __init__(self, root, base, contract, reference, seed, quotes, start, end, stage,
-                 *, stride=1, lane=0, runs=1, audit_cache=False, delta=False):
+                 *, stride=1, lane=0, runs=1, audit_cache=False, delta=False, seal_pipeline=False):
         if not 0 <= start < end <= len(quotes):
             raise ValueError("invalid incremental audit range")
         if (any(type(value) is not int for value in (stride, lane, runs))
@@ -56,6 +56,7 @@ class IncrementalAudit:
         if type(delta) is not bool or delta and not audit_cache:
             raise ValueError("invalid audit policy")
         self.audit_cache, self.delta = audit_cache, delta
+        self.seal_pipeline = seal_pipeline
         self.stride, self.lane, self.runs = stride, lane, runs
         self.waiting_for = None
         self.run = seed["run_id"]
@@ -91,7 +92,7 @@ class IncrementalAudit:
             self.cancelled.set()
             self.changed.notify_all()
 
-    def _next_page(self, after, stop, process):
+    def _next_page(self, after, stop, process, resources=None):
         with self.changed:
             self.waiting_for = release_at(after, self.end, self.stride, self.lane, self.runs)
             while self.visible < self.waiting_for and not self.cancelled.is_set():
@@ -103,7 +104,14 @@ class IncrementalAudit:
                 raise InterruptedError("online audit cancelled")
             visible = self.visible
         before = clock()
-        result = page(self.base, self.run, "PREVIEW", after)
+        if self.seal_pipeline and visible == self.end and resources is not None:
+            # Only reuse the connection during contiguous drain. Online
+            # requests can be separated by an arbitrarily long idle period.
+            if self._session is None:
+                self._session = resources.enter_context(page_session(self.base))
+            result = page(self.base, self.run, "PREVIEW", after, fast=True, session=self._session)
+        else:
+            result = page(self.base, self.run, "PREVIEW", after)
         self.info["online_http_ms"] += (clock() - before) * 1000
         # done is relative to this live snapshot. It may change before the
         # next page. The entire cursor sequence is rechecked after the barrier.
@@ -115,14 +123,15 @@ class IncrementalAudit:
 
     def _work(self, loop, ready):
         digest = sha256()
-        with self.path.open("xb") as trace, ScalarAudit(
+        self._session = None
+        with ExitStack() as resources, self.path.open("xb") as trace, ScalarAudit(
                 self.reference, self.seed, self.end, self.cancelled,
                 **({"cached": True} if self.audit_cache else {}),
                 **({"incremental": True} if self.delta else {})) as worker:
             loop.call_soon_threadsafe(ready.set)
             for after in range(0, self.end, PAGE):
                 stop = min(after + PAGE, self.end)
-                for index, item in enumerate(self._next_page(after, stop, worker.process), after):
+                for index, item in enumerate(self._next_page(after, stop, worker.process, resources), after):
                     check_item(item, self.run, self.contract, index + 1, "PREVIEW", index + 1)
                     fact = item["payload"]
                     if index:

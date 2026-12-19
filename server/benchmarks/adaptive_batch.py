@@ -10,6 +10,7 @@ from typing import TypeVar
 
 
 ALLOWED_BATCH_SIZES = (1, 2, 4, 8)
+P4_BATCH_SIZES = (*ALLOWED_BATCH_SIZES, 16, 32)
 DEFAULT_MAX_WAIT_MS = 0.0
 T = TypeVar("T")
 
@@ -26,10 +27,11 @@ class AdaptiveBatchPolicy:
 
     max_batch_size: int = 8
     max_wait_ms: float = DEFAULT_MAX_WAIT_MS
+    allowed_sizes = ALLOWED_BATCH_SIZES
 
     def __post_init__(self) -> None:
-        if type(self.max_batch_size) is not int or self.max_batch_size not in ALLOWED_BATCH_SIZES:
-            raise ValueError("max batch size must be one of 1, 2, 4 or 8")
+        if type(self.max_batch_size) is not int or self.max_batch_size not in self.allowed_sizes:
+            raise ValueError(f"max batch size must be one of {self.allowed_sizes}")
         if (type(self.max_wait_ms) not in (int, float) or self.max_wait_ms < 0
                 or not isfinite(self.max_wait_ms)):
             raise ValueError("max wait must be finite and non-negative")
@@ -42,6 +44,28 @@ class AdaptiveBatchPolicy:
         if type(queued) is not int or queued < 0:
             raise ValueError("queued must be a non-negative integer")
         return "direct" if queued == 0 or self.max_batch_size == 1 else "burst"
+
+
+@dataclass(frozen=True)
+class P4BatchPolicy(AdaptiveBatchPolicy):
+    """Drain up to one full 32-row source inbox, using the same head deadline."""
+
+    allowed_sizes = P4_BATCH_SIZES
+
+
+def validate_p4_policy(config: dict) -> P4BatchPolicy:
+    """Keep the live driver and offline proof on the same dispatch contract."""
+    policy = P4BatchPolicy(config.get("limit", 8), config.get("max_wait_ms", 0))
+    if policy.max_wait_ms > 10:
+        raise ValueError("expected at most 10 ms model wait")
+    if policy.max_batch_size > 8:
+        merge = config.get("merge_rows", 0)
+        if (config.get("isolation") != "process"
+                or not all(config.get(k) is True for k in ("source_pipeline", "vector", "business_commit"))
+                or type(merge) is not int or not policy.max_batch_size <= merge <= 64):
+            raise ValueError("large model batches require isolated source, vector and business commit "
+                             "with a Journal group at least as large as the batch")
+    return policy
 
 
 def choose_batch_size(queued: int, policy: AdaptiveBatchPolicy) -> tuple[int, str]:

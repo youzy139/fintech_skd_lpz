@@ -143,6 +143,42 @@ class Partitioned:
         if split:
             self.source_consumer = await reader(self.inputs)
 
+    @property
+    def input_group(self):
+        return "marketlens-flink-partitioned-" + self.run
+
+    async def wait_seed_commit(self, stage):
+        """Admit a fresh run only once a normal Flink checkpoint covers all seeds."""
+        target = dict.fromkeys(self.parts, 1)
+        if not target or self.targets != target or self.read != target or self.positions:
+            raise ValueError("expected verified seeds only")
+        start = clock()
+        attempts = 0
+        async with asyncio.timeout(35):
+            while True:
+                attempts += 1
+                try:
+                    offsets = await self.admin.list_consumer_group_offsets(self.input_group)
+                except GroupCoordinatorNotAvailableError:
+                    offsets = {}
+                current = {tp.partition: offsets[tp].offset for tp in self.inputs if tp in offsets}
+                if self.targets != target or self.positions or any(v > 1 for v in current.values()):
+                    raise ValueError("input advanced before admission")
+                if current == target:
+                    break
+                await asyncio.sleep(0.25)
+        ready = clock()
+        stage.update(seed_ready_ms=(ready - start) * 1000, seed_ready_at=ready,
+                     seed_ready_offsets=current, seed_ready_polls=attempts)
+
+    async def group_lag(self):
+        """Committed group lag, not an estimate of the source operator queue."""
+        offsets = await self.admin.list_consumer_group_offsets(self.input_group)
+        reader = self.source_consumer if self.source_consumer is not None else self.consumer
+        ends = await reader.end_offsets(self.inputs)
+        return [ends[tp] - offsets[tp].offset if tp in offsets and offsets[tp].offset >= 0 else None
+                for tp in self.inputs]
+
     async def barrier(self, stage):
         async def offsets(group):
             for attempt in range(6):

@@ -9,9 +9,11 @@ from copy import copy
 from datetime import date
 from hashlib import sha256
 import json
+from time import perf_counter as clock
 
 from .asset_ticks import partition_for
 from .p4_partitioned import verify_quote
+from .preview_journal import _hex
 from .preview_result_service import InvalidCursor, PreviewResultService, ResultPage
 from .preview_stream import _encode
 from .realtime_features import verify_features
@@ -82,9 +84,48 @@ def verify_window(raw, quote, fact):
         raise ValueError("business features differ from Flink")
 
 
+class _Manifest:
+    """Private to one writer connection. Never a recovery credential."""
+
+    def __init__(self):
+        self.digest = sha256()
+        self.count = 0
+        self.chain = None
+
+    def insert(self, raw, chain):
+        if self.count:
+            self.digest.update(b"\n")
+        self.digest.update(raw)
+        self.count += 1
+        self.chain = chain
+
+    @staticmethod
+    def versions(db):
+        # data_version can be compared only on the same connection. It
+        # excludes our own commits, so also fence local DML and schema changes.
+        return tuple(db.execute(f"PRAGMA {name}").fetchone()[0] for name in (
+            "data_version", "schema_version", "temp.schema_version"))
+
+    def bind(self, db, chain):
+        self.chain = chain
+        self.changes = db.total_changes
+        self.versions_at_open = self.versions(db)
+
+    def pending(self):
+        manifest = copy(self)
+        manifest.digest = self.digest.copy()
+        return manifest
+
+    def unchanged(self, db):
+        return db.total_changes == self.changes and self.versions_at_open == self.versions(db)
+
+
 class DecisionLedger(PreviewResultService):
-    def __init__(self, journal, contract, seed, plan, *, create, duplicate_at=None):
+    def __init__(self, journal, contract, seed, plan, *, create, duplicate_at=None, seal_pipeline=False):
         self.seed, self.plan, self.duplicate_at = seed, plan, duplicate_at
+        self.manifest = _Manifest() if seal_pipeline else None
+        self.seal_mode = "unsealed"
+        journal.measure_writes = seal_pipeline
         if create:
             with journal._transaction(write=True) as db:
                 if journal._progress()[0] or journal._managed(db):
@@ -99,6 +140,7 @@ class DecisionLedger(PreviewResultService):
 
     def _audit(self, db, **kwargs):
         cursor = Cursor(self.seed, self.plan, self.duplicate_at)
+        restoring = self.manifest is not None and not hasattr(self.manifest, "changes")
         receipts = db.execute("SELECT * FROM decision_outbox ORDER BY seq")
         last_term, current = 0, self._state(db)[1]
         for raw in super()._audit(db, **kwargs):
@@ -109,10 +151,26 @@ class DecisionLedger(PreviewResultService):
                     or receipt != _receipt(self.run, self.contract, fact, receipt[2])):
                 raise ValueError("invalid decision outbox prefix")
             last_term = receipt[2]
+            if restoring:
+                self.manifest.insert(raw, None)
             yield raw
         if next(receipts, None) is not None:
             raise ValueError("unexpected decision outbox tail")
         self.cursor = cursor
+        if restoring:
+            self.manifest.bind(db, self.journal._progress(takeover=True)[2])
+
+    def acquire(self, owner, *, now_ms=None):
+        lease = super().acquire(owner, now_ms=now_ms)
+        if self.manifest is not None:
+            self.manifest.changes += 2  # progress owner and service_state
+        return lease
+
+    def renew(self, owner, epoch, *, now_ms=None):
+        lease = super().renew(owner, epoch, now_ms=now_ms)
+        if self.manifest is not None:
+            self.manifest.changes += 1
+        return lease
 
     def append_preview(self, *args, **kwargs):
         raise RuntimeError("business writes require a verified window")
@@ -123,6 +181,7 @@ class DecisionLedger(PreviewResultService):
         # Advance the private cursor only after SQLite has committed the entire group.
         cursor = copy(self.cursor)
         cursor.positions = self.cursor.positions.copy()
+        pending = self.manifest.pending() if self.manifest is not None else None
         with self._writer(lease.owner, lease.epoch, None) as (db, _, sealed, _):
             if sealed or self.journal._progress()[0] != cursor.seq:
                 raise ValueError("sealed or stale decision cursor")
@@ -140,12 +199,61 @@ class DecisionLedger(PreviewResultService):
                     cursor.advance(fact, raw)
                     receipts.append(_receipt(self.run, self.contract, fact, lease.epoch))
             self._validate_day(facts, self.seed["day"])
-            added = self.journal._append(facts, indexed=True)
+            if pending is not None:
+                writing = clock()
+            added = self.journal._append(facts, indexed=True, on_insert=pending.insert if pending else None)
             if added != len(receipts):
                 raise ValueError("business receipt count mismatch")
+            if pending is not None:
+                outbox = clock()
             db.executemany("INSERT INTO decision_outbox VALUES(?,?,?,?,?,?)", receipts)
+            if pending is not None:
+                committing = clock()
+        if pending is not None:
+            finished = clock()
+            self.last_profile = (self.journal.begin_ms, (finished - writing) * 1000,
+                                 (committing - outbox) * 1000, (finished - committing) * 1000)
+            # Exactly three inserts per accepted row and one progress update.
+            # Do not rebase to total_changes: rolled-back writes and any other
+            # unexpected SQL must force a full, lease-fenced verification.
+            pending.changes += 3 * added + int(added > 0)
+            self.manifest = pending
         self.cursor = cursor
         return added
+
+    def finalize(self, owner, epoch, digest, *, count, now_ms=None):
+        manifest = self.manifest
+        if manifest is None:
+            return super().finalize(owner, epoch, digest, count=count, now_ms=now_ms)
+        if type(count) is not int or count < 1 or not _hex(digest):
+            raise ValueError("invalid final proof")
+        with self._writer(owner, epoch, now_ms) as (db, _, sealed, proof):
+            if sealed and (sealed != count or proof != digest):
+                raise ValueError("conflicting final result")
+            if manifest.unchanged(db):
+                # This digest came from a separate full WAL snapshot checked
+                # against both HTTP/WS projections and the scalar process.
+                if (count != len(self.plan) or count != self.cursor.seq or count != manifest.count
+                        or digest != manifest.digest.hexdigest()
+                        or self.journal._progress() != (count, count, manifest.chain)
+                        or db.execute("SELECT digest FROM service_checks WHERE seq=?", (count,)).fetchone()
+                        != (manifest.chain,)):
+                    raise ValueError("final proof does not match decision manifest")
+                if not sealed:
+                    db.execute("UPDATE service_state SET final_seq=?,final_digest=? WHERE id=1", (count, digest))
+                incremental = True
+            else:
+                incremental = False
+        if not incremental:
+            # Includes an unexpected external writer, schema change or rollback.
+            # Re-enter _writer so expiry and ownership are freshly checked.
+            result = super().finalize(owner, epoch, digest, count=count, now_ms=now_ms)
+            self.seal_mode = "rescan"
+            return result
+        manifest.changes += int(not sealed)
+        self.seal_mode = "incremental"
+        self._notify()
+        return digest
 
 
 class DecisionReader(PreviewResultService):

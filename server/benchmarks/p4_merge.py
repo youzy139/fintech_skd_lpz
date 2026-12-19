@@ -6,13 +6,15 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from math import isfinite
 from time import perf_counter
 
+from .adaptive_batch import P4_BATCH_SIZES
+
 
 Batch = tuple[int, list[dict], float]
 
 
 async def merged(
     queue: asyncio.Queue[Batch | None], max_rows: int, wait_ms: float,
-    samples: Sequence[Mapping] | None = None,
+    samples: Sequence[Mapping] | None = None, *, batch_limit: int = 8,
 ) -> AsyncIterator[list[Batch]]:
     """Yield consecutive whole batches without changing the model's batch limit.
 
@@ -24,6 +26,8 @@ async def merged(
     """
     if type(max_rows) is not int or not 8 <= max_rows <= 64:
         raise ValueError("expected a Journal group limit of 8..64 rows")
+    if type(batch_limit) is not int or batch_limit not in P4_BATCH_SIZES or batch_limit > max_rows:
+        raise ValueError("invalid model batch limit for Journal group")
     if type(wait_ms) not in (int, float) or wait_ms < 0 or not isfinite(wait_ms):
         raise ValueError("expected a finite non-negative wait")
 
@@ -61,7 +65,7 @@ async def merged(
             raise ValueError("expected a model batch")
         first, facts, computed = batch
         if (type(first) is not int or first < 0 or (expected is not None and first != expected)
-                or not isinstance(facts, list) or not 1 <= len(facts) <= 8
+                or not isinstance(facts, list) or not 1 <= len(facts) <= batch_limit
                 or type(computed) not in (int, float) or not isfinite(computed)):
             raise ValueError("invalid or noncontiguous model batch")
         expected = first + len(facts)

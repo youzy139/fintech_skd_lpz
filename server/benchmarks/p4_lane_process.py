@@ -57,7 +57,7 @@ def _worker(root, index, bootstrap, barriers):
     finally:
         # Only the owner reads its temporary SQLite samples. No result queue or
         # huge pickle can block shutdown while the coordinator joins children.
-        sent, seen, failures = archive_samples(root, result)
+        sent, seen, failures = archive_samples(root, result, batch_limit=args.limit)
         result.update(sent=sent, visible=seen, pid=os.getpid(), port=8100 + index,
                       cpu_s=process_time(), peak_rss_kib=_memory())
         with (root / f"{info['run']}.lane.json").open("x", encoding="utf-8") as f:

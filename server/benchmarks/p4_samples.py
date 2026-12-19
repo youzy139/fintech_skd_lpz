@@ -16,6 +16,11 @@ from tempfile import TemporaryFile
 
 import numpy as np
 
+if __package__:
+    from .adaptive_batch import P4_BATCH_SIZES
+else:
+    from adaptive_batch import P4_BATCH_SIZES
+
 
 _MAX_LINE = 65536
 _RECEIPT = Struct("<d")
@@ -166,7 +171,7 @@ class SampleStore(_Rows):
                 else:
                     yield self._with_receipt(i, {"seq": i + 1})
 
-    def archive(self, path, stages, *, complete=True):
+    def archive(self, path, stages, *, complete=True, batch_limit=8):
         """Publish once. Preserve the entire raw trace even if final validation fails."""
         path = Path(path)
         digest, sent, visible = sha256(), 0, 0
@@ -175,7 +180,7 @@ class SampleStore(_Rows):
             for seq, row in enumerate(self.rows(), 1):
                 if complete and error is None:
                     try:
-                        _validate(row, stages, seq)
+                        _validate(row, stages, seq, batch_limit)
                     except ValueError as exc:
                         error = exc
                 sent += "sent" in row
@@ -220,14 +225,15 @@ def read_samples(path, start=0, stop=None):
         yield from _sample_rows(stream, start, stop)
 
 
-def _validate(row, stages, seq):
+def _validate(row, stages, seq, batch_limit=8):
     if "seq" in row and (type(row["seq"]) is not int or row["seq"] != seq):
         raise ValueError("sample sequence mismatch")
     for key in ("sent", "durable", "visible", "input_to_visible_ms", *stages):
         value = row.get(key)
         if type(value) not in (int, float) or not isfinite(value):
             raise ValueError(f"missing or invalid {key} at sample {seq}")
-    if type(row.get("batch")) is not int or not 1 <= row["batch"] <= 8:
+    if (type(batch_limit) is not int or batch_limit not in P4_BATCH_SIZES
+            or type(row.get("batch")) is not int or not 1 <= row["batch"] <= batch_limit):
         raise ValueError(f"invalid batch size at sample {seq}")
     if not row["sent"] <= row["durable"] <= row["visible"]:
         raise ValueError(f"invalid delivery clock at sample {seq}")
@@ -248,7 +254,7 @@ def _percentiles(db, column, count):
             for key, r in zip(("p50", "p95", "p99", "max"), ranks, strict=True)}
 
 
-def streaming_summary(groups, stages, recovery=False):
+def streaming_summary(groups, stages, recovery=False, *, batch_limit=8):
     """Match p4_realtime.summary for complete inputs without materializing sample lists."""
     stages = tuple(stages)
     if not stages or len(stages) != len(set(stages)):
@@ -264,7 +270,7 @@ def streaming_summary(groups, stages, recovery=False):
             rows = group.rows() if isinstance(group, SampleStore) else group
             last = None
             for seq, row in enumerate(rows, 1):
-                _validate(row, stages, seq)
+                _validate(row, stages, seq, batch_limit)
                 if seq == 1:
                     overlap_start = max(overlap_start, row["sent"])
                 last = row["sent"]

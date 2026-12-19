@@ -8,6 +8,7 @@ import math
 import numpy as np
 import pandas as pd
 
+from .adaptive_batch import P4_BATCH_SIZES
 from .preview_batch import BatchPreview
 from .preview_engine import PreviewEngine
 
@@ -91,8 +92,11 @@ def _averages(matrix):
 class VectorPreview(BatchPreview):
     """Own one frozen prefix per run. Keep scalar fallback and PCA reduction order."""
 
-    def __init__(self, engine: PreviewEngine):
+    def __init__(self, engine: PreviewEngine, *, batch_limit=8):
         super().__init__(engine)
+        if type(batch_limit) is not int or batch_limit not in P4_BATCH_SIZES:
+            raise ValueError("invalid vector batch limit")
+        self.batch_limit = batch_limit
         base = engine._base
         self._means = _RollingMeans(base)
         self._prefix = np.asarray(base._market, dtype=float)
@@ -121,7 +125,7 @@ class VectorPreview(BatchPreview):
     def _feature_rows(self, batches):
         base = self.engine._base
         if (not base._codes or self._previous is None or len(base._closes) < base._momentum
-                or self.engine.day < base._analysis_start or len(batches) > 8):
+                or self.engine.day < base._analysis_start or len(batches) > self.batch_limit):
             return super()._feature_rows(batches)
         prices = np.array([[row.get(code, math.nan) for code in base._codes]
                            for row in map(self._values, batches)], dtype=float)

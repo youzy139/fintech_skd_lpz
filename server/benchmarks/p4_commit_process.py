@@ -1,7 +1,7 @@
 """Single-flight local IPC to the sole business writer. Never accepts remote pickle."""
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import multiprocessing as mp
 import os
 from time import perf_counter as clock, process_time
@@ -10,15 +10,32 @@ from uuid import uuid4
 from .preview_result_service import InvalidCursor, ResultPage
 from .model_ipc import BatchChannel, make_slot
 from .p4_decision import DecisionLedger, DecisionReader
+from .p4_direct_delivery import DirectDelivery, Provisional, checked_tail
+from .p4_samples import _percentiles, _scratch
 from .preview_journal import Journal
 from .preview_model_process import _memory, _pack_bootstrap, _unpack_bootstrap
 
 
-def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at):
+_TIMINGS = ("sqlite_begin_ms", "journal_outbox_full_ms", "outbox_ms", "full_commit_ms")
+
+
+def _write_profile(db, groups):
+    if not groups or db.execute("SELECT count(*) FROM timings").fetchone() != (groups,):
+        raise ValueError("incomplete FULL transaction profile")
+    return {name: dict(_percentiles(db, i, groups), n=groups,
+                       mean=db.execute(f"SELECT avg(v{i}) FROM timings").fetchone()[0])
+            for i, name in enumerate(_TIMINGS)}
+
+
+def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at, direct_delivery, seal_pipeline=False):
     seed, plan = _unpack_bootstrap(bootstrap)
     run = seed["run_id"]
     with (pipe, closing(Journal(path, run, contract, create=create)) as journal,
-          DecisionLedger(journal, contract, seed, plan, create=create, duplicate_at=duplicate_at) as service):
+          closing(_scratch()) if seal_pipeline else nullcontext() as profile,
+          DecisionLedger(journal, contract, seed, plan, create=create, duplicate_at=duplicate_at,
+                         seal_pipeline=seal_pipeline) as service):
+        if profile is not None:
+            profile.execute("CREATE TABLE timings(v0 REAL,v1 REAL,v2 REAL,v3 REAL)")
         lease = service.acquire(uuid4().hex)
         channel = BatchChannel(pipe, slot)
         channel.send(("ready", os.getpid(), run, contract, lease, service.cursor.seq))
@@ -27,13 +44,23 @@ def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at):
             command, args = channel.recv()
             if command == "close":
                 service.release(lease.owner, lease.epoch)
+                extra = (dict(write_profile=_write_profile(profile, groups), seal_mode=service.seal_mode)
+                         if profile is not None else {})
                 channel.send(("closed", dict(cpu_s=process_time(), peak_rss_kib=_memory(), groups=groups,
-                                             rows=service.cursor.seq, positions=service.cursor.positions)))
+                                             rows=service.cursor.seq, positions=service.cursor.positions, **extra)))
                 return
             if command == "decide":
                 begin = clock()
                 added = service.decide(lease, *args)
                 result = added, begin, clock()
+                if direct_delivery:
+                    # Read actual persisted receipts, only after FULL commit.
+                    # The extra query and IPC stay in the post-durability interval.
+                    end = service.cursor.seq
+                    proofs = journal._db.execute(
+                        "SELECT * FROM decision_outbox WHERE seq>? AND seq<=? ORDER BY seq",
+                        (end - added, end)).fetchall()
+                    result = (*result, proofs)
                 groups += 1
             elif command == "renew":
                 result = service.renew(lease.owner, lease.epoch)
@@ -45,6 +72,10 @@ def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at):
             else:
                 raise ValueError("unknown decision operation")
             channel.send((command, result))
+            if command == "decide" and profile is not None:
+                # A separate, file-backed scratch database. Keep this out of
+                # the FULL transaction and send the acknowledgement first.
+                profile.execute("INSERT INTO timings VALUES (?,?,?,?)", service.last_profile)
 
 
 class DeliveryLane:
@@ -58,6 +89,26 @@ class DeliveryLane:
 
 
 class _Reader(DecisionReader):
+    _direct = None
+    _early = None
+
+    def provisional(self, facts):
+        if self._early is None:
+            raise RuntimeError("provisional delivery disabled")
+        self._early.put(facts)
+
+    def close(self):
+        if self._early is not None:
+            self._early.close()
+        super().close()
+
+    def subscribe(self, *, after=0, kind="PREVIEW", limit=64):
+        if kind == "PROVISIONAL" and self._early is not None:
+            return self._early.subscribe(after, limit)
+        if self._direct is not None and kind in ("PREVIEW", "COMMITTED"):
+            return self._direct.subscribe(self, after, kind, limit)
+        return super().subscribe(after=after, kind=kind, limit=limit)
+
     def _page(self, after, limit, kind):
         if not isinstance(self.lane, DeliveryLane):
             return super()._page(after, limit, kind)
@@ -101,12 +152,20 @@ class _Reader(DecisionReader):
     def append_verified(self, owner, epoch, facts, windows):
         self._check_lease(owner, epoch)
         result = self._call("decide", facts, windows)
+        if self._direct is not None:
+            added, begin, durable, proofs = result
+            rows = checked_tail(self.run, self.contract, epoch, facts, proofs)
+            result = added, begin, durable
         if isinstance(self.lane, DeliveryLane):
             with self._notifications:
                 previous, sealed = self._published
                 if (sealed or type(result[0]) is not int or result[0] != len(facts)
                         or facts[0]["seq"] != previous + 1 or facts[-1]["seq"] != previous + len(facts)):
                     raise ValueError("unexpected delivery range")
+                if self._direct is not None:
+                    if any(row[0] != seq for seq, row in enumerate(rows, previous + 1)):
+                        raise ValueError("noncontiguous delivery receipts")
+                    self._direct.rows.extend(rows)
                 self._published = facts[-1]["seq"], False
         self._notify()
         return result
@@ -124,8 +183,15 @@ class _Reader(DecisionReader):
 
 
 @contextmanager
-def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, lane, stage):
+def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, lane, stage,
+              direct_delivery=False, provisional=False, seal_pipeline=False):
     """Run only under JournalLane, which serializes and settles all RPCs before teardown."""
+    if type(direct_delivery) is not bool or direct_delivery and not isinstance(lane, DeliveryLane):
+        raise ValueError("direct delivery requires a separate reader")
+    if type(provisional) is not bool or provisional and not direct_delivery:
+        raise ValueError("provisional results require direct delivery")
+    if type(seal_pipeline) is not bool:
+        raise ValueError("invalid seal pipeline")
     before = clock()
     run = seed["run_id"]
     ctx = mp.get_context("spawn")
@@ -134,8 +200,10 @@ def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, l
     channel = BatchChannel(parent, slot)
     bootstrap = _pack_bootstrap(ctx, seed, plan)
     process = ctx.Process(target=_serve, name="decision-" + run[:8], daemon=True,
-                          args=(child, slot, path, contract, bootstrap, create, duplicate_at))
-    stats = stage["decision_worker"] = dict(restored_rows=start)
+                          args=(child, slot, path, contract, bootstrap, create, duplicate_at, direct_delivery,
+                                seal_pipeline))
+    stats = stage["decision_worker"] = dict(restored_rows=start, direct_delivery=direct_delivery,
+                                             provisional=provisional)
     try:
         process.start()
         child.close()
@@ -151,6 +219,11 @@ def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, l
             journal._db.execute("PRAGMA query_only=ON")
             service._channel, service._pipe, service.lease = channel, parent, lease
             service._published = cursor, False
+            if direct_delivery:
+                service._direct = DirectDelivery()
+                stats["delivery_rows"] = service._direct.counts
+            if provisional:
+                service._early = Provisional(run, contract, lease.epoch, plan, start, end)
             stats["split_delivery"] = isinstance(lane, DeliveryLane)
             yield service, lease
         channel.send(("close", ()))

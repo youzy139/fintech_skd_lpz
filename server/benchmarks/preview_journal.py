@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 from threading import RLock
+from time import perf_counter
 from uuid import uuid4
 
 
@@ -55,6 +56,7 @@ class Journal:
         elif not path.is_file():
             raise FileNotFoundError(path)
         self._lock = RLock()
+        self.measure_writes = False
         self._uri = path.resolve().as_uri()
         self._db = sqlite3.connect(self._uri + "?mode=rw", uri=True,
                                    isolation_level=None, check_same_thread=False)
@@ -87,7 +89,11 @@ class Journal:
     @contextmanager
     def _transaction(self, *, write=False):
         with self._lock, self._db as db:
+            if write and self.measure_writes:
+                before = perf_counter()
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if write and self.measure_writes:
+                self.begin_ms = (perf_counter() - before) * 1000
             yield db
 
     def _managed(self, db=None):
@@ -149,12 +155,18 @@ class Journal:
         Exhaust this iterator to verify the final progress and digest. On an
         aborted audit close the iterator promptly to release the WAL snapshot.
         """
+        with closing(self.iter_verified_bytes()) as rows:
+            for item, _ in rows:
+                yield item
+
+    def iter_verified_bytes(self) -> Iterator[tuple[dict, bytes]]:
+        """The same snapshot, including the already verified canonical SQLite bytes."""
         with closing(sqlite3.connect(self._uri + "?mode=ro", uri=True, isolation_level=None,
                                      check_same_thread=False)) as db:
             db.execute("BEGIN")
             managed = self._managed(db)
-            for item, _, _ in self._scan(db, takeover=managed, indexed=managed):
-                yield item
+            for item, raw, _ in self._scan(db, takeover=managed, indexed=managed):
+                yield item, raw
 
     def commit(self, rows: list[dict]) -> int:
         with self._transaction(write=True):
@@ -162,7 +174,7 @@ class Journal:
                 raise RuntimeError("managed journal requires a result service lease")
             return self._append(rows)
 
-    def _append(self, rows: list[dict], *, indexed=False) -> int:
+    def _append(self, rows: list[dict], *, indexed=False, on_insert=None) -> int:
         """Called within the same write transaction as the lease/phase check."""
         db = self._db
         seq, offset, digest = self._progress()
@@ -189,6 +201,8 @@ class Journal:
             seq, offset, digest = index, item["input_offset"], sha256(digest + raw).digest()
             if indexed:
                 db.execute("INSERT INTO service_checks VALUES(?,?)", (seq, digest))
+            if on_insert is not None:
+                on_insert(raw, digest)
             added += 1
         if added:
             db.execute("UPDATE progress SET seq=?, offset=?, digest=? WHERE id=1", (seq, offset, digest))

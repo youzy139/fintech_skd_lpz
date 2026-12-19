@@ -186,7 +186,7 @@ def _metrics(path, report, verified):
         flink = {label: _percentiles(db, i, n) for i, label in enumerate((
             "preview_received_ms", "read_committed_received_ms", "committed_minus_preview_ms"))}
 
-        extra = {}
+        extra = {key: verified[key] for key in ("ordered_commit", "provisional") if key in verified}
         if flow:
             if sum(slowest.values()) != verified["business_committed"]["slow"]:
                 raise ValueError("unaccounted slow receipt")
