@@ -17,6 +17,7 @@ import org.apache.flink.configuration.ExternalizedCheckpointRetention;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.connector.kafka.source.KafkaSource;
+import org.apache.flink.connector.kafka.source.MarketLensCommitSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.connector.kafka.source.reader.deserializer.KafkaRecordDeserializationSchema;
 import org.apache.flink.metrics.Counter;
@@ -68,6 +69,7 @@ public final class PartitionedIncrementalJob {
                 || !params.getRequired("outputTopic").equals(prefix + "out")
                 || !params.getRequired("groupId").equals(GROUP + run)
                 || params.getLong("checkpointInterval", 5000) != 5000
+                || !Set.of("stock", "trace", "wake").contains(params.get("sourceCommit", "stock"))
                 || count < 1 || count > 256 || readers < 1 || readers > Math.min(count, 4)
                 || buffer != 100 && buffer != 5) {
             throw new IllegalArgumentException("Expected isolated partitioned incremental benchmark");
@@ -94,16 +96,21 @@ public final class PartitionedIncrementalJob {
         Set<TopicPartition> partitions = new HashSet<>();
         String topic = params.getRequired("inputTopic");
         for (int i = 0; i < count; i++) partitions.add(new TopicPartition(topic, i));
+        var decoder = new Decode(run, topic, count);
         var source = KafkaSource.<Input>builder()
                 .setBootstrapServers(brokers)
                 .setPartitions(partitions)
                 .setGroupId(GROUP + run)
                 .setStartingOffsets(OffsetsInitializer.earliest())
-                .setDeserializer(new Decode(run, topic, count))
+                .setDeserializer(decoder)
                 .setProperty("commit.offsets.on.checkpoint", "true")
                 .setProperty("enable.auto.commit", "false")
                 .setProperty("isolation.level", "read_committed")
                 .build();
+        String mode = params.get("sourceCommit", "stock");
+        if (!mode.equals("stock")) {
+            source = new MarketLensCommitSource<>(source, decoder, run, mode.equals("wake"));
+        }
         var watermarks = WatermarkStrategy.<Input>forBoundedOutOfOrderness(Duration.ofDays(2))
                 .withTimestampAssigner((item, timestamp) -> item.timestamp)
                 .withIdleness(Duration.ofSeconds(30));

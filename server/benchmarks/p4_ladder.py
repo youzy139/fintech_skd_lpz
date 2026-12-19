@@ -512,6 +512,8 @@ def step(report, path=None):
     if (audit not in ("thread", "process") or audit == "process" and config.get("storage") != "stream"
             or type(prime) is not bool or prime and config.get("restore")):
         raise ValueError("invalid audit or startup policy")
+    if config.get("source_commit", "stock") not in ("stock", "trace", "wake"):
+        raise ValueError("invalid KafkaSource commit mode")
     incremental = config.get("incremental_audit", False)
     limit = config.get("source_batch", 1)
     if (type(limit) is not int or not 1 <= limit <= 32 or limit > 1 and isolation != "process"
@@ -634,6 +636,7 @@ def step(report, path=None):
 
 
 _COMPARISONS = {"limit": "limit_comparison", "max_wait_ms": "max_wait_ms_comparison",
+                "source_commit": "source_commit_comparison",
                 "warmup": "warmup_comparison", "seal_pipeline": "seal_pipeline_comparison",
                 "direct_delivery": "direct_delivery_comparison", "provisional": "provisional_comparison",
                 "source_pipeline": "source_pipeline_comparison", "audit_delta": "audit_delta_comparison",
@@ -658,6 +661,7 @@ def _collect(groups, report, result):
     config.setdefault("vector", False)
     config.setdefault("source_batch", 1)
     config.setdefault("source_pipeline", False)
+    config.setdefault("source_commit", "stock")
     config.setdefault("audit_delta", False)
     # Old fixed-stride reports explicitly recorded the retired policy as false.
     config.pop("audit_adaptive", None)

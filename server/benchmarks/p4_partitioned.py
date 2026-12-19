@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager, AsyncExitStack
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
-from time import perf_counter as clock
+from time import perf_counter as clock, time_ns
 from types import SimpleNamespace
 
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, TopicPartition
@@ -72,6 +72,8 @@ class Job(FlinkJobManager):
                     groupId=f"marketlens-flink-partitioned-{run_id}", inputTopic=kafka["topic"],
                     previewTopic=self.settings["preview"], outputTopic=self.settings["out"],
                     partitionCount=self.settings["partitions"], parallelism=2, bufferMs=self.settings["buffer"])
+        if self.settings.get("source_commit", "stock") != "stock":
+            args["sourceCommit"] = self.settings["source_commit"]
         return [part for key, value in args.items() for part in (f"--{key}", str(value))]
 
     def _request_sync(self, path, payload=None, method=None):
@@ -168,7 +170,7 @@ class Partitioned:
                     break
                 await asyncio.sleep(0.25)
         ready = clock()
-        stage.update(seed_ready_ms=(ready - start) * 1000, seed_ready_at=ready,
+        stage.update(seed_ready_ms=(ready - start) * 1000, seed_ready_at=ready, seed_barrier_ns=time_ns(),
                      seed_ready_offsets=current, seed_ready_polls=attempts)
 
     async def group_lag(self):
@@ -182,8 +184,14 @@ class Partitioned:
     async def barrier(self, stage):
         async def offsets(group):
             for attempt in range(6):
+                started = clock()
                 try:
-                    return await self.admin.list_consumer_group_offsets(group)
+                    current = await self.admin.list_consumer_group_offsets(group)
+                    stage.setdefault("offset_polls", []).append(dict(
+                        at=started, rpc_ms=(clock() - started) * 1000,
+                        remaining=[self.targets[tp.partition] - current[tp].offset if tp in current else None
+                                   for tp in self.inputs]))
+                    return current
                 except GroupCoordinatorNotAvailableError:
                     stage["coordinator_retries"] = attempt + 1
                     if attempt == 5:
@@ -193,6 +201,7 @@ class Partitioned:
         admin = SimpleNamespace(list_consumer_group_offsets=offsets)
         await finish_job(self.manager, self.job, admin, "partitioned-" + self.run,
                          self.topics["in"], self.targets.copy(), stage)
+        stage["offset_barrier_ns"] = time_ns()
         if stage["input_committed"] != self.targets:
             raise ValueError("unexpected committed partition vector")
         state = await asyncio.to_thread(self.manager._request_sync, f"/jobs/{self.job}/checkpoints")

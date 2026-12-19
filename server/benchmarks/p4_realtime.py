@@ -250,6 +250,8 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
     run, contract = seed["run_id"], info["contract"]
     path = Path("/journal") / f"{run}.sqlite"
     client = Partitioned(seed, args.buffer_ms)
+    if args.source_commit != "stock":
+        client.manager.settings["source_commit"] = args.source_commit
     samples = info["samples"] = (SampleStore(len(quotes)) if args.storage == "stream"
                                  else [dict(seq=q["seq"]) for q in quotes])
     policy = validate_p4_policy(vars(args))
@@ -482,6 +484,8 @@ def options(argv=None):
                         help="verify Kafka partition seeds before admitting the first real burst")
     parser.add_argument("--warmup", action="store_true",
                         help="exercise a private model copy and wait for the Flink seed offsets before admission")
+    parser.add_argument("--source-commit", choices=["stock", "trace", "wake"], default="stock",
+                        help="isolated KafkaSource offset tracing with optional fetch wakeup")
     parser.add_argument("--seal-pipeline", action="store_true",
                         help="pipeline the final HTTP reconciliation and validate the writer's running digest")
     parser.add_argument("--model", choices=["thread", "pipe", "shm"], default="thread")
