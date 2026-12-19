@@ -21,7 +21,7 @@ from app.services.replay import ReplayDataCatalog
 from market_core.ingestion.assets import AssetRepository
 from .adaptive_batch import P4_BATCH_SIZES, validate_p4_policy
 from .journal_lane import JournalLane
-from .p4_audit_process import ScalarAudit
+from .p4_audit_process import PAGE, ScalarAudit
 from .p4_commit_process import authority
 from .p4_decision import check_delivery
 from .p4_gateway import Stream, check_item, connect, gateway, page
@@ -123,12 +123,20 @@ async def publish_final(base, service, lease, rows):
     return await publish_proof(base, service, lease, len(rows), rows[-1], final_digest(rows))
 
 
-async def publish_proof(base, service, lease, count, last, digest):
+async def publish_proof(base, service, lease, count, last, digest, profile=None):
     run = service.run
+    if profile is not None:
+        before = clock()
     if (await asyncio.to_thread(page, base, run, "FINAL"))["items"]:
         raise ValueError("premature FINAL")
+    if profile is not None:
+        checked = clock()
     async with connect(base, f"/ws/{run}?kind=FINAL") as socket:
+        if profile is not None:
+            connected = clock()
         await service.lane.call(service.finalize, lease.owner, lease.epoch, digest, count=count)
+        if profile is not None:
+            confirmed = clock()
         message = await socket.recv()
         visible = clock()
         item = json.loads(message)
@@ -138,6 +146,10 @@ async def publish_proof(base, service, lease, count, last, digest):
         result = await asyncio.to_thread(page, base, run, "FINAL")
         if result != dict(items=[item], next_cursor=1, done=True):
             raise ValueError("wrong final readback")
+        if profile is not None:
+            profile.update(empty_http_ms=(checked - before) * 1000, connect_ms=(connected - checked) * 1000,
+                           finalize_ms=(confirmed - connected) * 1000, ws_ms=(visible - confirmed) * 1000,
+                           after_visible_ms=(clock() - visible) * 1000)
     return visible
 
 
@@ -153,12 +165,15 @@ def input_digest(quotes):
 
 
 def audit_stream(base, service, spool, reference, seed, quotes, end, stage, cancelled=None, audit="thread",
-                 online_proof=None, seal_pipeline=False, root=None):
+                 online_proof=None, seal_pipeline=False, root=None, delivery=None):
     """Check every source, subscriber, page and scalar decision with one live HTTP page."""
     if ("incremental" in stage) != (online_proof is not None) or online_proof is not None and audit != "process":
         raise ValueError("missing or unexpected incremental audit")
     if len(spool.visible) != end or len(spool.positions) != end:
         raise ValueError("missing streaming proofs")
+    if ("stream_proof" in stage) != (delivery is not None) or delivery is not None and (
+            online_proof is None or seal_pipeline or len(spool.decisions) != end):
+        raise ValueError("missing or unexpected delivery proof")
     if seal_pipeline:
         if online_proof is None:
             raise ValueError("sealed snapshot requires incremental audit")
@@ -203,6 +218,8 @@ def audit_stream(base, service, spool, reference, seed, quotes, end, stage, canc
                     full.update(b"\n")
                     business.update(b"\n")
                 full.update(raw)
+                if delivery is not None and (count % PAGE == 0 or count == end):
+                    prefixes.update(full.digest())
                 business.update(_encode({k: last[k] for k in ("day", "seq", "code", "features", "state", "alerts")}))
                 yield last
             if response["next_cursor"] != count or response["done"] != (count == end):
@@ -212,6 +229,12 @@ def audit_stream(base, service, spool, reference, seed, quotes, end, stage, canc
             raise ValueError("unexpected Journal tail")
 
     started = clock()
+    if delivery is not None:
+        prefixes = sha256()
+        delivery.seal(root, stage, online_proof, end, cancelled)
+        if delivery.wal:
+            return delivery.reconcile_wal(root, service, spool, stage, online_proof, started, cancelled)
+        control = clock()
     with closing(service.journal.iter_verified()) as rows:
         if audit == "thread":
             _verify_prefix(reference, seed, quotes[:end], checked_rows(rows))
@@ -238,6 +261,8 @@ def audit_stream(base, service, spool, reference, seed, quotes, end, stage, canc
     if cancelled is not None and cancelled.is_set():
         raise InterruptedError("segmented audit cancelled")
     finished = clock()
+    if delivery is not None:
+        delivery.compare(full.hexdigest(), prefixes.hexdigest(), (finished - control) * 1000)
     if online_proof is not None:
         stage["incremental"]["recheck_ms"] = (finished - started) * 1000
         started = stage["incremental"]["started_at"]
@@ -260,6 +285,10 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
     previous = None
     async with AsyncExitStack() as stack:
         spool = None
+        delivery = None
+        if getattr(args, "stream_proof", False):
+            from .p4_stream_proof import DeliveryProof
+            delivery = DeliveryProof(stack, run, contract, len(client.parts), wal=args.stream_proof == "wal")
         if args.storage == "stream":
             spool = stack.enter_context(Spool(client.parts))
             client.audit, client.positions = spool.audit, spool.positions
@@ -303,6 +332,9 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                         stream = streams[run] = Stream(client, service, lease, policy, quotes, samples,
                                                        start, end, prefix, model, args, lane=lane, spool=spool)
                         stream.online_audit = online
+                        if delivery is not None:
+                            delivery.begin(stage, start, end)
+                            stream.delivery_proof = delivery
                         # Do not charge slower job/worker startup to another lane's socket timeout.
                         await barriers[phase].wait()
                         async with client.fetching(args.fetch):
@@ -342,13 +374,14 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                     proof = await online.drain() if online is not None else None
                     digest, business, last = await _settled(
                         audit_stream, args.base_url, service, spool, reference, seed, quotes, end, stage,
-                        cancelled, args.audit, proof, args.seal_pipeline, root, interrupt=cancelled.set)
+                        cancelled, args.audit, proof, args.seal_pipeline, root, delivery, interrupt=cancelled.set)
                     if end == len(quotes):
                         # Start the atomic recheck with a freshly renewed lease. Expiry
                         # during verification still rolls back the whole finalization.
                         await service.lane.call(service.renew, lease.owner, lease.epoch)
                         publishing = clock()
-                        when = await publish_proof(args.base_url, service, lease, end, last, digest)
+                        profile = stage.setdefault("final_profile", {}) if delivery is not None else None
+                        when = await publish_proof(args.base_url, service, lease, end, last, digest, profile)
                         stage["final_publish_ms"] = (when - publishing) * 1000
                         info.update(final_from_first_ms=(when - samples[0]["sent"]) * 1000,
                                     seal_to_final_ms=(when - stage["seal_start"]) * 1000,
@@ -494,6 +527,14 @@ def options(argv=None):
     parser.add_argument("--max-wait-ms", type=float, default=0)
     parser.add_argument("--restore", action="store_true", help="separate recovery probe, excluded from sustained tests")
     args = parser.parse_args(argv)
+    streaming = os.getenv("MARKETLENS_P4_STREAM_PROOF", "0")
+    if streaming not in ("0", "1", "wal"):
+        parser.error("MARKETLENS_P4_STREAM_PROOF must be 0, 1 or wal")
+    if streaming != "0":
+        if (not (args.business_commit and args.incremental_audit)
+                or args.warmup or args.provisional or args.seal_pipeline):
+            parser.error("stream proof requires independent business commits and incremental audit")
+        args.stream_proof = "wal" if streaming == "wal" else True
     try:
         validate_p4_policy(vars(args))
     except ValueError as exc:

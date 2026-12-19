@@ -159,6 +159,7 @@ class Stream:
         self.failure = None
         self.ingress_failed = asyncio.Event()
         self.online_audit = None
+        self.delivery_proof = None
         self.business = getattr(config, "business_commit", False)
         self.provisional = getattr(config, "provisional", False)
         self.early_received = start
@@ -391,14 +392,20 @@ class Stream:
                            durable_ms=(durable - row["sent"]) * 1000)
 
     async def receive(self, socket):
+        proof = self.delivery_proof
         for i in range(self.start, self.end):
             raw = await socket.recv()
             now = clock()
             item = json.loads(raw)
+            if proof is not None:
+                proof.expect("PREVIEW", item)
             check_item(item, self.run, self.service.contract, i + 1, "PREVIEW", i + 1)
             row = self.samples[i]
             row.update(visible=now, input_to_visible_ms=(now - row["sent"]) * 1000)
-            digest = sha256(_encode(item["payload"])).digest()
+            payload = _encode(item["payload"])
+            if proof is not None:
+                proof.accept("PREVIEW", item, payload)
+            digest = sha256(payload).digest()
             self.visible.append(digest)
             if self.provisional:
                 self.pair_preview(i, digest)
@@ -443,14 +450,19 @@ class Stream:
             self.admission.release()
 
     async def receive_decisions(self, socket):
+        proof = self.delivery_proof
         for i in range(self.start, self.end):
             raw = await socket.recv()
             now = clock()
             item = json.loads(raw)
+            if proof is not None:
+                proof.expect("COMMITTED", item)
             check_item(item, self.run, self.service.contract, i + 1, "COMMITTED", i + 1)
             check_delivery(item, self.run, self.service.contract, i + 1)
             if item["commit_epoch"] != self.lease.epoch:
                 raise ValueError("stale decision subscription")
+            if proof is not None:
+                proof.accept("COMMITTED", item, _encode(item["payload"]))
             self.spool.decisions.append(sha256(_encode(item)).digest())
             self.samples[i]["committed_at"] = now
             self.delivered += 1
@@ -547,6 +559,9 @@ class Stream:
                 if self.business:
                     decisions = await sockets.enter_async_context(
                         connect(base, f"/ws/{self.run}?kind=COMMITTED&after={self.start}"))
+                    if self.delivery_proof is not None:
+                        reader = self.delivery_proof.resumable("PREVIEW", reader, sockets, base)
+                        decisions = self.delivery_proof.resumable("COMMITTED", decisions, sockets, base)
                     delivery = group.create_task(self.receive_decisions(decisions))
                 if self.provisional:
                     early = await sockets.enter_async_context(

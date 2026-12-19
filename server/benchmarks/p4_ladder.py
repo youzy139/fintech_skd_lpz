@@ -266,7 +266,7 @@ def _workers(lanes, model, batch_limit=8):
     return True
 
 
-def _incremental_proof(phase, worker, replayed, prefix, tail_ms):
+def _incremental_proof(phase, worker, replayed, prefix, tail_ms, *, wal=False):
     """Tie the live scalar pass to the same full-prefix digest as the final reread."""
     proof = phase.get("incremental")
     if not isinstance(proof, dict):
@@ -299,7 +299,8 @@ def _incremental_proof(phase, worker, replayed, prefix, tail_ms):
                   and (seal - start) * 1000 + drain + recheck <= total + 1e-5
                   and total <= (seal - start) * 1000 + tail_ms + 1e-5))
             and max(worker["elapsed_ms"], http) <= live + 1e-5
-            and 0 < final_http <= recheck and max(live, drain) + recheck <= total + 1e-5)
+            and (final_http == 0 if wal else 0 < final_http <= recheck)
+            and max(live, drain) + recheck <= total + 1e-5)
 
 
 def _write_profile(proof):
@@ -356,7 +357,10 @@ def _seal_proof(path, lane, phase, *, prefix, restored):
         return False
 
 
-def _auditors(lanes, audit, restore=False, *, incremental=False, path=None, seal_pipeline=False):
+def _auditors(lanes, audit, restore=False, *, incremental=False, path=None, seal_pipeline=False,
+              stream_proof=False):
+    if any(("stream_proof" in phase) != bool(stream_proof) for lane in lanes for phase in lane.get("phases", [])):
+        return False
     if not incremental and any("incremental" in phase for lane in lanes for phase in lane.get("phases", [])):
         return False
     if audit == "thread":
@@ -389,12 +393,19 @@ def _auditors(lanes, audit, restore=False, *, incremental=False, path=None, seal
                 return False
             if incremental:
                 if path is None or not _incremental_proof(
-                        phase, worker, n // 2 if i else 0, prefix, lane.get("seal_to_final_ms")):
+                        phase, worker, n // 2 if i else 0, prefix, lane.get("seal_to_final_ms"), wal=stream_proof == "wal"):
                     return False
                 if not verify_trace(Path(path).parent, lane, phase) or i and phase["epoch"] <= phases[i - 1]["epoch"]:
                     return False
                 if seal_pipeline and not _seal_proof(Path(path), lane, phase, prefix=prefix, restored=bool(i)):
                     return False
+                if stream_proof:
+                    if __package__:
+                        from .p4_stream_trace import verify_delivery
+                    else:
+                        from p4_stream_trace import verify_delivery
+                    if not verify_delivery(Path(path).parent, lane, phase, wal=stream_proof == "wal"):
+                        return False
             pids.add(pid)
     return all(phase.get("model_worker", {}).get("pid") not in pids
                for lane in lanes for phase in lane["phases"])
@@ -514,6 +525,12 @@ def step(report, path=None):
         raise ValueError("invalid audit or startup policy")
     if config.get("source_commit", "stock") not in ("stock", "trace", "wake"):
         raise ValueError("invalid KafkaSource commit mode")
+    methods = {phase.get("audit_worker", {}).get("math", "scalar")
+               for lane in lanes for phase in lane.get("phases", [])
+               if isinstance(phase.get("audit_worker"), dict)}
+    if (len(methods) > 1 or not methods <= {"scalar", "prefix"}
+            or "prefix" in methods and not config.get("audit_delta")):
+        raise ValueError("inconsistent audit math across processes")
     incremental = config.get("incremental_audit", False)
     limit = config.get("source_batch", 1)
     if (type(limit) is not int or not 1 <= limit <= 32 or limit > 1 and isolation != "process"
@@ -550,6 +567,11 @@ def step(report, path=None):
     sealed = config.get("seal_pipeline", False)
     if sealed and not (incremental and config.get("business_commit")):
         raise ValueError("seal pipeline requires incremental audit and business commitment")
+    stream_proof = config.get("stream_proof", False)
+    if type(stream_proof) is not bool and stream_proof != "wal" or stream_proof and (
+            not (incremental and config.get("business_commit"))
+            or any(config.get(mode) for mode in ("warmup", "provisional", "seal_pipeline"))):
+        raise ValueError("invalid independent stream proof policy")
     if config.get("restore"):
         if __package__:
             from .p4_stream_ladder import recovery_decisions
@@ -559,7 +581,8 @@ def step(report, path=None):
                     complete=report.get("complete") is True and not report.get("error")
                     and _lane_workers(report, lanes, isolation, model, restore=True)
                     and (not config.get("business_commit") or recovery_decisions(path, lanes, limit, batch_limit))
-                    and _auditors(lanes, audit, restore=True, incremental=incremental, path=path, seal_pipeline=sealed))
+                    and _auditors(lanes, audit, restore=True, incremental=incremental, path=path,
+                                  seal_pipeline=sealed, stream_proof=stream_proof))
     count = config.get("runs", 2)
     if type(count) is not int or count not in (2, 4, 8):
         raise ValueError("expected 2, 4 or 8 runs")
@@ -603,7 +626,8 @@ def step(report, path=None):
              and all(days) and days[0] != days[1] and days == days[:2] * (count // 2)
              and len({r["run"] for r in runs}) == count and all(r["run"] and not r["invalid"] for r in runs)
              and _lane_workers(report, lanes, isolation, model) and _workers(lanes, model, batch_limit)
-             and _auditors(lanes, audit, incremental=incremental, path=path, seal_pipeline=sealed)
+             and _auditors(lanes, audit, incremental=incremental, path=path,
+                           seal_pipeline=sealed, stream_proof=stream_proof)
              and all(metrics[k] == report.get(k) for k in ("sent", "visible", "verified"))
              and report.get("failed_or_unverified") == report.get("error_rate") == 0)
     overlap = final_window = None
@@ -637,6 +661,8 @@ def step(report, path=None):
 
 _COMPARISONS = {"limit": "limit_comparison", "max_wait_ms": "max_wait_ms_comparison",
                 "source_commit": "source_commit_comparison",
+                "audit_math": "audit_math_comparison",
+                "stream_proof": "stream_proof_comparison",
                 "warmup": "warmup_comparison", "seal_pipeline": "seal_pipeline_comparison",
                 "direct_delivery": "direct_delivery_comparison", "provisional": "provisional_comparison",
                 "source_pipeline": "source_pipeline_comparison", "audit_delta": "audit_delta_comparison",
@@ -677,11 +703,14 @@ def _collect(groups, report, result):
     config.setdefault("prime", False)
     config.setdefault("warmup", False)
     config.setdefault("seal_pipeline", False)
+    config.setdefault("stream_proof", False)
     config.setdefault("isolation", "shared")
     config["merge"] = (config.pop("merge_rows", 0), float(config.pop("merge_ms", 0)))
     code, jar = report.get("code"), report.get("jar_sha256")
     provenance = code and all(map(_digest, code.values())) and _digest(jar)
     for run, lane in zip(result["runs"], report["lanes"], strict=True):
+        phase = lane["phases"][0]
+        config["audit_math"] = phase.get("audit_worker", {}).get("math", "scalar")
         if config["seal_pipeline"] and lane["phases"][0]["decision_worker"]["seal_mode"] == "rescan":
             for field in _COMPARISONS.values():
                 run[field] = "excluded_rescan"

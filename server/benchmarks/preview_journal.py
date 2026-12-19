@@ -168,6 +168,22 @@ class Journal:
             for item, raw, _ in self._scan(db, takeover=managed, indexed=managed):
                 yield item, raw
 
+    @contextmanager
+    def verified_snapshot(self):
+        """Expose the verified scan and its read transaction for a co-located outbox.
+
+        The whole iterator must be consumed before the caller may trust the
+        progress and hash chain. Both projections share one SQLite WAL snapshot.
+        """
+        with closing(sqlite3.connect(self._uri + "?mode=ro", uri=True, isolation_level=None)) as db:
+            db.execute("BEGIN")
+            if not self._managed(db):
+                raise ValueError("decision snapshot requires a managed Journal")
+            with closing(self._scan(db, takeover=True, indexed=True)) as rows:
+                yield db, rows
+                if next(rows, None) is not None:
+                    raise ValueError("incomplete Journal snapshot")
+
     def commit(self, rows: list[dict]) -> int:
         with self._transaction(write=True):
             if self._managed():
