@@ -34,11 +34,13 @@ def test_isolated_wal_baseline_only(monkeypatch):
         with pytest.raises(SystemExit):
             options(LIVE + change.split())
     for key, mode in (("RECEIVE_BUFFER", "1"), ("SEAL_CHECKPOINT", "on"), ("WRITER_GROUP", "prepare"),
-                      ("AUDIT_MATH", "scalar"), ("STREAM_PROOF", "once"), ("STREAM_PROOF", "0")):
+                      ("AUDIT_MATH", "scalar"), ("STREAM_PROOF", "0")):
         with monkeypatch.context() as env:
             env.setenv("MARKETLENS_P4_" + key, mode)
             with pytest.raises(SystemExit):
                 options(LIVE)
+    monkeypatch.setenv("MARKETLENS_P4_STREAM_PROOF", "once")
+    assert options(LIVE).seal_checkpoint and options(LIVE).stream_proof == "once"
     report = dict(config={}, lanes=[dict(phases=[dict(seal_checkpoint={})])])
     with pytest.raises(ValueError, match="unexpected final checkpoint"):
         step(report)

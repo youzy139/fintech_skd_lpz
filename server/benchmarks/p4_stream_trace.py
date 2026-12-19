@@ -17,6 +17,28 @@ def _sha(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
 
 
+def snapshot_root(binding, manifest, audit):
+    """Canonical writer statement plus two fixed-width page file digests."""
+    return sha256(b"snapshot-v1\0" + binding + bytes.fromhex(manifest) + bytes.fromhex(audit)).hexdigest()
+
+
+def _fenced(lane, phase, manifest, audit):
+    proof = phase["stream_proof"]
+    fence = proof["fence"]
+    binding = fence["binding"]
+    raw = json.dumps(binding, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    writer = phase["decision_worker"]
+    targets = dict(enumerate(binding["targets"]))
+    return (binding["run"] == lane["run"] and binding["contract"] == lane["contract"]
+            and binding["epoch"] == phase["epoch"] and binding["count"] == lane["planned"]
+            and binding["digest"] == proof["wal_digest"] == lane["final_sha256"]
+            and _sha(binding["chain"]) and _sha(binding["source"])
+            and binding["positions"] == writer["positions"] and _time(fence["open_ms"])
+            and targets == {int(k): v for k, v in phase["input_target"].items()}
+            and phase["input_committed"] == phase["input_target"]
+            and fence["root"] == snapshot_root(raw, manifest, audit) == writer["snapshot_root"])
+
+
 def _stream(state, audit, counts, offsets):
     if (type(state["cursor"]) is not int or state["cursor"] != audit["rows"]
             or state["digest"] != audit["digest"] or state["gaps"] != []
@@ -49,10 +71,14 @@ def _stream(state, audit, counts, offsets):
     return True
 
 
-def _paired(lane, phase, manifest, trace, wal):
+def _paired(lane, phase, manifest, trace, wal, once):
     proof = phase["stream_proof"]
     audit = phase["incremental"]
     total = audit["rows"]
+    final_fence = once and total == lane["planned"]
+    if (once and not wal or ("fence" in proof) != final_fence
+            or ("snapshot_root" in phase["decision_worker"]) != final_fence):
+        return False
     if wal:
         if ("control_ms" in proof or phase["http_audit_ms"] != 0
                 or proof["wal_digest"] != audit["digest"] or proof["wal_rows"] != total
@@ -70,7 +96,7 @@ def _paired(lane, phase, manifest, trace, wal):
             or not _time(check) or check <= 0 or not _time(proof["proof_ms"])
             or check + proof["proof_ms"] > audit["recheck_ms"] + 1e-5):
         return False
-    file_hash, prefixes = sha256(), sha256()
+    file_hash, prefixes, receipts = sha256(), sha256(), sha256()
     counts, offsets = [0] * 7, [0] * 7
     # The recovery probe inserts one physical duplicate before the new epoch.
     # It may produce a gap in exactly one partition, or follow its last quote.
@@ -83,6 +109,7 @@ def _paired(lane, phase, manifest, trace, wal):
             return False
         entry = json.loads(line)
         file_hash.update(line)
+        receipts.update(receipt)
         if (line != json.dumps(entry, sort_keys=True, separators=(",", ":"), allow_nan=False).encode() + b"\n"
                 or entry["run"] != lane["run"] or entry["contract"] != lane["contract"]
                 or entry["epoch"] != phase["epoch"] or entry["first"] != after + 1 or entry["last"] != end
@@ -115,10 +142,12 @@ def _paired(lane, phase, manifest, trace, wal):
     if (len(writer) != 7 or any(x < y for x, y in zip(writer, offsets))
             or sum(writer) != total + int(bool(proof["start"]))):
         return False
+    if final_fence and not _fenced(lane, phase, file_hash.hexdigest(), receipts.hexdigest()):
+        return False
     return all(_stream(state, audit, counts, offsets) for state in proof["streams"].values())
 
 
-def verify_delivery(directory, lane, phase, *, wal=False):
+def verify_delivery(directory, lane, phase, *, wal=False, once=False):
     """Call only after checking the scalar trace for this run and epoch."""
     try:
         name = f"{lane['run']}.{phase['epoch']}"
@@ -129,6 +158,7 @@ def verify_delivery(directory, lane, phase, *, wal=False):
                 or path.resolve(strict=True).parent != directory.resolve(strict=True)):
             return False
         with path.open("rb") as manifest, (directory / (name + ".audit.jsonl")).open("rb") as trace:
-            return os.path.samestat(before, os.fstat(manifest.fileno())) and _paired(lane, phase, manifest, trace, wal)
+            return (os.path.samestat(before, os.fstat(manifest.fileno()))
+                    and _paired(lane, phase, manifest, trace, wal, once))
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
         return False

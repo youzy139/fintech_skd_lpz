@@ -19,6 +19,7 @@ from .p4_audit_process import PAGE
 from .p4_decision import _receipt as outbox_receipt
 from .p4_gateway import connect
 from .p4_seal import _receipt
+from .p4_stream_trace import snapshot_root
 from .preview_stream import _encode
 
 
@@ -104,9 +105,12 @@ class _Resumable:
 class DeliveryProof:
     """Owned by one run. Both sockets run on the same client event loop."""
 
-    def __init__(self, stack, run, contract, parts, *, wal=False):
+    def __init__(self, stack, run, contract, parts, *, wal=False, once=False):
         self.run, self.contract = run, contract
         self.wal = wal
+        if once and not wal:
+            raise ValueError("single scan requires WAL verification")
+        self.once, self.binding = once, None
         self.streams = {kind: _Projection(stack, parts) for kind in ("PREVIEW", "COMMITTED")}
         self.epoch = self.confirmed = 0
 
@@ -123,6 +127,24 @@ class DeliveryProof:
 
     def resumable(self, kind, socket, resources, base):
         return _Resumable(socket, resources, base, self.run, kind, self.info["streams"][kind])
+
+    async def fence(self, service, lease, stage, proof):
+        """Pin the final writer only after audit exit and before opening the WAL snapshot."""
+        before = clock()
+        if (not self.once or self.binding is not None or stage["stream_proof"] is not self.info
+                or not stage.get("savepoint") or "seal_start" not in stage
+                or stage["checkpoints"]["failed"] or not stage["checkpoints"]["completed"]
+                or stage["input_target"] != stage["input_committed"] or proof["exitcode"] != 0
+                or proof["rows"] != self.end or proof["digest"] != self.streams["PREVIEW"].digest.hexdigest()):
+            raise ValueError("incomplete snapshot barriers")
+        self.binding = await service.lane.call(
+            service.open_snapshot, lease.owner, lease.epoch, proof["digest"], self.end)
+        binding = json.loads(self.binding)
+        if (binding["run"] != self.run or binding["contract"] != self.contract or binding["epoch"] != self.epoch
+                or binding["count"] != self.end or binding["digest"] != proof["digest"]
+                or dict(enumerate(binding["targets"])) != stage["input_target"]):
+            raise ValueError("writer boundary differs from audit or Kafka offsets")
+        self.info["fence"] = dict(binding=binding, open_ms=(clock() - before) * 1000)
 
     def expect(self, kind, item):
         state = self.info["streams"][kind]
@@ -172,6 +194,8 @@ class DeliveryProof:
         path = root / (name + ".delivery.jsonl")
         self.info.update(manifest=path.name, pages=pages)
         manifest, prefixes = sha256(), sha256()
+        if self.binding is not None:
+            self.receipts = sha256()
         with (root / audit["progress_file"]).open("rb") as trace, path.open("xb") as output:
             for stop, live, durable in zip(range(PAGE, end + PAGE, PAGE),
                                            preview.segments(), committed.segments(), strict=True):
@@ -183,6 +207,8 @@ class DeliveryProof:
                 if live != durable or live["last"] != stop:
                     raise ValueError("PREVIEW differs from COMMITTED")
                 receipt = _receipt(trace, self.run, self.contract, self.epoch, proof["pid"], stop, end, live["digest"])
+                if self.binding is not None:
+                    self.receipts.update(receipt)
                 prefixes.update(bytes.fromhex(live["digest"]))
                 data = _encode(dict(**live, run=self.run, contract=self.contract, epoch=self.epoch,
                                     outbox_sha256=outbox, audit_sha256=sha256(receipt).hexdigest())) + b"\n"
@@ -212,6 +238,10 @@ class DeliveryProof:
         before = clock()
         business = sha256()
         start = self.info["start"]
+        if (self.once and "seal_start" in stage) != (self.binding is not None):
+            raise ValueError("missing or premature writer snapshot")
+        cursor = service.snapshot_cursor(self.binding) if self.binding is not None else None
+        day = cursor.plan[0]["day"] if cursor is not None else None
         if (service.run != self.run or service.contract != self.contract
                 or stage["incremental"]["replayed"] != start
                 or stage["checkpoints"]["failed"] or not stage["checkpoints"]["completed"]
@@ -228,9 +258,14 @@ class DeliveryProof:
                     raise ValueError("stale or sealed WAL snapshot")
                 receipts = db.execute("SELECT seq,event_id,epoch,partition_id,source_offset,receipt "
                                       "FROM decision_outbox ORDER BY seq")
-                for seq, ((last, raw, _), receipt) in enumerate(zip(rows, receipts, strict=True), 1):
+                for seq, ((last, raw, chain), receipt) in enumerate(zip(rows, receipts, strict=True), 1):
                     if cancelled is not None and cancelled.is_set():
                         raise InterruptedError("WAL verification cancelled")
+                    if cursor is not None:
+                        # Preserve the writer's usual FINAL source, horizon and
+                        # cross-language feature checks in this same WAL pass.
+                        service._validate_day((last,), day)
+                        cursor.advance(last)
                     epoch = self.previous if seq <= start else self.epoch
                     if (seq > self.end or receipt != outbox_receipt(self.run, self.contract, last, epoch)
                             or any(type(receipt[i]) is not int for i in (0, 2, 3, 4))
@@ -264,6 +299,17 @@ class DeliveryProof:
                     raise ValueError("WAL segment manifest mismatch")
         if cancelled is not None and cancelled.is_set():
             raise InterruptedError("WAL verification cancelled")
+        if cursor is not None:
+            binding = json.loads(self.binding)
+            if (binding["chain"] != chain.hex() or binding["source"] != cursor.digest.hex()
+                    or binding["positions"] != cursor.positions or binding["count"] != cursor.seq
+                    or binding["digest"] != wal.digest.hexdigest() or binding != self.info["fence"]["binding"]
+                    or dict(enumerate(binding["targets"])) != stage["input_target"]
+                    or stage["input_target"] != stage["input_committed"]):
+                raise ValueError("verified WAL differs from the writer fence")
+            root_digest = snapshot_root(self.binding, manifest.hexdigest(), self.receipts.hexdigest())
+            service.confirm_snapshot(self.binding, root, root_digest)
+            self.info["fence"]["root"] = root_digest
         finished = clock()
         audit = stage["incremental"]
         audit["recheck_ms"] = (finished - started) * 1000

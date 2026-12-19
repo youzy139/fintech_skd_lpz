@@ -5,7 +5,7 @@ from math import isfinite
 
 
 def valid_config(config):
-    return (config.get("stream_proof") == "wal" and config.get("source_commit") == "wake"
+    return (config.get("stream_proof") in ("wal", "once") and config.get("source_commit") == "wake"
             and config.get("isolation") == "process" and config.get("model") == "pipe"
             and config.get("limit") == config.get("merge_rows") == 16
             and config.get("merge_ms") == config.get("max_wait_ms") == 0

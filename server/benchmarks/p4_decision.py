@@ -7,12 +7,15 @@ from __future__ import annotations
 
 from copy import copy
 from datetime import date
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
+import os
+from pathlib import Path
 from time import perf_counter as clock
 
 from .asset_ticks import partition_for
 from .p4_partitioned import verify_quote
+from .p4_stream_trace import snapshot_root
 from .preview_journal import _hex
 from .preview_result_service import InvalidCursor, PreviewResultService, ResultPage
 from .preview_stream import _encode
@@ -120,10 +123,28 @@ class _Manifest:
         return db.total_changes == self.changes and self.versions_at_open == self.versions(db)
 
 
+class _SnapshotGuard:
+    """Process-private version check, created only at the final audit boundary."""
+
+    def __init__(self, db, binding):
+        self.binding = binding
+        self.connection = db
+        self.changes = db.total_changes
+        self.versions = _Manifest.versions(db)
+        self.file = Path(db.execute("PRAGMA database_list").fetchone()[2])
+        self.stat = self.file.stat()
+
+    def unchanged(self, db):
+        return (self.connection is db and self.changes == db.total_changes
+                and self.versions == _Manifest.versions(db)
+                and self.stat.st_ino != 0 and os.path.samestat(self.stat, self.file.stat()))
+
+
 class DecisionLedger(PreviewResultService):
     def __init__(self, journal, contract, seed, plan, *, create, duplicate_at=None, seal_pipeline=False):
         self.seed, self.plan, self.duplicate_at = seed, plan, duplicate_at
         self.manifest = _Manifest() if seal_pipeline else None
+        self._snapshot = self.snapshot_root = None
         self.seal_mode = "unsealed"
         journal.measure_writes = seal_pipeline
         if create:
@@ -170,6 +191,9 @@ class DecisionLedger(PreviewResultService):
         lease = super().renew(owner, epoch, now_ms=now_ms)
         if self.manifest is not None:
             self.manifest.changes += 1
+        if self._snapshot is not None:
+            # The sole permitted DML between taking the fence and publishing.
+            self._snapshot.changes += 1
         return lease
 
     def append_preview(self, *args, **kwargs):
@@ -221,7 +245,68 @@ class DecisionLedger(PreviewResultService):
         self.cursor = cursor
         return added
 
+    def _snapshot_binding(self, db, epoch, digest, count):
+        """Small, repeatable writer statement. Read only indexed tails under BEGIN IMMEDIATE."""
+        seq, offset, chain = self.journal._progress()
+        if ((seq, offset) != (count, count) or self.cursor.seq != count
+                or db.execute("SELECT digest FROM service_checks WHERE seq=?", (count,)).fetchone() != (chain,)
+                or any(db.execute(f"SELECT max(seq) FROM {table}").fetchone() != (count,)
+                       for table in ("previews", "service_checks", "decision_outbox"))
+                or db.execute("SELECT 1 FROM sqlite_schema WHERE type='trigger'").fetchone()
+                or db.execute("SELECT 1 FROM sqlite_temp_schema").fetchone()
+                or db.execute("PRAGMA synchronous").fetchone() != (2,)
+                or db.execute("PRAGMA journal_mode").fetchone() != ("wal",)):
+            raise ValueError("unexpected snapshot state or writer schema")
+        targets = [pos + 2 for pos in self.cursor.positions]  # seed and seal
+        if self.duplicate_at is not None:
+            # The restored writer cursor includes the physical duplicate.
+            # The final Kafka vector additionally includes a post-seal quote.
+            targets[partition_for(self.plan[-1]["code"], len(targets))] += 1
+        return _encode(dict(run=self.run, contract=self.contract, epoch=epoch, count=count,
+                            digest=digest, chain=chain.hex(), source=self.cursor.digest.hex(),
+                            positions=self.cursor.positions, targets=targets))
+
+    def open_snapshot(self, owner, epoch, digest, count, *, now_ms=None):
+        """Pin this connection before the trusted driver opens its authoritative WAL read."""
+        if (self.manifest is not None or self._snapshot is not None
+                or type(count) is not int or count != len(self.plan) or count < 1 or not _hex(digest)):
+            raise ValueError("invalid snapshot boundary")
+        with self._writer(owner, epoch, now_ms) as (db, _, sealed, _):
+            if sealed:
+                raise ValueError("snapshot already sealed")
+            binding = self._snapshot_binding(db, epoch, digest, count)
+            guard = _SnapshotGuard(db, binding)
+        self._snapshot = guard
+        return binding
+
+    def finalize_snapshot(self, owner, epoch, digest, count, directory, root, *, now_ms=None):
+        """Consume a verified, same-lease read once. Any ambiguity invalidates the run."""
+        guard = self._snapshot
+        if guard is None or self.snapshot_root is not None or not _hex(root):
+            raise ValueError("no outstanding snapshot")
+        with self._writer(owner, epoch, now_ms) as (db, _, sealed, _):
+            if (sealed or not guard.unchanged(db)
+                    or guard.binding != self._snapshot_binding(db, epoch, digest, count)):
+                raise ValueError("snapshot changed before FINAL")
+            # Re-read only the page receipts, never the event payloads. The driver has
+            # already compared them with both subscriptions and the verified WAL scan.
+            documents = []
+            for kind in ("delivery", "audit"):
+                path = Path(directory) / f"{self.run}.{epoch}.{kind}.jsonl"
+                with path.open("rb") as stream:
+                    documents.append(file_digest(stream, "sha256").hexdigest())
+            if snapshot_root(guard.binding, *documents) != root:
+                raise ValueError("snapshot receipt root changed")
+            db.execute("UPDATE service_state SET final_seq=?,final_digest=? WHERE id=1", (count, digest))
+            if db.total_changes != guard.changes + 1:
+                raise ValueError("unexpected snapshot write")
+        self.snapshot_root = root
+        self._notify()
+        return digest
+
     def finalize(self, owner, epoch, digest, *, count, now_ms=None):
+        if self._snapshot is not None:
+            raise ValueError("snapshot requires a verified receipt root")
         manifest = self.manifest
         if manifest is None:
             return super().finalize(owner, epoch, digest, count=count, now_ms=now_ms)

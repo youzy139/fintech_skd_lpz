@@ -393,7 +393,8 @@ def _auditors(lanes, audit, restore=False, *, incremental=False, path=None, seal
                 return False
             if incremental:
                 if path is None or not _incremental_proof(
-                        phase, worker, n // 2 if i else 0, prefix, lane.get("seal_to_final_ms"), wal=stream_proof == "wal"):
+                        phase, worker, n // 2 if i else 0, prefix, lane.get("seal_to_final_ms"),
+                        wal=stream_proof in ("wal", "once")):
                     return False
                 if not verify_trace(Path(path).parent, lane, phase) or i and phase["epoch"] <= phases[i - 1]["epoch"]:
                     return False
@@ -404,7 +405,8 @@ def _auditors(lanes, audit, restore=False, *, incremental=False, path=None, seal
                         from .p4_stream_trace import verify_delivery
                     else:
                         from p4_stream_trace import verify_delivery
-                    if not verify_delivery(Path(path).parent, lane, phase, wal=stream_proof == "wal"):
+                    if not verify_delivery(Path(path).parent, lane, phase, wal=stream_proof in ("wal", "once"),
+                                           once=stream_proof == "once"):
                         return False
             pids.add(pid)
     return all(phase.get("model_worker", {}).get("pid") not in pids
@@ -568,7 +570,7 @@ def step(report, path=None):
     if sealed and not (incremental and config.get("business_commit")):
         raise ValueError("seal pipeline requires incremental audit and business commitment")
     stream_proof = config.get("stream_proof", False)
-    if type(stream_proof) is not bool and stream_proof != "wal" or stream_proof and (
+    if type(stream_proof) is not bool and stream_proof not in ("wal", "once") or stream_proof and (
             not (incremental and config.get("business_commit"))
             or any(config.get(mode) for mode in ("warmup", "provisional", "seal_pipeline"))):
         raise ValueError("invalid independent stream proof policy")

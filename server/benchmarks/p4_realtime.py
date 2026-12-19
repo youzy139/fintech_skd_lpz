@@ -288,7 +288,8 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
         delivery = None
         if getattr(args, "stream_proof", False):
             from .p4_stream_proof import DeliveryProof
-            delivery = DeliveryProof(stack, run, contract, len(client.parts), wal=args.stream_proof == "wal")
+            delivery = DeliveryProof(stack, run, contract, len(client.parts), wal=args.stream_proof in ("wal", "once"),
+                                     once=args.stream_proof == "once")
         if args.storage == "stream":
             spool = stack.enter_context(Spool(client.parts))
             client.audit, client.positions = spool.audit, spool.positions
@@ -395,6 +396,8 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                     proof = await online.drain() if online is not None else None
                     if "seal_at" in stage:
                         timing["audit_ready"] = clock()
+                    if delivery is not None and delivery.once and end == len(quotes):
+                        await delivery.fence(service, lease, stage, proof)
                     digest, business, last = await _settled(
                         audit_stream, args.base_url, service, spool, reference, seed, quotes, end, stage,
                         cancelled, args.audit, proof, args.seal_pipeline, root, delivery, interrupt=cancelled.set)
@@ -554,13 +557,13 @@ def options(argv=None):
     parser.add_argument("--restore", action="store_true", help="separate recovery probe, excluded from sustained tests")
     args = parser.parse_args(argv)
     streaming = os.getenv("MARKETLENS_P4_STREAM_PROOF", "0")
-    if streaming not in ("0", "1", "wal"):
-        parser.error("MARKETLENS_P4_STREAM_PROOF must be 0, 1 or wal")
+    if streaming not in ("0", "1", "wal", "once"):
+        parser.error("MARKETLENS_P4_STREAM_PROOF must be 0, 1, wal or once")
     if streaming != "0":
         if (not (args.business_commit and args.incremental_audit)
                 or args.warmup or args.provisional or args.seal_pipeline):
             parser.error("stream proof requires independent business commits and incremental audit")
-        args.stream_proof = "wal" if streaming == "wal" else True
+        args.stream_proof = True if streaming == "1" else streaming
     try:
         validate_p4_policy(vars(args))
     except ValueError as exc:

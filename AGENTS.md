@@ -1,5 +1,7 @@
 # AGENTS.md
 
+[v0.7.22 单次 WAL 扫描](docs/releases/v0.7.22.md)只在全新无端口隔离基准中使用 `MARKETLENS_P4_STREAM_PROOF=once`。最终任期固定写者连接与版本，逐条核对实际交付、独立审计、来源、Journal 和 Outbox。FINAL 必须复查租约、位点和页凭据根，恢复必须重新取证，失败保留全部轨迹。生产回放不切换，P4 仍开放。
+
 [v0.7.21 主动封口](docs/releases/v0.7.21.md)只在全新无宿主端口的隔离项目中设置 `MARKETLENS_P4_SEAL_CHECKPOINT=1`。必须先收到七分区完整快速封口并复核来源，再并行等待原事务标记与原最终 Checkpoint。保留 5000 ms 周期、目标位点、Savepoint、尾部、逐条审计及 WAL 屏障。任何失败保留证据，P4 仍开放。
 
 2026-12-19 [v0.7.20 流式终验基线](docs/releases/v0.7.20.md)仅用于独立隔离基准。驱动设置 MARKETLENS_P4_STREAM_PROOF=1 做 HTTP 双跑，设为 wal 在日终从同一只读快照逐行核对结果、发件箱和实际收件。恢复重审完整前缀，保留租约内复核、独立进程和所有 Flink 屏障。未设置时保留原路径。P4 开放。

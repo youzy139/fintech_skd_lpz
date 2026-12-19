@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from .preview_result_service import InvalidCursor, ResultPage
 from .model_ipc import BatchChannel, make_slot
-from .p4_decision import DecisionLedger, DecisionReader
+from .p4_decision import Cursor, DecisionLedger, DecisionReader
 from .p4_direct_delivery import DirectDelivery, Provisional, checked_tail
 from .p4_samples import _percentiles, _scratch
 from .preview_journal import Journal
@@ -46,6 +46,8 @@ def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at, direct_d
                 service.release(lease.owner, lease.epoch)
                 extra = (dict(write_profile=_write_profile(profile, groups), seal_mode=service.seal_mode)
                          if profile is not None else {})
+                if service.snapshot_root is not None:
+                    extra["snapshot_root"] = service.snapshot_root
                 channel.send(("closed", dict(cpu_s=process_time(), peak_rss_kib=_memory(), groups=groups,
                                              rows=service.cursor.seq, positions=service.cursor.positions, **extra)))
                 return
@@ -64,6 +66,10 @@ def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at, direct_d
                 groups += 1
             elif command == "renew":
                 result = service.renew(lease.owner, lease.epoch)
+            elif command == "open_snapshot":
+                result = service.open_snapshot(lease.owner, lease.epoch, *args)
+            elif command == "finalize_snapshot":
+                result = service.finalize_snapshot(lease.owner, lease.epoch, *args)
             elif command == "finalize":
                 digest, count = args
                 if count != len(plan):
@@ -91,6 +97,7 @@ class DeliveryLane:
 class _Reader(DecisionReader):
     _direct = None
     _early = None
+    _snapshot = _verified_snapshot = None
 
     def provisional(self, facts):
         if self._early is None:
@@ -170,9 +177,31 @@ class _Reader(DecisionReader):
         self._notify()
         return result
 
+    def open_snapshot(self, owner, epoch, digest, count):
+        self.renew(owner, epoch)
+        self._snapshot = self._call("open_snapshot", digest, count)
+        return self._snapshot
+
+    def snapshot_cursor(self, binding):
+        if binding is None or binding != self._snapshot:
+            raise ValueError("missing writer snapshot")
+        return Cursor(*self._snapshot_plan)
+
+    def confirm_snapshot(self, binding, directory, root):
+        # Only after the synchronous read-only scan returned all rows. No IPC on
+        # the scan thread: renewals and FINAL still run on the writer lane.
+        if binding is None or binding != self._snapshot or self._verified_snapshot is not None:
+            raise ValueError("unexpected snapshot confirmation")
+        self._verified_snapshot = directory, root
+
     def finalize(self, owner, epoch, digest, *, count):
         self._check_lease(owner, epoch)
-        result = self._call("finalize", digest, count)
+        if self._snapshot is not None:
+            if self._verified_snapshot is None:
+                raise ValueError("incomplete snapshot confirmation")
+            result = self._call("finalize_snapshot", digest, count, *self._verified_snapshot)
+        else:
+            result = self._call("finalize", digest, count)
         if result != digest:
             raise ValueError("decision seal mismatch")
         if isinstance(self.lane, DeliveryLane):
@@ -218,6 +247,7 @@ def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, l
               _Reader(journal, run, contract, lane=lane) as service):
             journal._db.execute("PRAGMA query_only=ON")
             service._channel, service._pipe, service.lease = channel, parent, lease
+            service._snapshot_plan = seed, plan, duplicate_at
             service._published = cursor, False
             if direct_delivery:
                 service._direct = DirectDelivery()
