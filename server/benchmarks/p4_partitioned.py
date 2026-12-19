@@ -82,6 +82,31 @@ class Job(FlinkJobManager):
         return super()._request_sync(path, payload, method)
 
 
+class _SealJob(FlinkJobManager):
+    """Run the standard final checkpoint, retaining the *requested* ID for the probe."""
+    def __init__(self, job, stage):
+        super().__init__(job.settings)
+        self.request = job._request_sync
+        self.proof = stage["seal_checkpoint"]
+        self.path = f"/jobs/{stage['job']}/checkpoints"
+
+    def _request_sync(self, path, payload=None, method=None):
+        if path == self.path and method == "POST":
+            self.proof["requested_at"] = clock()
+        result = self.request(path, payload, method)
+        if path == self.path and method == "POST":
+            self.proof["request_id"] = result.get("request-id")
+        elif path == self.path + "/" + str(self.proof.get("request_id")):
+            status = result.get("status")
+            if (status.get("id") if isinstance(status, dict) else status) == "COMPLETED":
+                operation = result.get("operation") or {}
+                cid = operation.get("checkpointId")
+                if operation.get("failureCause") is not None or type(cid) is not int or cid <= 0:
+                    raise RuntimeError("failed seal checkpoint operation")
+                self.proof.update(checkpoint_id=cid, completed_at=clock())
+        return result
+
+
 def verify_quote(raw, quote, position):
     item = json.loads(raw)
     expected = {k: v for k, v in quote.items() if k != "kind"}
@@ -111,6 +136,7 @@ class Partitioned:
         self._source_state = None
         self._source_partitions = {}
         self.source_consumer = None
+        self.seal_marker = None
         self.last_fetch_wait_ms = 0.0
         self.audit = {p: [] for p in self.parts}
         self.outputs = [TopicPartition(self.topics[k], 0) for k in ("preview", "out")]
@@ -181,7 +207,7 @@ class Partitioned:
         return [ends[tp] - offsets[tp].offset if tp in offsets and offsets[tp].offset >= 0 else None
                 for tp in self.inputs]
 
-    async def barrier(self, stage):
+    async def barrier(self, stage, *, manager=None):
         async def offsets(group):
             for attempt in range(6):
                 started = clock()
@@ -199,7 +225,7 @@ class Partitioned:
                     await asyncio.sleep(0.1 * 2**attempt)
 
         admin = SimpleNamespace(list_consumer_group_offsets=offsets)
-        await finish_job(self.manager, self.job, admin, "partitioned-" + self.run,
+        await finish_job(manager or self.manager, self.job, admin, "partitioned-" + self.run,
                          self.topics["in"], self.targets.copy(), stage)
         stage["offset_barrier_ns"] = time_ns()
         if stage["input_committed"] != self.targets:
@@ -208,6 +234,41 @@ class Partitioned:
         stage["checkpoints"] = state["counts"]
         if state["counts"]["failed"]:
             raise RuntimeError("failed checkpoint")
+        return state
+
+    async def _confirm_seal(self, stage):
+        """A verified seven-way fast seal arms the existing final barrier exactly once."""
+        from .p4_seal_checkpoint import record_checkpoint
+        expected, self.seal_marker = self.seal_marker, None
+        if self.read != self.targets or stage["job"] != self.job:
+            raise ValueError("unverified source at seal checkpoint")
+
+        async def receive():
+            record = await self.consumer.getone(self.outputs[1])
+            stage["seal_at"]["transaction_marker"] = clock()
+            stage["seal_checkpoint"].update(marker_ns=time_ns(), marker_offset=record.offset)
+            if (record.topic != self.outputs[1].topic or record.partition != 0
+                    or record.offset < len(self.positions) or record.value != expected):
+                raise ValueError("unconfirmed seal")
+
+        # Observe actual read_committed arrival, even if the broker publishes it
+        # before the next REST status poll or a regular checkpoint wins the race.
+        receiver = asyncio.create_task(receive())
+        try:
+            state, cancelled = await _settle_job_call(self.barrier(stage, manager=_SealJob(self.manager, stage)))
+            if cancelled is not None:
+                raise cancelled
+            if not receiver.done():
+                async with asyncio.timeout(30):
+                    await receiver
+                state = await asyncio.to_thread(self.manager._request_sync, f"/jobs/{self.job}/checkpoints")
+                stage["checkpoints"] = state["counts"]
+            await receiver
+            stage["seal_checkpoint"]["barrier_checked_ns"] = time_ns()
+            record_checkpoint(stage, state)
+        finally:
+            receiver.cancel()
+            await asyncio.gather(receiver, return_exceptions=True)
 
     @asynccontextmanager
     async def phase(self, stage, savepoint=None):
@@ -224,7 +285,10 @@ class Partitioned:
             if 2 not in stage["vertices"].values():
                 raise RuntimeError("parallel source not running")
             yield
-            await self.barrier(stage)
+            if self.seal_marker is None:
+                await self.barrier(stage)
+            else:
+                await self._confirm_seal(stage)
             if savepoint and not stage["checkpoints"].get("restored", 0):
                 raise RuntimeError("Flink did not report restoring the supplied Savepoint")
         finally:
@@ -462,6 +526,8 @@ class Partitioned:
             await self.send(dict(fault, seq=len(self.positions) + 1, revision=fault["revision"] + 1), p)
             stage["post_seal_barrier"] = {}
             await self.barrier(stage["post_seal_barrier"])
+        if "seal_checkpoint" in stage:
+            stage["seal_checkpoint"]["seal_send_started_ns"] = time_ns()
         await asyncio.gather(*(close(p) for p in remaining))
         stage["partition_quotes"] = self.counts.copy()
 

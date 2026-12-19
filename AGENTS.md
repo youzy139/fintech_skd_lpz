@@ -1,5 +1,7 @@
 # AGENTS.md
 
+[v0.7.21 主动封口](docs/releases/v0.7.21.md)只在全新无宿主端口的隔离项目中设置 `MARKETLENS_P4_SEAL_CHECKPOINT=1`。必须先收到七分区完整快速封口并复核来源，再并行等待原事务标记与原最终 Checkpoint。保留 5000 ms 周期、目标位点、Savepoint、尾部、逐条审计及 WAL 屏障。任何失败保留证据，P4 仍开放。
+
 2026-12-19 [v0.7.20 流式终验基线](docs/releases/v0.7.20.md)仅用于独立隔离基准。驱动设置 MARKETLENS_P4_STREAM_PROOF=1 做 HTTP 双跑，设为 wal 在日终从同一只读快照逐行核对结果、发件箱和实际收件。恢复重审完整前缀，保留租约内复核、独立进程和所有 Flink 屏障。未设置时保留原路径。P4 开放。
 
 2026-12-19 [v0.7.19 独立增量审计基线](docs/releases/v0.7.19.md)只在全新隔离基准中给驱动设置 MARKETLENS_P4_AUDIT_MATH=prefix，配合 --audit process --incremental-audit --audit-cache --audit-delta 使用。默认保留 scalar。独立核验每一笔、恢复时重审全部持久前缀、摘要与全部 Flink 屏障不变。4,000 档冷启动及最慢一路未稳定达标，P4 开放。

@@ -358,30 +358,56 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                         online.mark_seal()
                     if end == len(quotes):
                         stage["seal_start"] = clock()
+                        if getattr(args, "seal_checkpoint", False):
+                            stage["seal_checkpoint"] = {}
                         await client.seal(stage, quotes[-1] if args.restore else None)
-                        preview, committed = [await client.consumer.getone(part) for part in client.outputs]
-                        if preview.value != committed.value:
-                            raise ValueError("unconfirmed seal")
-                        latest = json.loads(stream.raw[-1])["features"]
-                        info["seal"] = client.marker(committed.value, latest, args.restore)
+                        timing = stage["seal_at"] = {"sent": clock()}
+                        preview = await client.consumer.getone(client.outputs[0])
+                        timing["fast_marker"] = clock()
+                        if "seal_checkpoint" in stage:
+                            # Only a complete marker with every partition digest and
+                            # no pending revisions can arm the final checkpoint.
+                            marker = client.marker(preview.value, json.loads(stream.raw[-1])["features"], args.restore)
+                            if (preview.topic != client.outputs[0].topic or preview.partition != 0
+                                    or preview.offset != len(quotes)):
+                                raise ValueError("unexpected fast marker position")
+                            client.seal_marker = preview.value
+                        else:
+                            committed = await client.consumer.getone(client.outputs[1])
+                            timing["transaction_marker"] = clock()
+                            if preview.value != committed.value:
+                                raise ValueError("unconfirmed seal")
+                            latest = json.loads(stream.raw[-1])["features"]
+                            info["seal"] = client.marker(committed.value, latest, args.restore)
                     else:
                         # A physical duplicate before the Savepoint must not change the accepted prefix.
                         await client.send(quotes[0], client.positions[1][0])
                     await client.verify_source()
+                    if "seal_at" in stage:
+                        timing["source_checked"] = clock()
                 previous = stage["savepoint"]
+                if "seal_checkpoint" in stage:
+                    info["seal"] = marker
+                if "seal_at" in stage:
+                    timing["stopped_and_drained"] = clock()
                 if spool is not None:
                     cancelled = Event()
                     proof = await online.drain() if online is not None else None
+                    if "seal_at" in stage:
+                        timing["audit_ready"] = clock()
                     digest, business, last = await _settled(
                         audit_stream, args.base_url, service, spool, reference, seed, quotes, end, stage,
                         cancelled, args.audit, proof, args.seal_pipeline, root, delivery, interrupt=cancelled.set)
                     if end == len(quotes):
+                        timing["rechecked"] = clock()
                         # Start the atomic recheck with a freshly renewed lease. Expiry
                         # during verification still rolls back the whole finalization.
                         await service.lane.call(service.renew, lease.owner, lease.epoch)
                         publishing = clock()
+                        timing["renewed"] = publishing
                         profile = stage.setdefault("final_profile", {}) if delivery is not None else None
                         when = await publish_proof(args.base_url, service, lease, end, last, digest, profile)
+                        timing["visible"] = when
                         stage["final_publish_ms"] = (when - publishing) * 1000
                         info.update(final_from_first_ms=(when - samples[0]["sent"]) * 1000,
                                     seal_to_final_ms=(when - stage["seal_start"]) * 1000,
@@ -574,6 +600,15 @@ def options(argv=None):
     if args.prime and args.restore:
         parser.error("--prime is only for fresh sustained runs")
     args.runs = 1 if args.restore else args.runs or 2
+    checkpoint = os.getenv("MARKETLENS_P4_SEAL_CHECKPOINT", "0")
+    if checkpoint != "0":
+        from .p4_seal_checkpoint import valid_config
+        if (checkpoint != "1" or not valid_config(vars(args))
+                or os.getenv("MARKETLENS_P4_AUDIT_MATH") != "prefix"
+                or any(os.getenv("MARKETLENS_P4_" + key) is not None
+                       for key in ("RECEIPTS", "WRITER_GROUP", "RECEIVE_BUFFER"))):
+            parser.error("seal checkpoint requires the independent wake/prefix/WAL baseline")
+        args.seal_checkpoint = True
     if (not 1 <= args.kafka_batch <= 32 or args.stagger and args.restore
             or args.kafka_inflight > 1 and args.kafka_batch == 1
             or not 0 <= args.merge_ms <= 5 or not args.merge_rows and args.merge_ms

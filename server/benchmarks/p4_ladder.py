@@ -572,6 +572,19 @@ def step(report, path=None):
             not (incremental and config.get("business_commit"))
             or any(config.get(mode) for mode in ("warmup", "provisional", "seal_pipeline"))):
         raise ValueError("invalid independent stream proof policy")
+    if "seal_checkpoint" in config:
+        if __package__:
+            from .p4_seal_checkpoint import valid_config, verify_lane
+        else:
+            from p4_seal_checkpoint import valid_config, verify_lane
+        if (config["seal_checkpoint"] is not True or not valid_config(config)
+                or methods - {"prefix"} or report.get("checkpoint_ms") != 5000):
+            raise ValueError("invalid final checkpoint policy")
+        if report.get("complete"):
+            for lane in lanes:
+                verify_lane(lane, config.get("restore", False))
+    elif any("seal_checkpoint" in phase for lane in lanes for phase in lane.get("phases", [])):
+        raise ValueError("unexpected final checkpoint probe")
     if config.get("restore"):
         if __package__:
             from .p4_stream_ladder import recovery_decisions
@@ -663,6 +676,7 @@ _COMPARISONS = {"limit": "limit_comparison", "max_wait_ms": "max_wait_ms_compari
                 "source_commit": "source_commit_comparison",
                 "audit_math": "audit_math_comparison",
                 "stream_proof": "stream_proof_comparison",
+                "seal_checkpoint": "seal_checkpoint_comparison",
                 "warmup": "warmup_comparison", "seal_pipeline": "seal_pipeline_comparison",
                 "direct_delivery": "direct_delivery_comparison", "provisional": "provisional_comparison",
                 "source_pipeline": "source_pipeline_comparison", "audit_delta": "audit_delta_comparison",
@@ -704,6 +718,7 @@ def _collect(groups, report, result):
     config.setdefault("warmup", False)
     config.setdefault("seal_pipeline", False)
     config.setdefault("stream_proof", False)
+    config.setdefault("seal_checkpoint", False)
     config.setdefault("isolation", "shared")
     config["merge"] = (config.pop("merge_rows", 0), float(config.pop("merge_ms", 0)))
     code, jar = report.get("code"), report.get("jar_sha256")

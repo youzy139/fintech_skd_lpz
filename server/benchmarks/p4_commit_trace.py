@@ -118,7 +118,19 @@ def reconcile(report, lines):
                         or stage["input_committed"] != stage["input_target"]
                         or stage["offset_polls"][-1]["remaining"] != [0] * 7):
                     raise ValueError("missing committed broker vector")
-                barriers[kind].append(_match(records, target, stage["offset_barrier_ns"]))
+                matched = _match(records, target, stage["offset_barrier_ns"])
+                if "seal_checkpoint" in stage:
+                    requested = stage["seal_checkpoint"]["checkpoint_id"]
+                    # Distinguish a periodic checkpoint that covered the same
+                    # prefix before us. The requested ID itself must match too.
+                    pair = _match([r for r in records if r["checkpoint"] == requested], target,
+                                  stage["seal_checkpoint"]["barrier_checked_ns"])
+                    pair.update(run=lane["run"], first=matched["checkpoint"],
+                                attribution=stage["seal_checkpoint"]["attribution"])
+                    if pair["attribution"] == "target_only" and pair["first"] != requested:
+                        raise ValueError("conflicting seal checkpoint attribution")
+                    barriers["requested"].append(pair)
+                barriers[kind].append(matched)
     summary = {}
     for kind, group in barriers.items():
         readers = [r for pair in group for r in pair["readers"]]
