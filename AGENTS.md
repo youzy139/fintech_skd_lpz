@@ -1,5 +1,7 @@
 # AGENTS.md
 
+2026-12-19 [v0.7.19 独立增量审计基线](docs/releases/v0.7.19.md)只在全新隔离基准中给驱动设置 MARKETLENS_P4_AUDIT_MATH=prefix，配合 --audit process --incremental-audit --audit-cache --audit-delta 使用。默认保留 scalar。独立核验每一笔、恢复时重审全部持久前缀、摘要与全部 Flink 屏障不变。4,000 档冷启动及最慢一路未稳定达标，P4 开放。
+
 2026-12-19 [v0.7.18 隔离实验基线](docs/releases/v0.7.18.md)保留原 KafkaSource 默认值。验证单独唤醒时固定 `--prime --limit 16 --max-wait-ms 0 --direct-delivery`，只切换 trace 与 wake，预热和封存均关闭。反馈审计另在本地实验分支，不并入 main。日终位点等待从最终检查点 REST 返回后计，不能外推为整段提交或业务可读时间。4,000 档未稳定，暂停升档，P4 保持开放。
 
 2026-12-19 [KafkaSource 位点唤醒实验](docs/p4-source-wakeup.md)只用于新隔离项目。保留默认 stock、10 秒 poll、5 秒检查点和所有原屏障。trace 与 wake 使用同一作业包，按运行、检查点、读者和完整位点向量核对。唤醒不能代替提交。再均衡探针仅允许本轮新建恢复运行的专属消费组，不得代提交。独立审计调度与位点实验分开运行。

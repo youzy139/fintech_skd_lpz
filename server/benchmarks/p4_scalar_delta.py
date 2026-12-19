@@ -61,14 +61,17 @@ class ScalarDelta:
         if not isfinite(market) or not isfinite(momentum):
             return None
         self.market[-1] = market
-        volatility = pd.Series(self.market).rolling(base._volatility).std().iat[-1] * np.sqrt(252)
-        corr = pd.DataFrame(self.returns).corr(min_periods=20).to_numpy()[self.upper]
-        valid = corr[np.isfinite(corr)]
+        volatility, valid = self._rolling()
         if not valid.size or not isfinite(volatility):
             return None
         return dict(market_return=market, volatility=volatility, momentum=momentum,
                     correlation=valid.mean(), trend=_average(self.trends),
                     sample_count=int(np.count_nonzero(~np.isnan(self.returns[-1]))))
+
+    def _rolling(self):
+        volatility = pd.Series(self.market).rolling(self.base._volatility).std().iat[-1] * np.sqrt(252)
+        corr = pd.DataFrame(self.returns).corr(min_periods=20).to_numpy()[self.upper]
+        return volatility, corr[np.isfinite(corr)]
 
     def bind(self, session):
         """The domain fitted and aligned on history only. Retain no prediction."""
@@ -76,13 +79,17 @@ class ScalarDelta:
         self.input = np.empty((1, len(FEATURE_COLUMNS)))
         self.frame = pd.DataFrame(self.input, columns=FEATURE_COLUMNS, copy=False)
 
-    def predict(self, row):
-        """An independent one-row sklearn transform; never send a batch to PCA."""
-        session = self.session
-        scaler, pca, cluster = session.fitted
-        self.input[0] = [row[key] for key in FEATURE_COLUMNS]
+    def _project(self):
+        scaler, pca, _ = self.session.fitted
         scaled = scaler.transform(self.frame)
-        reduced = pca.transform(scaled)
+        return scaled, pca.transform(scaled)
+
+    def predict(self, row):
+        """An independent one-row transform; never send a batch to PCA."""
+        session = self.session
+        _, _, cluster = session.fitted
+        self.input[0] = [row[key] for key in FEATURE_COLUMNS]
+        scaled, reduced = self._project()
         distances = np.linalg.norm(reduced - cluster.cluster_centers_, axis=1)
         k = int(np.argmin(distances))
         identity = int(session.regime_ids[k]) if session.regime_ids is not None else k

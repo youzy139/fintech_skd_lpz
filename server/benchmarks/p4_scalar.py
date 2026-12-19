@@ -67,7 +67,9 @@ class _AlertPrefix:
 class CachedScalar:
     """Owned by one audit worker. No hot model outputs or fitted intraday state."""
 
-    def __init__(self, reference: PreviewEngine, *, incremental=False):
+    def __init__(self, reference: PreviewEngine, *, incremental=False, prefix=False):
+        if type(prefix) is not bool or prefix and not incremental:
+            raise ValueError("prefix math requires incremental audit")
         self.reference = reference
         self.day = reference.day
         self.cached_rows = self.fallback_rows = 0
@@ -85,7 +87,10 @@ class CachedScalar:
         self.market[:-1] = base._market
         self.frame = None
         self.delta = None
-        if incremental:
+        if prefix:
+            from .p4_audit_math import PrefixDelta
+            self.delta = PrefixDelta(reference, self.market)
+        elif incremental:
             from .p4_scalar_delta import ScalarDelta
             self.delta = ScalarDelta(reference, self.market)
 

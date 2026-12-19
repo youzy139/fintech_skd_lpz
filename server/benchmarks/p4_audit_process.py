@@ -37,15 +37,15 @@ def _verify_delta(reference, seed, pairs):
             raise ValueError("persisted decision differs from incremental scalar replay")
 
 
-def _worker(pipe, slot, bootstrap, cached=False, incremental=False):
+def _worker(pipe, slot, bootstrap, cached=False, incremental=False, method="scalar"):
     """Only a historical engine and checked pairs cross this private channel."""
     with pipe:
         reference, seed, expected = _unpack_bootstrap(bootstrap)
         channel = BatchChannel(pipe, slot)
         if cached:
             from .p4_scalar import CachedScalar
-            reference = CachedScalar(reference, incremental=incremental)
-        channel.send(("ready", os.getpid(), seed["run_id"], seed["day"], expected, cached, incremental))
+            reference = CachedScalar(reference, incremental=incremental, prefix=method == "prefix")
+        channel.send(("ready", os.getpid(), seed["run_id"], seed["day"], expected, cached, incremental, method))
         digest = sha256()
         count = 0
 
@@ -97,6 +97,9 @@ class ScalarAudit:
             raise ValueError("invalid scalar audit cache policy")
         self.cached = cached
         self.incremental = incremental
+        self.method = os.environ.get("MARKETLENS_P4_AUDIT_MATH", "scalar")
+        if self.method not in ("scalar", "prefix") or self.method == "prefix" and not incremental:
+            raise ValueError("invalid audit math policy (prefix requires --audit-delta)")
         if type(expected_count) is not int or expected_count <= 0 or seed["day"] != reference.day.isoformat():
             raise ValueError("invalid scalar audit count or day")
         if any(row["date"] >= seed["day"] for row in seed.get("history", ())):
@@ -147,12 +150,12 @@ class ScalarAudit:
             self.bootstrap = _pack_bootstrap(ctx, reference, seed, self.expected)
             self.bootstrap_bytes = len(self.bootstrap[0])
             self.process = ctx.Process(target=_worker,
-                                       args=(self.child, slot, self.bootstrap, self.cached, self.incremental),
+                                       args=(self.child, slot, self.bootstrap, self.cached, self.incremental, self.method),
                                        daemon=True, name=f"audit-{self.run[:8]}")
             self.process.start()
             self.child.close()
             if self._receive(45) != ("ready", self.process.pid, self.run, self.day, self.expected,
-                                     self.cached, self.incremental):
+                                     self.cached, self.incremental, self.method):
                 raise ValueError("invalid scalar audit handshake")
             self.bootstrap = None
             self.startup_ms = (clock() - self.started) * 1000
@@ -234,7 +237,7 @@ class ScalarAudit:
         self.finished = True
         return dict(pid=self.process.pid, exitcode=self.process.exitcode, rows=rows, digest=digest,
                     cached=self.cached, incremental=self.incremental, cached_rows=hits, fallback_rows=fallback,
-                    cpu_s=cpu, peak_rss_kib=peak, startup_ms=self.startup_ms,
+                    math=self.method, cpu_s=cpu, peak_rss_kib=peak, startup_ms=self.startup_ms,
                     elapsed_ms=(clock() - self.started) * 1000, pages=self.pages, bootstrap_bytes=self.bootstrap_bytes)
 
     def _close(self):
