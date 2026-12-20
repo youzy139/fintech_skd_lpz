@@ -1,0 +1,9 @@
+# Last overlay, only on a new P4 project without host ports.
+services:
+  jobmanager:
+    image: ${P4_FIRST_CHECKPOINT_IMAGE:?Build the isolated scheduler image}
+    environment:
+      MARKETLENS_P4_CHECKPOINT_GATE_DIR: /opt/flink/checkpoints/p4-deployment/released
+  driver:
+    volumes:
+      - checkpoints:/opt/flink/checkpoints

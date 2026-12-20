@@ -134,7 +134,7 @@ def _join(children, barrier, grace=90):
 
 async def run_processes(args, root, lanes, plans):
     ctx = mp.get_context("spawn")
-    barriers = make_barriers(ctx, len(lanes))
+    barriers = make_barriers(ctx, len(lanes), deployment=bool(getattr(args, "checkpoint_startup", None)))
     children, blocks = [], []
     try:
         for index, (lane, plan) in enumerate(zip(lanes, plans, strict=True)):

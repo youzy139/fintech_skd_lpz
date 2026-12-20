@@ -28,14 +28,16 @@ public final class MarketLensCommitSource<T> extends KafkaSource<T> {
     private final KafkaRecordDeserializationSchema<T> decoder;
     private final String run;
     private final boolean wake;
+    private final String deploymentToken;
 
     public MarketLensCommitSource(KafkaSource<T> source, KafkaRecordDeserializationSchema<T> decoder,
-                                  String run, boolean wake) {
+                                  String run, boolean wake, String deploymentToken) {
         super(source.getKafkaSubscriber(), OffsetsInitializer.earliest(), source.getStoppingOffsetsInitializer(),
                 source.getBoundedness(), decoder, properties(source), null);
         this.decoder = decoder;
         this.run = run;
         this.wake = wake;
+        this.deploymentToken = deploymentToken;
     }
 
     private static Properties properties(KafkaSource<?> source) {
@@ -52,7 +54,7 @@ public final class MarketLensCommitSource<T> extends KafkaSource<T> {
         });
         var metrics = new KafkaSourceReaderMetrics(context.metricGroup());
         var queue = new FutureCompletingBlockingQueue<RecordsWithSplitIds<ConsumerRecord<byte[], byte[]>>>();
-        var manager = new CommitProbe(queue, properties(this), context, metrics, run, wake);
+        var manager = new CommitProbe(queue, properties(this), context, metrics, run, wake, deploymentToken);
         return new KafkaSourceReader<T>(queue, manager, new KafkaRecordEmitter<>(decoder),
                 getConfiguration(), context, metrics) {
             @Override

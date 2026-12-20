@@ -63,6 +63,7 @@ public final class PartitionedIncrementalJob {
         int count = params.getInt("partitionCount", 0);
         int readers = params.getInt("parallelism", 1);
         int buffer = params.getInt("bufferMs", 100);
+        String deploymentToken = params.get("deploymentToken");
         if (!run.matches("[a-f0-9]{32}") || !SESSION.equals(params.getRequired("sessionId"))
                 || !params.getRequired("inputTopic").equals(prefix + "in")
                 || !params.getRequired("previewTopic").equals(prefix + "preview")
@@ -70,6 +71,8 @@ public final class PartitionedIncrementalJob {
                 || !params.getRequired("groupId").equals(GROUP + run)
                 || params.getLong("checkpointInterval", 5000) != 5000
                 || !Set.of("stock", "trace", "wake").contains(params.get("sourceCommit", "stock"))
+                || deploymentToken != null && (!deploymentToken.matches("[a-f0-9]{32}")
+                                               || !params.get("sourceCommit", "stock").equals("wake"))
                 || count < 1 || count > 256 || readers < 1 || readers > Math.min(count, 4)
                 || buffer != 100 && buffer != 5) {
             throw new IllegalArgumentException("Expected isolated partitioned incremental benchmark");
@@ -109,7 +112,8 @@ public final class PartitionedIncrementalJob {
                 .build();
         String mode = params.get("sourceCommit", "stock");
         if (!mode.equals("stock")) {
-            source = new MarketLensCommitSource<>(source, decoder, run, mode.equals("wake"));
+            source = new MarketLensCommitSource<>(source, decoder, run, mode.equals("wake"),
+                    params.get("deploymentToken"));
         }
         var watermarks = WatermarkStrategy.<Input>forBoundedOutOfOrderness(Duration.ofDays(2))
                 .withTimestampAssigner((item, timestamp) -> item.timestamp)

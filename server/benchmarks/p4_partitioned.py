@@ -74,7 +74,17 @@ class Job(FlinkJobManager):
                     partitionCount=self.settings["partitions"], parallelism=2, bufferMs=self.settings["buffer"])
         if self.settings.get("source_commit", "stock") != "stock":
             args["sourceCommit"] = self.settings["source_commit"]
+        if self.settings.get("deployment_token"):
+            args["deploymentToken"] = self.settings["deployment_token"]
         return [part for key, value in args.items() for part in (f"--{key}", str(value))]
+
+    def _start_sync(self, session_id, run_id, kafka, savepoint_path=None):
+        if not self.settings.get("deployment_token"):
+            return super()._start_sync(session_id, run_id, kafka, savepoint_path)
+        payload = dict(parallelism=1, programArgsList=self._program_args(session_id, run_id, kafka))
+        if savepoint_path:
+            payload["savepointPath"] = savepoint_path
+        return self._request_sync(f"/jars/{self._jar_id_sync()}/run", payload)["jobid"]
 
     def _request_sync(self, path, payload=None, method=None):
         if path.startswith("/jars/") and path.endswith("/run"):
@@ -277,6 +287,9 @@ class Partitioned:
         self.job, cancelled = await _settle_job_call(
             self.manager.start(SESSION, self.run, {"topic": self.topics["in"]}, savepoint))
         stage.update(job=self.job, ready_ms=(clock() - begin) * 1000)
+        deployment = stage.get("first_checkpoint_deployment")
+        if deployment is not None:
+            deployment["submitted_ms"] = time_ns() // 1_000_000
         try:
             if cancelled is not None:
                 raise cancelled  # We now own the job ID and can stop it in finally.
@@ -293,7 +306,12 @@ class Partitioned:
                 raise RuntimeError("Flink did not report restoring the supplied Savepoint")
         finally:
             begin = clock()
-            saved, interrupted = await _settle_job_call(self.manager.stop(self.job))
+            if deployment is not None and deployment.get("first", {}).get("status") != "COMPLETED":
+                _, interrupted = await _settle_job_call(
+                    asyncio.to_thread(self.manager._cancel_sync, self.job))
+                saved = None
+            else:
+                saved, interrupted = await _settle_job_call(self.manager.stop(self.job))
             stage.update(savepoint=saved, stop_ms=(clock() - begin) * 1000)
             if interrupted is not None:
                 raise interrupted

@@ -298,6 +298,11 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
         for phase, (start, end) in enumerate(zip(cuts, cuts[1:])):
             stage = {}
             info["phases"].append(stage)
+            startup = getattr(args, "checkpoint_startup", None)
+            if startup:
+                from .p4_first_checkpoint import observe, prepare
+                client.manager.settings["deployment_token"] = prepare(stage, startup)
+                initial_offsets = client.targets.copy()
             begin = clock()
             decision = (dict(seed=seed, plan=quotes, start=start, end=end, stage=stage,
                              direct_delivery=args.direct_delivery, provisional=args.provisional,
@@ -320,7 +325,11 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                                                audit_cache=args.audit_cache, delta=args.audit_delta,
                                                seal_pipeline=args.seal_pipeline)
                     online = await resources.enter_async_context(auditor.running())
-                async with client.phase(stage, previous):
+                async with client.phase(stage, previous), AsyncExitStack() as deployment_tasks:
+                    checkpoint = None
+                    if startup:
+                        group = await deployment_tasks.enter_async_context(asyncio.TaskGroup())
+                        checkpoint = group.create_task(observe(client, stage, initial_offsets, barriers[phase + 2]))
                     async with resident(args.model, engine, prefix[0], run, start + 1, stage,
                                         vector=args.vector, batch_limit=args.limit,
                                         warmup=args.warmup and not start) as model:
@@ -332,6 +341,8 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                             info["recovery_ready_ms"] = (clock() - begin) * 1000
                         stream = streams[run] = Stream(client, service, lease, policy, quotes, samples,
                                                        start, end, prefix, model, args, lane=lane, spool=spool)
+                        if startup:
+                            stream.checkpoint_deployment = stage["first_checkpoint_deployment"]
                         stream.online_audit = online
                         if delivery is not None:
                             delivery.begin(stage, start, end)
@@ -344,7 +355,11 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                             if args.warmup and not start:
                                 await client.wait_seed_commit(stage)
                                 await asyncio.to_thread(warm_readers, args.base_url, run, stage)
+                            if startup == "ready":
+                                await checkpoint
                             await stream.exchange(args.base_url, barriers[phase], stage, trace)
+                            if checkpoint is not None:
+                                await checkpoint
                             # Empty partitions have no quote to trigger a read of their seed.
                             await client.verify_source()
                         # No lane may start shutdown or final reconciliation during a peer's load window.
@@ -474,7 +489,11 @@ async def execute(args, root, report):
     days = [date(2020, 4, 16)] if args.restore else [date(2020, 4, 15), date(2020, 4, 16)] * (args.runs // 2)
     manager = Job(dict(rest_url="http://jobmanager:8081"))
     report["cluster"] = await asyncio.to_thread(manager._request_sync, "/overview")
-    if report["cluster"]["slots-available"] < 2 * len(days):
+    # The early-ingress test adds slots after submitting to a fresh stack.
+    # Every execution must still start before the deployment deadline.
+    early_deployment = getattr(args, "checkpoint_startup", None) == "early"
+    minimum_slots = 2 if early_deployment else 2 * len(days)
+    if report["cluster"]["slots-available"] < minimum_slots:
         raise RuntimeError("need two free Flink slots per run")
     lanes = report["lanes"] = [{} for _ in days]
     plans = [plan(catalog, config, args, day, info) for day, info in zip(days, lanes)]
@@ -555,6 +574,8 @@ def options(argv=None):
     parser.add_argument("--limit", type=int, choices=P4_BATCH_SIZES, default=8)
     parser.add_argument("--max-wait-ms", type=float, default=0)
     parser.add_argument("--restore", action="store_true", help="separate recovery probe, excluded from sustained tests")
+    parser.add_argument("--checkpoint-startup", choices=["ready", "early"],
+                        help="isolated scheduler gate, with input after readiness or immediately after submission")
     args = parser.parse_args(argv)
     streaming = os.getenv("MARKETLENS_P4_STREAM_PROOF", "0")
     if streaming not in ("0", "1", "wal", "once"):
@@ -598,6 +619,8 @@ def options(argv=None):
         parser.error("process isolation requires stream storage, worker Journal, pipe/shm model and process audit")
     if args.restore and args.runs is not None:
         parser.error("recovery is a single, separate run")
+    if args.checkpoint_startup and (args.isolation != "process" or args.source_commit != "wake" or args.warmup):
+        parser.error("checkpoint startup requires isolated processes and wake source, without warmup")
     if args.audit == "process" and args.storage != "stream":
         parser.error("process audit requires --storage stream")
     if args.prime and args.restore:

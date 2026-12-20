@@ -4,7 +4,7 @@ import org.apache.flink.api.connector.source.SourceReaderContext;
 import org.apache.flink.connector.base.source.reader.RecordsWithSplitIds;
 import org.apache.flink.connector.base.source.reader.synchronization.FutureCompletingBlockingQueue;
 import org.apache.flink.connector.kafka.source.metrics.KafkaSourceReaderMetrics;
-import org.apache.flink.connector.kafka.source.reader.KafkaPartitionSplitReader;
+import org.apache.flink.connector.kafka.source.reader.MarketLensDeploymentReader;
 import org.apache.flink.connector.kafka.source.reader.fetcher.KafkaSourceFetcherManager;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
@@ -28,8 +28,8 @@ public final class CommitProbe extends KafkaSourceFetcherManager {
 
     public CommitProbe(FutureCompletingBlockingQueue<RecordsWithSplitIds<ConsumerRecord<byte[], byte[]>>> queue,
                        Properties props, SourceReaderContext context, KafkaSourceReaderMetrics metrics,
-                       String run, boolean wake) {
-        super(queue, () -> new Reader(props, context, metrics), ignored -> {});
+                       String run, boolean wake, String deploymentToken) {
+        super(queue, () -> new Reader(props, context, metrics, deploymentToken), ignored -> {});
         this.reader = run + "/" + context.getIndexOfSubtask();
         this.wake = wake;
     }
@@ -117,11 +117,11 @@ public final class CommitProbe extends KafkaSourceFetcherManager {
         }
     }
 
-    private static final class Reader extends KafkaPartitionSplitReader {
+    private static final class Reader extends MarketLensDeploymentReader {
         final Gate gate = new Gate(this::wakeUp);
 
-        Reader(Properties props, SourceReaderContext context, KafkaSourceReaderMetrics metrics) {
-            super(props, context, metrics);
+        Reader(Properties props, SourceReaderContext context, KafkaSourceReaderMetrics metrics, String deploymentToken) {
+            super(props, context, metrics, deploymentToken);
         }
 
         @Override

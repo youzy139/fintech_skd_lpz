@@ -8,6 +8,7 @@ from hashlib import sha256
 from http.client import HTTPConnection
 import json
 from time import perf_counter as clock
+from time import time_ns
 import urllib.request
 
 from fastapi import WebSocket
@@ -202,6 +203,10 @@ class Stream:
             return
         cursor = self.start
         async for batch in self.batches(socket):
+            if cursor == self.start and hasattr(self, "checkpoint_deployment"):
+                deployment = self.checkpoint_deployment
+                deployment["first_gateway_ms"] = time_ns() // 1_000_000
+                print(f"ML_FIRST_INGRESS {self.run} {deployment['first_gateway_ms']}", flush=True)
             if self.config.kafka_batch == 1:
                 await self.client.offer(batch[0])
             else:
