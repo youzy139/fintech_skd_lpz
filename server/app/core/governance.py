@@ -168,7 +168,10 @@ class GovernanceMiddleware:
                     if self.limiter.client is None:
                         incoming_allowed = self.limiter.check(identity, "message").allowed
                     else:
-                        incoming_allowed = (await asyncio.to_thread(self.limiter.check, identity, "message")).allowed
+                        from app.core.executors import bounded_executor
+
+                        incoming_allowed = (await asyncio.get_running_loop().run_in_executor(
+                            bounded_executor("governance"), self.limiter.check, identity, "message")).allowed
                     if incoming_allowed:
                         return event
                     await reject(429, "订阅消息过于频繁")
@@ -184,7 +187,10 @@ class GovernanceMiddleware:
                     if self.limiter.client is None:
                         decision = self.limiter.check(identity, category)
                     else:
-                        decision = await asyncio.to_thread(self.limiter.check, identity, category)
+                        from app.core.executors import bounded_executor
+
+                        decision = await asyncio.get_running_loop().run_in_executor(
+                            bounded_executor("governance"), self.limiter.check, identity, category)
                 finally:
                     scope.setdefault("state", {})["governance_ms"] = (time.perf_counter() - governance_started) * 1000
             except RedisError:

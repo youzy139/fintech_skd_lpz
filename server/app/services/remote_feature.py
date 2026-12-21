@@ -10,6 +10,7 @@ from app.core.config import AppConfig
 from app.core.observability import current_request_id
 from app.core.auth import outgoing_auth_headers
 from app.services.catalog_factory import create_catalog_reader
+from app.services.http_pool import PooledHttpClient
 
 
 class FeatureServiceError(RuntimeError):
@@ -17,7 +18,7 @@ class FeatureServiceError(RuntimeError):
 
 
 class RemoteFeatureClient:
-    def __init__(self, base_url: str, timeout_seconds: float = 10, opener: Callable[..., Any] = urlopen):
+    def __init__(self, base_url: str, timeout_seconds: float = 10, opener: Callable[..., Any] | None = None):
         parsed = urlsplit(base_url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("FEATURE_SERVICE_URL 必须是有效的 HTTP 地址")
@@ -26,9 +27,28 @@ class RemoteFeatureClient:
         if self.timeout_seconds <= 0:
             raise ValueError("特征服务超时必须大于 0 秒")
         self.opener = opener
+        self._pool = PooledHttpClient() if opener is None else None
 
     def get(self, path: str) -> Any:
-        request = Request(self.base_url + path, headers={"Accept": "application/json", "X-Request-ID": current_request_id(), **outgoing_auth_headers()})
+        url = self.base_url + path
+        headers = {"Accept": "application/json", "X-Request-ID": current_request_id(), **outgoing_auth_headers()}
+        if self._pool is not None:
+            try:
+                status, response_headers, payload = self._pool.request("GET", url, headers=headers, timeout=self.timeout_seconds)
+                if status >= 400:
+                    raise FeatureServiceError("特征与状态服务暂时不可用")
+                result = json.loads(payload.decode("utf-8"))
+                from app.core.observability import record_upstream_timing
+
+                timing = response_headers.get("X-MarketLens-Timing")
+                if timing:
+                    record_upstream_timing(current_request_id(), timing)
+                return result
+            except FeatureServiceError:
+                raise
+            except (TimeoutError, json.JSONDecodeError, UnicodeDecodeError, OSError, ValueError) as error:
+                raise FeatureServiceError("特征与状态服务暂时不可用") from error
+        request = Request(url, headers=headers)
         try:
             with self.opener(request, timeout=self.timeout_seconds) as response:
                 return json.loads(response.read().decode("utf-8"))

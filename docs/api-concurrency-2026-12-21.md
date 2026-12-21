@@ -43,6 +43,17 @@
 
 - 正式路径 p95 仍未达到 50 ms；机器可读报告：`server/data/benchmarks/formal-api-v0726.json`、`formal-api-t40-p8.json`、`formal-api-t96-p8.json`。结果仍然受同机 Docker/客户端调度、多层代理与重复鉴权影响，未描述为生产 SLA。
 
+## 正式路径逐跳 span 与执行器/连接池（2026-12-22）
+
+- 每个服务响应增加 `X-MarketLens-Timing`（JSON span 列表，含 service、total_ms、auth_ms、governance_ms、handler_ms），代理转发并合并上游 span；Nginx 配置增加 `X-Nginx-Timing`（request/upstream/connect/header 秒值，需重建前端镜像生效）。
+- 服务间 `feature_proxy`、`alert_proxy`、`RemoteCatalogClient`、`RemoteFeatureClient` 改为默认使用线程本地持久 `http.client` 连接池（保留 `urlopen/opener` 注入用于既有测试与回退，网络错误映射、有界超时不变）。
+- backend 的 auth、governance、proxy 从共享默认线程池拆到独立有界执行器（默认 40，proxy 至少 32），避免短鉴权/限流任务排在慢代理调用后面。
+- 正式 Nginx 多服务 101 用户（8 进程客户端、40 线程池）逐跳结果：
+  - backend p95 total / auth / governance / handler：共享线程池 baseline 约 112.1 / 47.9 / 47.1 / 56.1 ms；独立执行器两轮约 86.9/132.1、24.4/24.8、22.8/22.6、47.4/36.0 ms。
+  - feature-service p95 约 5.4–9.3 ms，alert-service 约 4.4–5.7 ms，data-service p95 约 5.3–5.5 ms（命中版本化读缓存的样本较少）。
+  - 客户端端到端：keep-alive p50 135.7→141.1/149.0 ms、p95 208.9→240.4/251.1 ms；两轮波动明显，未达标，仍保留为缺口。
+- 另测试了短期签名“主体断言”替代下游重复 SQLite 鉴权：两轮正式路径 keep-alive p95 约 274.7/293.9 ms，无稳定收益，已撤销该实验，不进入代码。原始逐跳/实验报告：`server/data/benchmarks/formal-api-hop*.json`。
+
 ## 结论与缺口
 
 - 并发用户数 >100 且无错误请求已验证；**API p95 <50ms 仍未达成**，不能把服务端局部路由 p95 或历史缓存命中结果替代客户端并发结论。

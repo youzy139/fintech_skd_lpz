@@ -20,6 +20,43 @@ from fastapi.responses import JSONResponse
 request_id_context: ContextVar[str] = ContextVar("request_id", default="")
 request_logger = logging.getLogger("marketlens.requests")
 REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
+_upstream_timing: dict[str, list[str]] = {}
+_upstream_timing_lock = RLock()
+
+
+def record_upstream_timing(request_id: str, value: str) -> None:
+    if not request_id or not value:
+        return
+    try:
+        parsed = json.loads(value)
+        if not isinstance(parsed, list):
+            return
+    except (TypeError, ValueError):
+        return
+    with _upstream_timing_lock:
+        _upstream_timing[request_id] = parsed
+        while len(_upstream_timing) > 2048:
+            _upstream_timing.pop(next(iter(_upstream_timing)))
+
+
+def _take_upstream_timing(request_id: str) -> list[dict[str, Any]]:
+    with _upstream_timing_lock:
+        return list(_upstream_timing.pop(request_id, []))
+
+
+def _append_timing_header(response, own: dict[str, Any], request_id: str) -> None:
+    spans: list[dict[str, Any]] = []
+    existing = response.headers.get("X-MarketLens-Timing")
+    if existing:
+        try:
+            parsed = json.loads(existing)
+            if isinstance(parsed, list):
+                spans.extend(item for item in parsed if isinstance(item, dict))
+        except (TypeError, ValueError):
+            pass
+    spans.extend(_take_upstream_timing(request_id))
+    spans.append(own)
+    response.headers["X-MarketLens-Timing"] = json.dumps(spans[-8:], separators=(",", ":"), ensure_ascii=False)
 
 
 def current_request_id() -> str:
@@ -156,6 +193,17 @@ def build_request_middleware(metrics: RequestMetrics, requests: dict[str, deque[
                 response = error_response(500, "internal_error", "服务器内部错误", "服务器内部错误")
             status = response.status_code
             response.headers["X-Request-ID"] = request_id
+            elapsed_ms = (perf_counter() - started) * 1000
+            auth_ms = getattr(request.state, "auth_verification_ms", None)
+            governance_ms = getattr(request.state, "governance_ms", None)
+            own = {
+                "service": service_name,
+                "total_ms": round(elapsed_ms, 3),
+                "auth_ms": round(auth_ms, 3) if auth_ms is not None else None,
+                "governance_ms": round(governance_ms, 3) if governance_ms is not None else None,
+                "handler_ms": round(max(0.0, elapsed_ms - (auth_ms or 0.0) - (governance_ms or 0.0)), 3),
+            }
+            _append_timing_header(response, own, request_id)
             return response
         finally:
             duration_ms = (perf_counter() - started) * 1000

@@ -581,7 +581,10 @@ class AuthMiddleware:
                     raise HTTPException(401, "请先登录", headers={"WWW-Authenticate": "Bearer"})
                 verification_started = time.perf_counter()
                 state = scope.setdefault("state", {})
-                principal = await asyncio.to_thread(auth_store().verify, token)
+                from app.core.executors import bounded_executor
+
+                principal = await asyncio.get_running_loop().run_in_executor(
+                    bounded_executor("auth"), auth_store().verify, token)
                 state["auth_verification_ms"] = (time.perf_counter() - verification_started) * 1000
                 state["principal"] = principal
                 authorize(principal, path, method)
