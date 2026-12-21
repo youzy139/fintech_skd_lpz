@@ -227,6 +227,10 @@ def audit_stream(base, service, spool, reference, seed, quotes, end, stage, canc
         # Exhaustion also checks the snapshot's final progress and hash chain.
         if next(rows, None) is not None:
             raise ValueError("unexpected Journal tail")
+        if "ack_overlap" in stage:
+            stage["journal_source_digest"] = last["source_digest"]
+            if stage["ack_overlap"]["source_digest"] != last["source_digest"]:
+                raise ValueError("asynchronous proof differs from Journal source chain")
 
     started = clock()
     if delivery is not None:
@@ -271,10 +275,33 @@ def audit_stream(base, service, spool, reference, seed, quotes, end, stage, canc
     return full.hexdigest(), business.hexdigest(), last
 
 
+@asynccontextmanager
+async def deploy_phase(client, stage, previous, args, barrier, lane):
+    """Bound concurrent first deployments. Every lane attends every rendezvous."""
+    if not getattr(args, "deploy_pairs", False):
+        async with client.phase(stage, previous):
+            yield
+        return
+    from .p4_source_ready import running_tasks
+    pair = lane // 2
+    proof = stage["deployment"] = dict(wait_at=clock(), pair=pair)
+    for _ in range(pair):
+        await barrier.wait()
+    async with client.phase(stage, previous):
+        async with asyncio.timeout(30):
+            await running_tasks(client, proof)
+        # No checkpoint is requested or skipped. The regular all-lane send
+        # barrier below remains the only origin of the absolute input plan.
+        for _ in range(pair, args.runs // 2 - 1):
+            await barrier.wait()
+        yield
+
+
 async def run_lane(args, root, info, services, streams, seed, quotes, engine, barriers, lane):
     run, contract = seed["run_id"], info["contract"]
     path = Path("/journal") / f"{run}.sqlite"
     client = Partitioned(seed, args.buffer_ms)
+    client.trace_join = getattr(args, "trace_join", False)
     if args.source_commit != "stock":
         client.manager.settings["source_commit"] = args.source_commit
     samples = info["samples"] = (SampleStore(len(quotes)) if args.storage == "stream"
@@ -288,15 +315,19 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
         delivery = None
         if getattr(args, "stream_proof", False):
             from .p4_stream_proof import DeliveryProof
-            delivery = DeliveryProof(stack, run, contract, len(client.parts), wal=args.stream_proof in ("wal", "once"),
-                                     once=args.stream_proof == "once")
+            delivery = DeliveryProof(stack, run, contract, len(client.parts),
+                                     wal=args.stream_proof in ("wal", "once"), once=args.stream_proof == "once")
         if args.storage == "stream":
             spool = stack.enter_context(Spool(client.parts))
             client.audit, client.positions = spool.audit, spool.positions
         await client.open(stack, split=args.source_pipeline)
+        client_open = clock()
         trace = stack.enter_context((root / f"{run}.jsonl").open("x", buffering=1))
         for phase, (start, end) in enumerate(zip(cuts, cuts[1:])):
-            stage = {}
+            # Record completed work on the same monotonic clock as the send
+            # barrier. No extra readiness probe or change to the send plan.
+            ready = {"client_open": client_open}
+            stage = {"readiness_at": ready}
             info["phases"].append(stage)
             begin = clock()
             decision = (dict(seed=seed, plan=quotes, start=start, end=end, stage=stage,
@@ -308,6 +339,7 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                                worker=args.journal == "worker", decision=decision,
                                split_delivery=args.split_delivery) as (service, lease),
                         AsyncExitStack() as resources):
+                ready["writer"] = clock()
                 rows = await service.lane.call(service.prefix if decision else service.journal.read)
                 if args.incremental_audit:
                     check_resume(info["phases"][phase - 1] if start else None, rows, lease.epoch, start)
@@ -320,19 +352,26 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                                                audit_cache=args.audit_cache, delta=args.audit_delta,
                                                seal_pipeline=args.seal_pipeline)
                     online = await resources.enter_async_context(auditor.running())
-                async with client.phase(stage, previous):
+                    ready["audit"] = clock()
+                async with deploy_phase(client, stage, previous, args, barriers[phase], lane):
                     async with resident(args.model, engine, prefix[0], run, start + 1, stage,
                                         vector=args.vector, batch_limit=args.limit,
-                                        warmup=args.warmup and not start) as model:
+                                        warmup=(args.warmup or getattr(args, "source_ready", False)) and not start,
+                                        trace=getattr(args, "model_return", None), last_sequence=end, contract=contract) as model:
+                        ready["model"] = clock()
                         if not start:
                             sending_seed = clock()
                             await client.initialize(seed)
                             stage["seed_ack_ms"] = (clock() - sending_seed) * 1000
+                            ready["seed_ack"] = clock()
                         else:
                             info["recovery_ready_ms"] = (clock() - begin) * 1000
                         stream = streams[run] = Stream(client, service, lease, policy, quotes, samples,
                                                        start, end, prefix, model, args, lane=lane, spool=spool)
                         stream.online_audit = online
+                        if hasattr(args, "receive_buffer"):
+                            from .p4_receive_buffer import DeliveryClock
+                            service.delivery_clock = DeliveryClock(samples)
                         if delivery is not None:
                             delivery.begin(stage, start, end)
                             stream.delivery_proof = delivery
@@ -341,6 +380,9 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                         async with client.fetching(args.fetch):
                             if (args.prime or args.warmup) and not start:
                                 await client.prime(stage)
+                            if getattr(args, "source_ready", False):
+                                from .p4_source_ready import admit
+                                await admit(client, service, stage, args.base_url, warm_readers)
                             if args.warmup and not start:
                                 await client.wait_seed_commit(stage)
                                 await asyncio.to_thread(warm_readers, args.base_url, run, stage)
@@ -353,6 +395,9 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                             checking = clock()
                             await _settled(stream.finish_samples)
                             stage["spool_check_ms"] = (clock() - checking) * 1000
+                    if getattr(args, "model_return", None):
+                        from .p4_model_return import seal_trace
+                        seal_trace(stream)
                     if start:
                         info["recovery_first_visible_ms"] = (samples[start]["visible"] - begin) * 1000
                     if online is not None:
@@ -408,7 +453,7 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                         await service.lane.call(service.renew, lease.owner, lease.epoch)
                         publishing = clock()
                         timing["renewed"] = publishing
-                        profile = stage.setdefault("final_profile", {}) if delivery is not None else None
+                        profile = stage.setdefault("final_profile", {})
                         when = await publish_proof(args.base_url, service, lease, end, last, digest, profile)
                         timing["visible"] = when
                         stage["final_publish_ms"] = (when - publishing) * 1000
@@ -534,6 +579,8 @@ def options(argv=None):
     parser.add_argument("--audit-cache", action="store_true", help="reuse pre-day constants in the scalar auditor")
     parser.add_argument("--source-pipeline", action="store_true",
                         help="split input consumer, bounded group handoff and sequential transaction timing")
+    parser.add_argument("--ack-overlap", action="store_true",
+                        help="speculate on validated Kafka bytes, require all ACKs before the Flink join")
     parser.add_argument("--audit-delta", action="store_true", help="update changed scalar columns per revision")
     parser.add_argument("--source-batch", type=int, default=1, help="read up to 32 already confirmed inputs")
     parser.add_argument("--split-delivery", action="store_true", help="dedicated reader for settled business writes")
@@ -544,10 +591,20 @@ def options(argv=None):
     parser.add_argument("--vector", action="store_true", help="isolated vectorized model experiment")
     parser.add_argument("--prime", action="store_true",
                         help="verify Kafka partition seeds before admitting the first real burst")
+    parser.add_argument("--source-clock", action="store_true",
+                        help="record first ingress frames and individual Kafka ACK callbacks")
+    parser.add_argument("--source-ready", action="store_true",
+                        help="check live seed coverage, task deployment, ISR and model/writer readiness")
+    parser.add_argument("--deploy-pairs", action="store_true",
+                        help="deploy two jobs at a time up to task RUNNING on a fresh stack")
     parser.add_argument("--warmup", action="store_true",
                         help="exercise a private model copy and wait for the Flink seed offsets before admission")
     parser.add_argument("--source-commit", choices=["stock", "trace", "wake"], default="stock",
                         help="isolated KafkaSource offset tracing with optional fetch wakeup")
+    parser.add_argument("--trace-join", action="store_true",
+                        help="record per-revision preview poll, handoff, inference and verification clocks")
+    parser.add_argument("--ready-prefix", action="store_true",
+                        help="release verified contiguous prefixes of a model batch in the isolated experiment")
     parser.add_argument("--seal-pipeline", action="store_true",
                         help="pipeline the final HTTP reconciliation and validate the writer's running digest")
     parser.add_argument("--model", choices=["thread", "pipe", "shm"], default="thread")
@@ -561,7 +618,10 @@ def options(argv=None):
         parser.error("MARKETLENS_P4_STREAM_PROOF must be 0, 1, wal or once")
     if streaming != "0":
         if (not (args.business_commit and args.incremental_audit)
-                or args.warmup or args.provisional or args.seal_pipeline):
+                or os.getenv("MARKETLENS_P4_WRITER_GROUP") is not None
+                or any(getattr(args, mode, False) for mode in (
+                    "warmup", "source_clock", "source_ready", "deploy_pairs", "ack_overlap",
+                    "trace_join", "provisional", "seal_pipeline"))):
             parser.error("stream proof requires independent business commits and incremental audit")
         args.stream_proof = True if streaming == "1" else streaming
     try:
@@ -570,8 +630,22 @@ def options(argv=None):
         parser.error(str(exc))
     if args.direct_delivery and not args.split_delivery:
         parser.error("--direct-delivery requires --split-delivery")
+    if args.ack_overlap:
+        from .p4_ack_overlap import valid_config
+        if not valid_config(vars(args)) or os.getenv("MARKETLENS_P4_WRITER_GROUP") is not None:
+            parser.error("ACK overlap requires the independent single-inflight business audit configuration")
+    if args.trace_join and not (args.source_pipeline and args.business_commit):
+        parser.error("--trace-join requires --source-pipeline and --business-commit")
+    if args.ready_prefix and not (args.trace_join and args.merge_rows and not args.provisional):
+        parser.error("--ready-prefix requires --trace-join and merged commits without provisional delivery")
     if args.provisional and not args.direct_delivery:
         parser.error("--provisional requires --direct-delivery")
+    if args.deploy_pairs and (args.runs != 8 or args.source_ready or args.source_clock):
+        parser.error("paired deployment requires an independent fresh eight-lane run")
+    if args.source_ready or args.source_clock or args.deploy_pairs:
+        from .p4_source_ready import valid_config
+        if os.getenv("MARKETLENS_P4_WRITER_GROUP") is not None or not valid_config(vars(args)):
+            parser.error("source experiments require fresh isolated wake/prime runs, limit 16, no other experiments")
     if args.warmup and not (args.vector and args.limit == 16 and args.max_wait_ms == 0
                             and args.business_commit and (args.prime or args.restore)):
         parser.error("--warmup requires vector business commits, limit 16, no batching delay and --prime or --restore")
@@ -603,6 +677,12 @@ def options(argv=None):
     if args.prime and args.restore:
         parser.error("--prime is only for fresh sustained runs")
     args.runs = 1 if args.restore else args.runs or 2
+    if os.getenv("MARKETLENS_P4_RECEIPTS") is not None:
+        from .p4_receipt_pipeline import validate_options
+        try:
+            validate_options(vars(args))
+        except ValueError as exc:
+            parser.error(str(exc))
     checkpoint = os.getenv("MARKETLENS_P4_SEAL_CHECKPOINT", "0")
     if checkpoint != "0":
         from .p4_seal_checkpoint import valid_config
@@ -612,6 +692,19 @@ def options(argv=None):
                        for key in ("RECEIPTS", "WRITER_GROUP", "RECEIVE_BUFFER"))):
             parser.error("seal checkpoint requires the independent wake/prefix/WAL baseline")
         args.seal_checkpoint = True
+    receive = os.getenv("MARKETLENS_P4_RECEIVE_BUFFER")
+    if receive is not None:
+        from .p4_receive_policy import valid_receive
+        args.receive_buffer = receive == "1"
+        if (receive not in ("0", "1") or not valid_receive(vars(args))
+                or os.getenv("MARKETLENS_P4_WRITER_GROUP") is not None
+                or os.getenv("MARKETLENS_P4_AUDIT_MATH") != "prefix"):
+            parser.error("receive comparison requires the isolated single-inflight prefix audit baseline")
+    mode = os.getenv("MARKETLENS_P4_MODEL_RETURN")
+    if mode is not None:
+        if mode not in ("sync", "direct") or not getattr(args, "seal_checkpoint", False):
+            parser.error("the model return experiment requires the isolated active-seal baseline")
+        args.model_return = mode
     if (not 1 <= args.kafka_batch <= 32 or args.stagger and args.restore
             or args.kafka_inflight > 1 and args.kafka_batch == 1
             or not 0 <= args.merge_ms <= 5 or not args.merge_rows and args.merge_ms
@@ -663,9 +756,10 @@ def archive_samples(root, report, *, batch_limit=8):
     return sent, seen, failures
 
 
-def main():
+def main(args=None):
     import resource
-    args = options()
+    if args is None:
+        args = options()
     root = Path("/results") / uuid4().hex
     root.mkdir(exist_ok=False)
     print(root, flush=True)

@@ -1,7 +1,7 @@
 """Single-flight local IPC to the sole business writer. Never accepts remote pickle."""
 from __future__ import annotations
 
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 import multiprocessing as mp
 import os
 from time import perf_counter as clock, process_time
@@ -27,13 +27,19 @@ def _write_profile(db, groups):
             for i, name in enumerate(_TIMINGS)}
 
 
-def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at, direct_delivery, seal_pipeline=False):
+def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at, direct_delivery, seal_pipeline=False,
+           writer_group=None, credit=None):
     seed, plan = _unpack_bootstrap(bootstrap)
     run = seed["run_id"]
-    with (pipe, closing(Journal(path, run, contract, create=create)) as journal,
+    fence = None
+    if credit is not None:
+        from .p4_receipt_pipeline import Fence
+        fence = Fence(credit)
+    with (pipe, credit if credit is not None else nullcontext(),
+          closing(Journal(path, run, contract, create=create)) as journal,
           closing(_scratch()) if seal_pipeline else nullcontext() as profile,
           DecisionLedger(journal, contract, seed, plan, create=create, duplicate_at=duplicate_at,
-                         seal_pipeline=seal_pipeline) as service):
+                         seal_pipeline=seal_pipeline, writer_group=writer_group, receipt_fence=fence) as service):
         if profile is not None:
             profile.execute("CREATE TABLE timings(v0 REAL,v1 REAL,v2 REAL,v3 REAL)")
         lease = service.acquire(uuid4().hex)
@@ -42,6 +48,8 @@ def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at, direct_d
         groups = 0
         while True:
             command, args = channel.recv()
+            if fence is not None and command in ("finalize", "close"):
+                fence.wait()
             if command == "close":
                 service.release(lease.owner, lease.epoch)
                 extra = (dict(write_profile=_write_profile(profile, groups), seal_mode=service.seal_mode)
@@ -55,7 +63,10 @@ def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at, direct_d
                 begin = clock()
                 added = service.decide(lease, *args)
                 result = added, begin, clock()
-                if direct_delivery:
+                if fence is not None:
+                    result = service.last_commit
+                    result[1]["started"] = begin
+                elif direct_delivery:
                     # Read actual persisted receipts, only after FULL commit.
                     # The extra query and IPC stay in the post-durability interval.
                     end = service.cursor.seq
@@ -63,7 +74,13 @@ def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at, direct_d
                         "SELECT * FROM decision_outbox WHERE seq>? AND seq<=? ORDER BY seq",
                         (end - added, end)).fetchall()
                     result = (*result, proofs)
+                if writer_group:
+                    service.last_group.update(started=begin, durable=result[2], receipts_read=clock())
+                    result = result, service.last_group
                 groups += 1
+            elif command == "prepare":
+                from .p4_source_ready import prepare_writer
+                result = prepare_writer(service, lease)
             elif command == "renew":
                 result = service.renew(lease.owner, lease.epoch)
             elif command == "open_snapshot":
@@ -95,8 +112,10 @@ class DeliveryLane:
 
 
 class _Reader(DecisionReader):
+    receipts = None
     _direct = None
     _early = None
+    writer_group = None
     _snapshot = _verified_snapshot = None
 
     def provisional(self, facts):
@@ -150,6 +169,8 @@ class _Reader(DecisionReader):
 
     def renew(self, owner, epoch):
         self._check_lease(owner, epoch)
+        if self.receipts is not None:
+            self.receipts.require_healthy()
         return self._call("renew")
 
     def _check_lease(self, owner, epoch):
@@ -158,7 +179,16 @@ class _Reader(DecisionReader):
 
     def append_verified(self, owner, epoch, facts, windows):
         self._check_lease(owner, epoch)
+        if self.receipts is not None:
+            return self.receipts.append(facts, windows)
         result = self._call("decide", facts, windows)
+        if self.writer_group:
+            result, profile = result
+            profile["reply"] = clock()
+            if (profile["mode"] != self.writer_group or profile["first"] != facts[0]["seq"]
+                    or profile["epoch"] != epoch or profile["rows"] != len(facts)
+                    or result[:3] != (len(facts), profile["started"], profile["durable"])):
+                raise ValueError("writer trace does not match the committed group")
         if self._direct is not None:
             added, begin, durable, proofs = result
             rows = checked_tail(self.run, self.contract, epoch, facts, proofs)
@@ -173,8 +203,15 @@ class _Reader(DecisionReader):
                     if any(row[0] != seq for seq, row in enumerate(rows, previous + 1)):
                         raise ValueError("noncontiguous delivery receipts")
                     self._direct.rows.extend(rows)
+                if self.writer_group:
+                    profile["publishing"] = clock()
+                if (timer := getattr(self, "delivery_clock", None)) is not None:
+                    timer.publish(previous + 1, facts[-1]["seq"])
                 self._published = facts[-1]["seq"], False
         self._notify()
+        if self.writer_group:
+            profile["notified"] = clock()
+            self.last_group = profile
         return result
 
     def open_snapshot(self, owner, epoch, digest, count):
@@ -196,6 +233,10 @@ class _Reader(DecisionReader):
 
     def finalize(self, owner, epoch, digest, *, count):
         self._check_lease(owner, epoch)
+        if self.receipts is not None:
+            self.receipts.drain()
+            if self._published != (count, False):
+                raise ValueError("unpublished FULL prefix")
         if self._snapshot is not None:
             if self._verified_snapshot is None:
                 raise ValueError("incomplete snapshot confirmation")
@@ -221,6 +262,14 @@ def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, l
         raise ValueError("provisional results require direct delivery")
     if type(seal_pipeline) is not bool:
         raise ValueError("invalid seal pipeline")
+    writer_group = os.environ.get("MARKETLENS_P4_WRITER_GROUP")
+    mode = os.getenv("MARKETLENS_P4_RECEIPTS")
+    if mode is not None and (mode not in ("serial", "pipeline") or writer_group is not None
+                             or not direct_delivery or provisional or seal_pipeline):
+        raise ValueError("invalid independent receipt experiment")
+    if writer_group is not None and (writer_group not in ("trace", "prepare") or not direct_delivery
+                                     or provisional or seal_pipeline):
+        raise ValueError("writer experiment requires direct delivery without provisional or seal pipeline")
     before = clock()
     run = seed["run_id"]
     ctx = mp.get_context("spawn")
@@ -228,14 +277,17 @@ def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, l
     slot = make_slot(ctx, "shm")
     channel = BatchChannel(parent, slot)
     bootstrap = _pack_bootstrap(ctx, seed, plan)
+    receive, send = ctx.Pipe(duplex=False) if mode is not None else (None, None)
     process = ctx.Process(target=_serve, name="decision-" + run[:8], daemon=True,
                           args=(child, slot, path, contract, bootstrap, create, duplicate_at, direct_delivery,
-                                seal_pipeline))
+                                seal_pipeline, writer_group, receive))
     stats = stage["decision_worker"] = dict(restored_rows=start, direct_delivery=direct_delivery,
                                              provisional=provisional)
     try:
         process.start()
         child.close()
+        if receive is not None:
+            receive.close()
         stats.update(pid=process.pid)
         if not parent.poll(45):
             raise TimeoutError("decision writer startup")
@@ -244,14 +296,19 @@ def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, l
             raise ValueError("unexpected decision handshake")
         stats.update(epoch=lease.epoch, startup_ms=(clock() - before) * 1000)
         with (closing(Journal(path, run, contract, create=False)) as journal,
-              _Reader(journal, run, contract, lane=lane) as service):
+              _Reader(journal, run, contract, lane=lane) as service, ExitStack() as tasks):
             journal._db.execute("PRAGMA query_only=ON")
             service._channel, service._pipe, service.lease = channel, parent, lease
             service._snapshot_plan = seed, plan, duplicate_at
             service._published = cursor, False
+            if writer_group:
+                service.writer_group = stats["writer_group"] = writer_group
             if direct_delivery:
                 service._direct = DirectDelivery()
                 stats["delivery_rows"] = service._direct.counts
+            if mode is not None:
+                from .p4_receipt_pipeline import Receipts
+                service.receipts = tasks.enter_context(Receipts(service, send, mode, stats))
             if provisional:
                 service._early = Provisional(run, contract, lease.epoch, plan, start, end)
             stats["split_delivery"] = isinstance(lane, DeliveryLane)
@@ -265,6 +322,9 @@ def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, l
         if closed != "closed" or proof["rows"] != end or process.exitcode != 0:
             raise RuntimeError("incomplete decision worker proof")
     finally:
+        if receive is not None:
+            receive.close()
+            send.close()
         child.close()
         parent.close()
         if process.pid is not None:

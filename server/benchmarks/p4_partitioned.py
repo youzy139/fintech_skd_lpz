@@ -449,16 +449,19 @@ class Partitioned:
         self.queues = {part: asyncio.Queue(160) for part in self.inputs + self.outputs}
 
         async def pump(reader, assigned):
+            trace = getattr(self, "trace_join", False) and reader is self.consumer
             while True:
                 batches = await reader.getmany(timeout_ms=100, max_records=128)
+                polled = clock() if trace else None
                 # getmany already advanced the consumer position. If shutdown
                 # interrupts a full queue, the undispatched suffix is a failure.
                 try:
                     for part, messages in batches.items():
                         if part not in assigned:
                             raise ValueError("unexpected prefetched partition")
+                        stamp = trace and part == self.outputs[0]
                         for message in messages:
-                            await self.queues[part].put(message)
+                            await self.queues[part].put((message, polled) if stamp else message)
                 except asyncio.CancelledError as exc:
                     raise ValueError("unread prefetched batch") from exc
 

@@ -22,7 +22,7 @@ from market_core.models import alert_episodes, alert_evaluation
 from market_core.models.alerts import alert_evidence, generate_alerts
 from market_core.models.feature_contracts import feature_contract, market_input_version, model_parameters
 from market_core.models.features import build_market_features
-from market_core.models.regime import REGIME_IDENTITY, WalkForwardRegimeModel
+from market_core.models.regime import REGIME_IDENTITY, WalkForwardRegimeModel, WalkForwardRegimeSession
 from market_core.models.research import build_research_case, select_research_alert
 
 
@@ -33,6 +33,9 @@ class MarketService:
         self.series: list[AssetSeries] = []
         self.states: list[dict] = []
         self.alerts: list[dict] = []
+        self.features = None
+        self.state_session = None
+        self.hot_state = None
         self.quality: dict = {}
         self._feature_metadata: dict[str, Any] = {}
         self._feature_cache = RedisJsonCache.from_config({**config.redis, "namespace": config.redis["namespace"] + ":features:latest:v1"}) if config.redis["enabled"] else None
@@ -49,7 +52,16 @@ class MarketService:
         settings = self.config.model
         features = build_market_features(self.series, settings["volatility_window"], settings["momentum_window"], settings["analysis_start"])
         model = WalkForwardRegimeModel(settings["minimum_history"], settings["training_window"], settings["refit_interval"], settings["cluster_count"], settings["random_seed"], settings.get("regime_identity", REGIME_IDENTITY))
-        self.states = model.predict(features)
+        session = WalkForwardRegimeSession(model)
+        if len(features) < model.minimum_history:
+            raise ValueError(f"状态识别至少需要 {model.minimum_history} 个有效特征日")
+        self.states = []
+        for index in range(model.minimum_history, len(features)):
+            state = session.predict_latest(features.iloc[:index + 1])
+            if state is not None:
+                self.states.append(state)
+        self.features = features
+        self.state_session = session
         self._feature_metadata = {
             "feature_contract": feature_contract(settings),
             "model_parameters": model_parameters(settings),
@@ -220,6 +232,9 @@ class MarketService:
         return self.catalog.list_records(source_id, query, date, offset, limit, kind, tag, tags, match, facets)
 
     def close(self) -> None:
+        if getattr(self, "hot_state", None) is not None:
+            self.hot_state.close()
+            self.hot_state = None
         self.store.close()
         self.catalog.close()
         if self._feature_cache is not None:

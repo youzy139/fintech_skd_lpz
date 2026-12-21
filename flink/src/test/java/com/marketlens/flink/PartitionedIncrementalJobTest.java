@@ -8,8 +8,11 @@ import com.marketlens.flink.PartitionedIncrementalJob.PartitionedDay;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.flink.util.ParameterTool;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import java.security.MessageDigest;
 import java.time.LocalDate;
@@ -87,6 +90,105 @@ class PartitionedIncrementalJobTest {
         var state = new PartitionedDay(RUN, 3);
         for (int i = 0; i < 3; i++) state.accept(input(i, 0, seed()), null);
         return state;
+    }
+
+    @Test
+    void onlyUniqueLiveValidatedSeedsCountTowardsReadiness() throws Exception {
+        var state = new PartitionedDay(RUN, 3);
+        var out = new Capture<String>();
+        state.accept(input(2, 0, seed()), out);
+        assertEquals(1, state.liveSeeds);
+        assertThrows(IllegalArgumentException.class, () -> state.accept(input(2, 0, seed()), out));
+        assertEquals(1, state.liveSeeds);
+        state.accept(input(0, 0, seed()), out);
+        state.accept(input(1, 0, seed()), out);
+        assertEquals(3, state.liveSeeds);
+        assertTrue(out.rows.isEmpty());
+        assertEquals(0, seeded().liveSeeds); // replaying managed state cannot signal fresh readiness
+    }
+
+    @Test
+    void joinsOperatorArrivalToFirstAcceptedOffsetAndSharesExactPreviewClock(@TempDir Path directory) throws Exception {
+        var state = seeded();
+        var out = new Capture<String>();
+        try (var operator = new SourceTrace.Operator(directory, RUN);
+             var preview = new PreviewTrace.Ready(directory, RUN)) {
+            state.sourceTrace = operator;
+            state.trace = preview;
+            state.accept(input(1, 1, quote(2, "A", 1)), out);
+            state.accept(input(1, 2, quote(2, "A", 1)), out);
+            assertTrue(out.rows.isEmpty());
+            state.accept(input(0, 1, quote(1, "D", 1)), out);
+        }
+        assertEquals(2, out.rows.size());
+        assertFalse(out.rows.get(1).contains("wall_ns"));
+        try (var paths = Files.list(directory)) {
+            var files = paths.toList();
+            var rows = Files.readAllLines(files.stream().filter(p -> p.getFileName().toString().startsWith("operator-"))
+                    .findFirst().orElseThrow());
+            var ready = Files.readAllLines(files.stream().filter(p -> p.getFileName().toString().startsWith("ready-"))
+                    .findFirst().orElseThrow());
+            assertEquals(3, rows.size());
+            assertTrue(rows.get(1).startsWith(RUN + ",1,0,1,"));
+            assertTrue(rows.get(2).startsWith(RUN + ",2,1,1,"));
+            assertTrue(Long.parseLong(rows.get(2).split(",")[4]) <= Long.parseLong(rows.get(1).split(",")[4]));
+            for (int i = 1; i <= 2; i++) {
+                String[] row = rows.get(i).split(",");
+                assertEquals("1", row[5]);
+                assertTrue(Long.parseLong(row[4]) <= Long.parseLong(row[6]));
+                assertTrue(Long.parseLong(row[6]) <= Long.parseLong(row[7]));
+                assertEquals(ready.get(i).split(",")[5], row[7]);
+            }
+        }
+    }
+
+    @Test
+    void restoredPendingRecordDoesNotAcquireAnInventedArrival(@TempDir Path directory) throws Exception {
+        var state = seeded();
+        state.accept(input(1, 1, quote(2, "A", 1)), null);
+        var out = new Capture<String>();
+        try (var operator = new SourceTrace.Operator(directory, RUN)) {
+            state.sourceTrace = operator;
+            state.accept(input(0, 1, quote(1, "D", 1)), out);
+        }
+        assertEquals(2, out.rows.size());
+        try (var paths = Files.list(directory)) {
+            var rows = Files.readAllLines(paths.findFirst().orElseThrow());
+            assertEquals(2, rows.size());
+            assertTrue(rows.get(1).startsWith(RUN + ",1,0,1,"));
+            assertTrue(Long.parseLong(rows.get(1).split(",")[7]) > 0);
+        }
+    }
+
+    @Test
+    void tracesOnlyLiveRevisionsAfterOrderingAndRetainsInputOffsets(@TempDir Path directory) throws Exception {
+        var state = seeded();
+        assertNull(state.trace);
+        state.accept(input(1, 1, quote(1, "A", 1)), null);
+        var output = new Capture<String>();
+        long start = System.nanoTime();
+        try (var trace = new PreviewTrace.Ready(directory, RUN)) {
+            state.trace = trace;
+            state.accept(input(1, 2, quote(3, "A", 2)), output);
+            state.accept(input(1, 3, quote(3, "A", 2)), output);
+            state.accept(input(0, 1, quote(2, "D", 1)), output);
+        }
+        long stop = System.nanoTime();
+        assertEquals(2, output.rows.size());
+        assertFalse(output.rows.get(0).contains("t1_ns"));
+        try (var paths = Files.list(directory)) {
+            var rows = Files.readAllLines(paths.findFirst().orElseThrow());
+            assertEquals(3, rows.size());
+            assertEquals("run_id,seq,input_partition,input_offset,t1_ns,t1_wall_ns", rows.get(0));
+            assertTrue(rows.get(1).startsWith(RUN + ",2,0,1,"));
+            assertTrue(rows.get(2).startsWith(RUN + ",3,1,2,"));
+            for (String row : rows.subList(1, 3)) {
+                String[] fields = row.split(",");
+                long t1 = Long.parseLong(fields[4]);
+                assertTrue(start <= t1 && t1 <= stop);
+                assertTrue(Long.parseLong(fields[5]) > 0);
+            }
+        }
     }
 
     @Test

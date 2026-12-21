@@ -1,12 +1,30 @@
 # AGENTS.md
 
+**项目交接先读 [2026-12-21 当前交接快照](docs/handoff-2026-12-21.md)。**该快照区分已发布基线、脏工作区、独立实验和最新证据；本文其余较早段落中的“当前”按各自日期理解。
+
+[v0.7.24 测试基线](docs/releases/v0.7.24.md)将热特征、状态触发、walk-forward 状态、确定性预警与异步 SQLite/Outbox 接入 feature-service 默认服务，并支持连续多日 seed 切换；`GET /api/hot-state/decisions` 提供只读决策，默认 feature-service 通过 `HOT_STATE_ENABLED=true` 启动消费者。多日合成 3 日结果与默认栈真实 Redis 触发持久化验证见 [热链路专项](docs/hot-state-chain.md)。API p95 <50 ms、真实标注、正式故障/容量复验仍未关闭，不据此关闭 P4 或 v1.0.0。
+
+[v0.7.23 测试基线](docs/releases/v0.7.23.md)新增隔离的 [FEATURE_VISIBLE 热特征链路与容量基准](docs/feature-visible.md)，只在 `compose.feature-visible.yaml` 和无宿主端口的全新项目/新卷运行。稳定口径以 Kafka 进入至 Redis 可读为准，不含模型、预警、持久化、审计和 FINAL；不得与 COMMITTED/FINAL 混用或据此关闭 P4。2026-12-21 最终四轮：100k 计划单条对照稳态 37,018.9 条/s、批次 256 稳态 99,998.4 条/s（2.70×）；104k 计划轮稳态 104,003.8 条/s、积压 493→487；40k 延迟轮稳态 p95 6.92 ms；100k 计划轮稳态 p95 97.26 ms（整轮 116.34 ms），但未证明 104k 下同时 <100 ms。隔离栈 TaskManager 配置 16 槽、2 GiB 进程内存、512 MiB Metaspace；16 路首轮 Metaspace OOM 已留档，正式回放和默认链路不变。
+
+[v0.7.22 后的冷启动与来源并行](docs/p4-post-ack.md)仅在独立实验树和新栈运行。保留 128 条有序交付额度、逐条来源证明、原始失败和所有 Checkpoint。冷启动与 ACK 后并行必须分开，模型回传和写者均用原路径。未达标不升档。压测前先核对磁盘空间。
+
 [v0.7.22 单次 WAL 扫描](docs/releases/v0.7.22.md)只在全新无端口隔离基准中使用 `MARKETLENS_P4_STREAM_PROOF=once`。最终任期固定写者连接与版本，逐条核对实际交付、独立审计、来源、Journal 和 Outbox。FINAL 必须复查租约、位点和页凭据根，恢复必须重新取证，失败保留全部轨迹。生产回放不切换，P4 仍开放。
+
+[模型结果回传与封口复验](docs/p4-model-return.md)使用 v0.7.21 后的独立工作树。仅在新建无宿主端口的隔离栈设置 `MARKETLENS_P4_MODEL_RETURN=sync|direct`，配合主动封口、prefix 审计、wal 双扫和单批在途。保留串行写者及完整来源验证。失败时废弃模型游标，按持久前缀恢复。单扫组合用另一套快照。保留受干扰的轮次和全部失败，未达标不升档。
 
 [v0.7.21 主动封口](docs/releases/v0.7.21.md)只在全新无宿主端口的隔离项目中设置 `MARKETLENS_P4_SEAL_CHECKPOINT=1`。必须先收到七分区完整快速封口并复核来源，再并行等待原事务标记与原最终 Checkpoint。保留 5000 ms 周期、目标位点、Savepoint、尾部、逐条审计及 WAL 屏障。任何失败保留证据，P4 仍开放。
 
+2026-12-19 [一级回执流水线与主动封口](docs/p4-receipt-pipeline.md)分开在新建无端口隔离基准测试。驱动以 prefix 审计和 wal 终验为共同配置，MARKETLENS_P4_RECEIPTS 仅取 serial 或 pipeline，MARKETLENS_P4_SEAL_CHECKPOINT=1 单独启用。结果不明确时停止写入，确认旧写者已退出且旧租约已到期后只读核对完整前缀，不重投来源。保留原事务、七分区位点、Savepoint、完整审计和所有失败证据。[单次扫描](docs/p4-once-recheck.md)只作独立对照。均未设为默认，4,000 档未稳定，不升档。
+
 2026-12-19 [v0.7.20 流式终验基线](docs/releases/v0.7.20.md)仅用于独立隔离基准。驱动设置 MARKETLENS_P4_STREAM_PROOF=1 做 HTTP 双跑，设为 wal 在日终从同一只读快照逐行核对结果、发件箱和实际收件。恢复重审完整前缀，保留租约内复核、独立进程和所有 Flink 屏障。未设置时保留原路径。P4 开放。
 
+[首三秒分区归因和准入实验](docs/p4-source-readiness.md)基于 v0.7.19，只用新隔离栈。--source-clock 和 --source-ready 独立启用，均不与原预热、封存、就绪子批和写者实验叠加。聚合算子收到全部种子不等于最终组位点已提交。缺失样本或首三秒时钟反转不得纳入归因，保留启动失败。写者合并与风险分层不进入默认路径。
+
 2026-12-19 [v0.7.19 独立增量审计基线](docs/releases/v0.7.19.md)只在全新隔离基准中给驱动设置 MARKETLENS_P4_AUDIT_MATH=prefix，配合 --audit process --incremental-audit --audit-cache --audit-delta 使用。默认保留 scalar。独立核验每一笔、恢复时重审全部持久前缀、摘要与全部 Flink 屏障不变。4,000 档冷启动及最慢一路未稳定达标，P4 开放。
+
+2026-12-19 [未绑核快速副本归因](docs/p4-join-trace.md)使用全新无端口隔离项目，不叠加 CPU 编排。实测先保留原始 v0.7.18 A/B 对照，再另开项目同步启用 MARKETLENS_PREVIEW_TRACE=1 和 --trace-join。按运行和序号核对两个 TaskManager 的 CSV 与驱动样本，保留负的回调到收件时差。--ready-prefix 与 [审计前缀复算](docs/p4-audit-math.md)分开实验。禁止用[离线分层版本](docs/p4-layered.md)替换逐条识别和独立审计。4,000 档未稳定，不升档、不关闭 P4。
+
+2026-12-19 [静态 CPU 隔离与首三秒分析](docs/p4-static-cpu.md)仅在全新 24 逻辑核的 Linux 隔离项目上执行。平台固定 0–3，驱动 4–23。共享、4 核、6 核组统一逐页放行，步长 3 单列。亲和性与 cgroup 必须实查，完整性和容量单独判断。未发现能同时追平审计、保持在线时延的静态分组，保持原入口和 v0.7.18，不升档，不接入反馈控制。
 
 2026-12-19 [v0.7.18 隔离实验基线](docs/releases/v0.7.18.md)保留原 KafkaSource 默认值。验证单独唤醒时固定 `--prime --limit 16 --max-wait-ms 0 --direct-delivery`，只切换 trace 与 wake，预热和封存均关闭。反馈审计另在本地实验分支，不并入 main。日终位点等待从最终检查点 REST 返回后计，不能外推为整段提交或业务可读时间。4,000 档未稳定，暂停升档，P4 保持开放。
 

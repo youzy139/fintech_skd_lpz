@@ -49,7 +49,7 @@ x-application: &application
     dockerfile: server/Dockerfile
     args:
       PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
-  image: marketlens-backend:0.7.22
+  image: marketlens-backend:0.7.24
   environment: *app-environment
   volumes:
     - ./deploy/config/container.json:/run/marketlens/config.json:ro
@@ -187,6 +187,8 @@ services:
       AUTH_SERVICE_NAME: feature
       DATA_SERVICE_URL: http://data-service:8000
       DATA_SERVICE_TIMEOUT_SECONDS: "5"
+      HOT_STATE_ENABLED: "true"
+      HOT_STATE_TRIGGER_PATTERN: "marketlens:feature-visible:*:state-triggers"
     depends_on:
       bootstrap: {condition: service_completed_successfully}
       data-service: {condition: service_healthy}
@@ -253,7 +255,7 @@ services:
     build:
       context: .
       dockerfile: web/Dockerfile
-    image: marketlens-frontend:0.7.22
+    image: marketlens-frontend:0.7.24
     ports:
       - "5173:8080"
     depends_on:

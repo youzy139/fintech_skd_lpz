@@ -153,13 +153,16 @@ class DirectDelivery:
                     self.counts["sqlite"] += 1
                     yield item
                 continue
-            for seq, raw, identity, epoch, receipt in rows:
+            for cached in rows:
+                seq, raw, identity, epoch, receipt = cached[:5]
                 if seq != after + 1:
                     raise ValueError("discontinuous delivery tail")
                 item = dict(kind=kind, run_id=service.run, contract=service.contract,
                             source_seq=seq, seq=seq, payload=json.loads(raw))
                 if kind == "COMMITTED":
                     item.update(event_id=identity, commit_epoch=epoch, receipt=receipt)
+                    if len(cached) == 6:
+                        item["transaction_id"] = cached[5]
                 after = seq
                 self.counts[kind] += 1
                 yield item

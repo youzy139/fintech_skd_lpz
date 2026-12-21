@@ -53,15 +53,31 @@ def _receipts(path, lane):
 _FLOW = ("ack", "ack_to_take", "partition_wait", "verify", "source_dispatch",
          "inbox_wait", "inbox_to_model", "model", "check", "verified_wait",
          "writer_queue", "write", "committed_delivery")
+_OVERLAP_FLOW = ("prior_ack_overlap", "remaining_ingress", "batch_prepare", "inbox_wait",
+                 "inbox_to_model", "model", "response", "remaining_ack", "remaining_preview",
+                 "batch_check", "verified_wait", "writer_queue", "write", "committed_delivery")
 
 
 def _flow(row):
     """Disjoint elapsed segments per quote. A fetch wait includes event-loop scheduling."""
     take, verify, fetch, put = (row["source_" + key + "_ms"] for key in ("take", "verify", "fetch", "put"))
-    durations = (row["ack_ms"], take - row["ack_ms"], fetch, verify - fetch,
-                 row["source_ms"] - take - verify, put, row["queue_ms"] - put,
-                 row["model_ms"], row["join_ms"] - row["verified_wait_ms"], row["verified_wait_ms"],
-                 row["journal_queue_ms"], row["journal_ms"], row["committed_ms"] - row["durable_ms"])
+    tail = (row["verified_wait_ms"], row["journal_queue_ms"], row["journal_ms"],
+            row["committed_ms"] - row["durable_ms"])
+    if "model_ready_ms" in row:
+        # Follow the model branch. Only charge ACK and the local Flink copy
+        # after inference returns. Batch peers can still delay batch_check.
+        ready, ingress = row["model_ready_ms"], row["ingress_ms"]
+        returned = ready + row["queue_ms"] + row["model_ms"] + row["response_ms"]
+        confirmed = max(returned, row["ack_ms"])
+        both = max(confirmed, row["preview_ms"])
+        checked = (row["checked"] - row["sent"]) * 1000
+        durations = (row["prior_ack_overlap_ms"], ingress - row["prior_ack_overlap_ms"], ready - ingress,
+                     put, row["queue_ms"] - put, row["model_ms"], row["response_ms"],
+                     confirmed - returned, both - confirmed, checked - both, *tail)
+    else:
+        durations = (row["ack_ms"], take - row["ack_ms"], fetch, verify - fetch,
+                     row["source_ms"] - take - verify, put, row["queue_ms"] - put,
+                     row["model_ms"], row["join_ms"] - row["verified_wait_ms"], *tail)
     if (not all(type(x) in (int, float) and isfinite(x) and x >= -1e-5 for x in durations)
             or abs(sum(durations) - row["committed_ms"]) > 1e-5):
         raise ValueError("inconsistent source-to-commit stages")
@@ -102,7 +118,8 @@ def _timings(path, lanes, ends, events, business, slowest=None):
                 if slowest is not None:
                     spans = _flow(sample)
                     if sample["committed_ms"] >= 100:
-                        slowest[_FLOW[spans.index(max(spans))]] += 1
+                        names = _OVERLAP_FLOW if "model_ready_ms" in sample else _FLOW
+                        slowest[names[spans.index(max(spans))]] += 1
                     values += spans
                 yield values
         if receipt or "incremental" in phase and checked != lane["verified"]:
@@ -179,7 +196,8 @@ def _metrics(path, report, verified):
     with closing(_scratch()) as db:
         flow = business and report["config"].get("source_batch", 1) > 1 and "source_pipeline" in report["config"]
         slowest = Counter() if flow else None
-        width = 3 + (len(_FLOW) if flow else 0)
+        names = _OVERLAP_FLOW if report["config"].get("ack_overlap") else _FLOW
+        width = 3 + (len(names) if flow else 0)
         db.execute("CREATE TABLE timings(" + ",".join(f"v{i} REAL NOT NULL" for i in range(width)) + ")")
         db.executemany("INSERT INTO timings VALUES (" + ",".join("?" for _ in range(width)) + ")",
                        _timings(path, lanes, ends, events, business, slowest))
@@ -191,7 +209,7 @@ def _metrics(path, report, verified):
             if sum(slowest.values()) != verified["business_committed"]["slow"]:
                 raise ValueError("unaccounted slow receipt")
             extra["source_to_commit"] = dict(
-                stages_ms={label: _percentiles(db, i, n) for i, label in enumerate(_FLOW, 3)},
+                stages_ms={label: _percentiles(db, i, n) for i, label in enumerate(names, 3)},
                 longest_for_slow=dict(slowest), rows=n)
 
     final, start = verified["final_window"], report.get("monotonic_start")

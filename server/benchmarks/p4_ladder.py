@@ -194,7 +194,13 @@ def _startup(phase, prime, first):
             and started <= ready <= first and 0 <= elapsed <= (ready - started) * 1000 + 1e-5)
 
 
-def _warmup_proof(phase, enabled):
+def _warmup_proof(phase, enabled, source_ready=False):
+    if source_ready:
+        from .p4_source_ready import valid_proof
+        if not valid_proof(phase):
+            return False
+    elif "admission" in phase:
+        return False
     worker = phase.get("model_worker", {})
     if not isinstance(worker, dict) or worker.get("warmup_enabled", False) is not enabled:
         return False
@@ -205,6 +211,11 @@ def _warmup_proof(phase, enabled):
     cost, cpu, startup = (worker.get(k) for k in ("warmup_ms", "warmup_cpu_s", "startup_ms"))
     prime, ready, send = (phase.get(k) for k in ("seed_prime_at", "seed_ready_at", "send_epoch"))
     elapsed, polls, offsets = (phase.get(k) for k in ("seed_ready_ms", "seed_ready_polls", "seed_ready_offsets"))
+    if source_ready:
+        # Source processing is witnessed by the live aggregate gauge, not a group commit.
+        gate = phase["admission"]
+        ready = gate["ready_at"]
+        elapsed, polls, offsets = (ready - gate["start"]) * 1000, gate["source_polls"], phase.get("seed_prime_offsets")
     return (batches == [8, 16] and all(type(n) is int for n in batches)
             and type(worker.get("warmup_fit_reused")) is bool
             and isinstance(collections, list) and len(collections) == 3
@@ -422,7 +433,8 @@ def _lane_workers(report, lanes, isolation, model, *, restore=False):
     for lane in lanes:
         for i, phase in enumerate(lane.get("phases", [])):
             warm = config.get("warmup", False) and i == 0
-            if not _warmup_proof(phase, warm) or restore and not warm and not _startup(phase, False, None):
+            gate = config.get("source_ready", False)
+            if not _warmup_proof(phase, warm or gate, gate) or restore and not warm and not _startup(phase, False, None):
                 return False
             writer = phase.get("decision_worker", {})
             if not config.get("seal_pipeline") and ("seal_pipeline" in phase or isinstance(writer, dict)
@@ -458,6 +470,20 @@ def _lane_workers(report, lanes, isolation, model, *, restore=False):
             audit = phase.get("audit_worker")
             pacing = phase.get("incremental", {})
             pipeline = config.get("source_pipeline", False)
+            if ("ack_overlap" in phase) != config.get("ack_overlap", False):
+                return False
+            if "ack_overlap" in phase:
+                evidence = phase["ack_overlap"]
+                n = lane["planned"]
+                start, end = (n // 2 if i else 0), (n // 2 if restore and not i else n)
+                if (not isinstance(evidence, dict) or any(type(evidence.get(k)) is not int for k in (
+                        "start", "end", "proved", "matched", "capacity", "peak", "max_unproved"))
+                        or evidence["start"] != start or evidence["end"] != end
+                        or evidence["proved"] != end or evidence["matched"] != end
+                        or phase.get("matched") != end - start or evidence["capacity"] != 128
+                        or evidence.get("ttl_s") != 30 or not _digest(evidence.get("source_digest"))
+                        or not 1 <= evidence["max_unproved"] <= evidence["peak"] <= min(128, end - start)):
+                    return False
             if (not isinstance(audit, dict) or audit.get("cached", False) is not cache
                     or audit.get("incremental", False) is not config.get("audit_delta", False)
                     or not isinstance(pacing, dict) or pacing.get("adaptive", False) is not False
@@ -533,10 +559,21 @@ def step(report, path=None):
     if (len(methods) > 1 or not methods <= {"scalar", "prefix"}
             or "prefix" in methods and not config.get("audit_delta")):
         raise ValueError("inconsistent audit math across processes")
+    writers = {phase["decision_worker"].get("writer_group", "off")
+               for lane in lanes for phase in lane.get("phases", [])
+               if isinstance(phase.get("decision_worker"), dict)}
+    if (len(writers) > 1 or not writers <= {"off", "trace", "prepare"}
+            or writers - {"off"} and (config.get("merge_ms") != 0 or not config.get("direct_delivery")
+                                      or any(config.get(k) for k in ("seal_pipeline", "source_ready", "source_clock",
+                                                                    "provisional", "trace_join", "ready_prefix")))):
+        raise ValueError("inconsistent writer experiment")
     incremental = config.get("incremental_audit", False)
     limit = config.get("source_batch", 1)
     if (type(limit) is not int or not 1 <= limit <= 32 or limit > 1 and isolation != "process"
             or config.get("source_pipeline") and (limit <= 1 or config.get("fetch") != "drain")
+            or config.get("trace_join") and not (config.get("source_pipeline") and config.get("business_commit"))
+            or config.get("ready_prefix") and not (config.get("trace_join") and config.get("merge_rows")
+                                                   and not config.get("provisional"))
             or config.get("audit_delta") and not config.get("audit_cache")
             or config.get("audit_cache") and not incremental
             or config.get("split_delivery") and not config.get("business_commit")
@@ -544,7 +581,7 @@ def step(report, path=None):
             or config.get("provisional") and not config.get("direct_delivery")):
         raise ValueError("incompatible isolated pipeline")
     for mode in ("vector", "business_commit", "audit_cache", "split_delivery", "warmup", "seal_pipeline",
-                 "source_pipeline", "audit_delta", "direct_delivery", "provisional"):
+                 "source_pipeline", "audit_delta", "direct_delivery", "provisional", "trace_join", "ready_prefix"):
         enabled = config.get(mode, False)
         if type(enabled) is not bool or enabled and isolation != "process":
             raise ValueError("experimental writers and models require isolated processes")
@@ -563,6 +600,47 @@ def step(report, path=None):
         raise ValueError("invalid Kafka pipeline depth")
     policy = validate_p4_policy(config)
     batch_limit = policy.max_batch_size
+    if type(config.get("ack_overlap", False)) is not bool or type(config.get("deploy_pairs", False)) is not bool:
+        raise ValueError("invalid protocol policy")
+    if "receive_buffer" in config:
+        if __package__:
+            from .p4_receive_policy import valid_receive
+        else:
+            from p4_receive_policy import valid_receive
+        if (not valid_receive(config) or writers != {"off"} or methods != {"prefix"}
+                or any(ph.get("receive_buffer") is not config["receive_buffer"]
+                       for lane in lanes for ph in lane.get("phases", []))):
+            raise ValueError("invalid single-inflight gateway experiment")
+    elif any("receive_buffer" in ph for lane in lanes for ph in lane.get("phases", [])):
+        raise ValueError("unexpected gateway experiment evidence")
+    if config.get("ack_overlap"):
+        if __package__:
+            from .p4_ack_overlap import valid_config
+        else:
+            from p4_ack_overlap import valid_config
+        if not valid_config(config) or writers - {"off"}:
+            raise ValueError("invalid ACK speculation policy")
+    if config.get("deploy_pairs"):
+        if config.get("runs") != 8 or config.get("restore") or len(lanes) != 8:
+            raise ValueError("invalid paired deployment")
+        previous = 0
+        for index, lane in enumerate(lanes):
+            phase, = lane["phases"]
+            deploy = phase["deployment"]
+            if (deploy["pair"] != index // 2 or deploy["running"] < 3 or deploy["task_polls"] < 1
+                    or not deploy["wait_at"] <= phase["phase_start"] <= deploy["tasks_at"] <= phase["send_epoch"]
+                    or phase["phase_start"] < previous):
+                raise ValueError("inconsistent paired deployment")
+            if index % 2:
+                previous = max(deploy["tasks_at"], lanes[index-1]["phases"][0]["deployment"]["tasks_at"])
+    elif any("deployment" in ph for lane in lanes for ph in lane.get("phases", [])):
+        raise ValueError("unexpected deployment evidence")
+    if any(type(config.get(k, False)) is not bool for k in ("source_ready", "source_clock")):
+        raise ValueError("invalid source experiment flags")
+    if config.get("source_ready") or config.get("source_clock"):
+        from .p4_source_ready import valid_config
+        if not valid_config(config):
+            raise ValueError("invalid source experiment")
     if config.get("warmup") and (batch_limit != 16 or policy.max_wait_ms != 0
                                  or not (prime or config.get("restore") is True)):
         raise ValueError("warmup requires limit 16, zero batch wait and prime or recovery")
@@ -571,15 +649,31 @@ def step(report, path=None):
         raise ValueError("seal pipeline requires incremental audit and business commitment")
     stream_proof = config.get("stream_proof", False)
     if type(stream_proof) is not bool and stream_proof not in ("wal", "once") or stream_proof and (
-            not (incremental and config.get("business_commit"))
-            or any(config.get(mode) for mode in ("warmup", "provisional", "seal_pipeline"))):
+            not (incremental and config.get("business_commit")) or writers - {"off"}
+            or any(config.get(mode) for mode in ("warmup", "source_clock", "source_ready",
+                                                 "deploy_pairs", "ack_overlap", "trace_join",
+                                                 "provisional", "seal_pipeline"))):
         raise ValueError("invalid independent stream proof policy")
+    workers = [ph.get("decision_worker", {}) for lane in lanes for ph in lane.get("phases", [])]
+    if "receipt_mode" in config:
+        if __package__:
+            from .p4_seal_checkpoint import valid_config
+        else:
+            from p4_seal_checkpoint import valid_config
+        if (config["receipt_mode"] not in ("serial", "pipeline") or stream_proof != "wal" or not valid_config(config)
+                or "seal_checkpoint" in config or writers - {"off"} or methods - {"prefix"}
+                or report.get("checkpoint_ms") != 5000 or report.get("complete") and any(
+                    w.get("receipt_mode") != config["receipt_mode"] or "receipt_failure" in w
+                    or w.get("receipt_groups") != w.get("groups") for w in workers)):
+            raise ValueError("inconsistent receipt experiment")
+    elif any("receipt_mode" in w for w in workers):
+        raise ValueError("unrequested receipt experiment")
     if "seal_checkpoint" in config:
         if __package__:
             from .p4_seal_checkpoint import valid_config, verify_lane
         else:
             from p4_seal_checkpoint import valid_config, verify_lane
-        if (config["seal_checkpoint"] is not True or not valid_config(config)
+        if (config["seal_checkpoint"] is not True or not valid_config(config) or writers - {"off"}
                 or methods - {"prefix"} or report.get("checkpoint_ms") != 5000):
             raise ValueError("invalid final checkpoint policy")
         if report.get("complete"):
@@ -675,10 +769,15 @@ def step(report, path=None):
 
 
 _COMPARISONS = {"limit": "limit_comparison", "max_wait_ms": "max_wait_ms_comparison",
+                "ack_overlap": "ack_overlap_comparison", "deploy_pairs": "deploy_pairs_comparison",
                 "source_commit": "source_commit_comparison",
-                "audit_math": "audit_math_comparison",
+                "source_ready": "source_ready_comparison", "source_clock": "source_clock_comparison",
+                "writer_group": "writer_group_comparison", "audit_math": "audit_math_comparison",
                 "stream_proof": "stream_proof_comparison",
+                "model_return": "model_return_comparison",
                 "seal_checkpoint": "seal_checkpoint_comparison",
+                "receipt_mode": "receipt_mode_comparison",
+                "receive_buffer": "receive_buffer_comparison",
                 "warmup": "warmup_comparison", "seal_pipeline": "seal_pipeline_comparison",
                 "direct_delivery": "direct_delivery_comparison", "provisional": "provisional_comparison",
                 "source_pipeline": "source_pipeline_comparison", "audit_delta": "audit_delta_comparison",
@@ -703,7 +802,11 @@ def _collect(groups, report, result):
     config.setdefault("vector", False)
     config.setdefault("source_batch", 1)
     config.setdefault("source_pipeline", False)
+    config.setdefault("ack_overlap", False)
+    config.setdefault("deploy_pairs", False)
     config.setdefault("source_commit", "stock")
+    config.setdefault("source_ready", False)
+    config.setdefault("source_clock", False)
     config.setdefault("audit_delta", False)
     # Old fixed-stride reports explicitly recorded the retired policy as false.
     config.pop("audit_adaptive", None)
@@ -720,14 +823,19 @@ def _collect(groups, report, result):
     config.setdefault("warmup", False)
     config.setdefault("seal_pipeline", False)
     config.setdefault("stream_proof", False)
+    config.setdefault("model_return", False)
     config.setdefault("seal_checkpoint", False)
+    config.setdefault("receipt_mode", None)
+    config.setdefault("receive_buffer", None)
     config.setdefault("isolation", "shared")
     config["merge"] = (config.pop("merge_rows", 0), float(config.pop("merge_ms", 0)))
     code, jar = report.get("code"), report.get("jar_sha256")
     provenance = code and all(map(_digest, code.values())) and _digest(jar)
     for run, lane in zip(result["runs"], report["lanes"], strict=True):
+        # These switches arrive through the worker environment, not the driver CLI.
         phase = lane["phases"][0]
         config["audit_math"] = phase.get("audit_worker", {}).get("math", "scalar")
+        config["writer_group"] = phase.get("decision_worker", {}).get("writer_group", "off")
         if config["seal_pipeline"] and lane["phases"][0]["decision_worker"]["seal_mode"] == "rescan":
             for field in _COMPARISONS.values():
                 run[field] = "excluded_rescan"
@@ -738,6 +846,9 @@ def _collect(groups, report, result):
                 run[field] = "missing_provenance_or_digest"
             continue
         for dimension, field in _COMPARISONS.items():
+            if dimension in ("receive_buffer", "receipt_mode") and config[dimension] is None:
+                run[field] = "not_instrumented"
+                continue
             fixed = config.copy()
             mode = run["run"] if dimension == "repeat" else fixed.pop(dimension)
             identity = [code, jar, report.get("base"), fixed, lane["day"], lane["history"], lane["input_sha256"]]

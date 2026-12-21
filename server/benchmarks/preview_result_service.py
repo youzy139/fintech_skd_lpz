@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 
 from app.core.observability import RequestMetrics, build_request_middleware, install_error_handlers
 from .journal_lane import JournalLane
+from .p4_audit_metrics import checking, database_timing, pending
 from .preview_journal import Journal, _encode, _hex
 
 
@@ -216,6 +217,7 @@ class PreviewResultService:
 
     def _rows(self, db, after, size):
         """Verify just the requested segment of the hash chain, including its anchor."""
+        timing = checking()
         chain = self.journal._binding
         if after:
             previous = db.execute("SELECT digest FROM service_checks WHERE seq=?", (after,)).fetchone()
@@ -227,12 +229,16 @@ class PreviewResultService:
                 """SELECT p.seq,p.day,p.code,p.revision,p.payload,c.digest
                    FROM previews p JOIN service_checks c ON c.seq=p.seq
                    WHERE p.seq>? ORDER BY p.seq LIMIT ?""", (after, size)):
+            if timing:
+                before = timing.now()
             chain = sha256(chain + raw).digest()
             row = json.loads(raw)
             if (chain != checksum or seq != after + len(rows) + 1 or _encode(row, self.run) != raw
                     or (seq, day, code, revision) != (row["seq"], row["day"], row["code"], row["revision"])):
                 raise ValueError("damaged result page")
             rows.append(row)
+            if timing:
+                timing.elapsed("page_check", before)
         if len(rows) != size:
             raise ValueError("missing result page")
         return rows
@@ -262,6 +268,9 @@ class PreviewResultService:
         return ResultPage(items, cursor, cursor == end), bool(sealed)
 
     def read(self, *, after: int = 0, limit: int = 64, kind: str = "PREVIEW") -> ResultPage:
+        if kind == "PREVIEW" and type(after) is int and (timing := pending(self.run, after)):
+            with database_timing(timing):
+                return self._page(after, limit, kind)[0]
         return self._page(after, limit, kind)[0]
 
     def read_preview(self, *, after: int = 0, limit: int = 64) -> ResultPage:
@@ -360,9 +369,12 @@ def create_app(services: dict[str, PreviewResultService]) -> FastAPI:
             return
 
         async def deliver():
+            timer = getattr(service, "delivery_clock", None) if kind == "COMMITTED" else None
             async with aclosing(service.subscribe(after=after, kind=kind)) as stream:
                 async for item in stream:
                     async with asyncio.timeout(5):
+                        if timer is not None:
+                            timer.sending(item["seq"])
                         await socket.send_json(item)
 
         sender = asyncio.create_task(deliver())

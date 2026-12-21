@@ -27,6 +27,7 @@ import org.apache.flink.util.ParameterTool;
 import org.apache.kafka.common.TopicPartition;
 
 import java.io.IOException;
+import java.io.Serializable;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,7 +37,7 @@ import java.util.Set;
 
 /** Isolated single-day preview. Neither output represents a finalized daily window. */
 public final class BenchmarkIncrementalJob {
-    private static final ObjectMapper JSON = new ObjectMapper()
+    static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final String GROUP = "marketlens-flink-";
@@ -130,29 +131,59 @@ public final class BenchmarkIncrementalJob {
         }
     }
 
-    private record Quote(int asset, long revision, double value) {}
+    private record Quote(int asset, long revision, double value) implements Serializable {}
 
-    static final class Day {
+    static final class Day implements Serializable {
         private final String run;
+        private final boolean retainHistory;
+        private final boolean allowTrigger;
         private final ArrayList<Quote> seen = new ArrayList<>();
         private final Map<String, Integer> codes = new HashMap<>();
         private long[] revisions;
         private JsonNode seed;
         private IncrementalClose cache;
+        private long sequence;
+        private long accepted;
 
-        Day(String run) { this.run = run; }
+        Day(String run) { this(run, true, false); }
 
-        int accepted() { return seed == null ? 0 : 1 + seen.size(); }
+        Day(String run, boolean retainHistory) { this(run, retainHistory, false); }
+
+        Day(String run, boolean retainHistory, boolean allowTrigger) {
+            this.run = run;
+            this.retainHistory = retainHistory;
+            this.allowTrigger = allowTrigger;
+        }
+
+        int accepted() { return seed == null ? 0 : (int) accepted; }
+
+        String currentDay() { return seed == null ? null : seed.path("day").textValue(); }
 
         String accept(String raw, boolean emit) throws IOException {
+            return accept(raw, emit, null);
+        }
+
+        String accept(String raw, boolean emit, PreviewTrace.Completion trace) throws IOException {
             if (raw.length() > 900_000) throw new IllegalArgumentException("Oversized input");
             JsonNode input = JSON.readTree(raw);
             if (!input.isObject() || integer(input, "schema_version") != 1
                     || !run.equals(input.path("run_id").textValue())) {
                 throw new IllegalArgumentException("Wrong schema or run");
             }
-            long seq = integer(input, "seq");
             String kind = input.path("kind").textValue();
+            if ("state_trigger".equals(kind)) {
+                if (!allowTrigger || seed == null || sequence < 1 || input.size() != 6
+                        || !seed.get("day").equals(input.path("day"))
+                        || integer(input, "state_version") < 1
+                        || integer(input, "feature_seq") != sequence) {
+                    throw new IllegalArgumentException("Invalid state trigger");
+                }
+                if (!emit) return null;
+                ObjectNode output = ((ObjectNode) input).deepCopy();
+                output.set("features", cache.features());
+                return JSON.writeValueAsString(output);
+            }
+            long seq = integer(input, "seq");
             if ("seed".equals(kind)) {
                 if (seq != 0 || input.size() != 7) throw new IllegalArgumentException("Invalid seed");
                 if (seed == null) initialize(input);
@@ -161,23 +192,29 @@ public final class BenchmarkIncrementalJob {
             }
             if (seed == null || !"quote".equals(kind) || input.size() != 8 || raw.length() > 2048
                     || !seed.get("day").equals(input.path("day")) || seq < 1 || seq > 1_000_000
-                    || seq > seen.size() + 1) throw new IllegalArgumentException("Invalid quote sequence or day");
+                    || seq > sequence + 1) throw new IllegalArgumentException("Invalid quote sequence or day");
             String code = input.path("code").textValue();
             Integer asset = codes.get(code);
             if (asset == null) throw new IllegalArgumentException("Unknown code");
             Quote quote = new Quote(asset, integer(input, "revision"), price(input.path("value")));
-            if (seq <= seen.size()) {
-                if (!quote.equals(seen.get((int) seq - 1))) throw new IllegalArgumentException("Conflicting retry");
+            if (seq <= sequence) {
+                if (retainHistory && !quote.equals(seen.get((int) seq - 1))) {
+                    throw new IllegalArgumentException("Conflicting retry");
+                }
                 return null;
             }
             if (quote.revision <= revisions[asset]) throw new IllegalArgumentException("Stale revision");
             long start = System.nanoTime();
             cache.update(asset, quote.value);
-            seen.add(quote);
+            if (retainHistory) seen.add(quote);
+            sequence = seq;
+            accepted++;
             revisions[asset] = quote.revision;
             if (!emit) return null;
             ObjectNode features = cache.features();
-            long elapsed = System.nanoTime() - start;
+            long completed = System.nanoTime();
+            long elapsed = completed - start;
+            if (trace != null) trace.mark(completed);
             ObjectNode output = ((ObjectNode) input).deepCopy();
             output.remove("kind");
             output.set("features", features);
@@ -220,6 +257,7 @@ public final class BenchmarkIncrementalJob {
             cache = new IncrementalClose(rows);
             revisions = new long[codes.size()];
             seed = input;
+            accepted = 1;
         }
 
         private static LocalDate date(JsonNode node) {

@@ -12,11 +12,7 @@ from benchmarks.p4_ladder import step
 from benchmarks.p4_realtime import options
 from benchmarks.p4_seal_checkpoint import record_checkpoint, verify_lane
 from test_p4_commit_trace import events, run
-COMMON = ("--fetch drain --buffer-ms 5 --journal worker --model pipe --storage stream --kafka-batch 8 "
-          "--audit process --isolation process --merge-rows 16 --merge-ms 0 --incremental-audit "
-          "--audit-stride 1 --vector --business-commit --audit-cache --source-batch 8 --split-delivery "
-          "--source-pipeline --audit-delta --limit 16 --max-wait-ms 0 --direct-delivery --source-commit wake").split()
-LIVE = COMMON + "--stagger --runs 8 --interval-ms 16 --burst 8 --prime".split()
+from test_p4_receive_policy import COMMON, LIVE
 
 
 def test_isolated_wal_baseline_only(monkeypatch):

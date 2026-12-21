@@ -5,6 +5,7 @@ from collections import Counter
 from contextlib import closing
 from hashlib import sha256
 from itertools import islice
+import json
 from math import ceil, isclose
 import os
 from pathlib import Path
@@ -12,15 +13,37 @@ import re
 import stat
 
 if __package__:
-    from .p4_samples import _sample_rows, _scratch, _validate
+    from .p4_samples import _sample_rows, _scratch, _unique, _validate
 else:  # Direct p4_ladder.py invocation.
-    from p4_samples import _sample_rows, _scratch, _validate
+    from p4_samples import _sample_rows, _scratch, _unique, _validate
 
 
 _STAGES = ("ack_ms", "source_ms", "preview_ms", "feature_compute_ms", "queue_ms", "batch_wait_ms",
            "model_ms", "join_ms", "journal_ms", "durable_ms", "websocket_ms", "transaction_ms",
            "schedule_lag_ms", "journal_queue_ms", "journal_resume_ms", "admission_ms",
            "planned_to_visible_ms", "dispatch_ms", "response_ms", "model_overhead_ms", "verified_wait_ms")
+
+
+def _ack_receipts(path, lane):
+    # Original overlap runs retained the lane process receipt but did not
+    # yet export the last Journal row's source chain as a separate field.
+    child = path.with_name(lane["run"] + ".lane.json")
+    info = child.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or child.is_symlink()
+            or child.resolve(strict=True).parent != path.parent.resolve(strict=True)):
+        raise ValueError("invalid ACK receipt path")
+    with child.open("rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError("ACK receipt path changed")
+        receipt = json.load(stream, object_pairs_hook=_unique)
+    saved, = receipt["lanes"]
+    if (receipt["complete"] is not True or receipt["pid"] != lane["lane_worker"]["pid"]
+            or saved["run"] != lane["run"] or saved["phases"] != lane["phases"]):
+        raise ValueError("ACK evidence differs from lane receipt")
+    for phase in saved["phases"]:
+        if ("journal_source_digest" in phase
+                and phase["journal_source_digest"] != phase["ack_overlap"]["source_digest"]):
+            raise ValueError("ACK evidence differs from Journal source chain")
 
 
 def _records(path, lane, n):
@@ -30,6 +53,8 @@ def _records(path, lane, n):
             or any(type(archive[k]) is not int or archive[k] != n for k in ("rows", "sent", "visible"))
             or not re.fullmatch("[a-f0-9]{64}", archive["sha256"])):
         raise ValueError("invalid sample manifest")
+    if any("ack_overlap" in stage for stage in lane.get("phases", ())):
+        _ack_receipts(path, lane)
     source = path.parent / name
     before = source.lstat()
     if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or source.is_symlink()
@@ -73,6 +98,22 @@ def _source_groups(records, phase, limit, batch_limit=8):
     pending = batches = 0
     for row in records:
         _delivery_clocks(row, phase.get("decision_worker", {}), batch_limit)
+        overlap = "ack_overlap" in phase
+        if overlap != ("model_ready_ms" in row):
+            raise ValueError("unmatched speculation clocks")
+        if overlap:
+            _validate(row, ("model_ready_ms", "checked", "model_ms", "response_ms", "join_ms",
+                            "verified_wait_ms", "ingress_ms", "prior_ack_overlap_ms"), row["seq"], batch_limit)
+            ready = row["model_ready_ms"]
+            computed = ready + row["queue_ms"] + row["model_ms"]
+            checked = (row["checked"] - row["sent"]) * 1000
+            if (not 0 <= row["prior_ack_overlap_ms"] <= row["ingress_ms"] <= ready
+                    or ready + row["source_put_ms"] > row["ack_ms"] + 1e-5
+                    or checked + 1e-5 < max(row["ack_ms"], row["preview_ms"], computed + row["response_ms"])
+                    or checked > row["durable_ms"] + 1e-5
+                    or max(row["source_ms"], checked) - ready > phase["ack_overlap"]["ttl_s"] * 1000 + 1e-5
+                    or not isclose(computed + row["join_ms"] - row["verified_wait_ms"], checked, abs_tol=1e-5)):
+                raise ValueError("inconsistent precomputation or early commit")
         size = row.get("source_rows", 1)
         if type(size) is not int or not 1 <= size <= limit:
             raise ValueError("invalid source batch")
@@ -87,7 +128,7 @@ def _source_groups(records, phase, limit, batch_limit=8):
             # Group members share the same dequeue and validation clocks.
             # Atomic model handoff also has one acceptance timestamp.
             clocks = (row["sent"] + taken / 1000, verified, fetch)
-            if phase["source_pipeline"]:
+            if phase["source_pipeline"] and not overlap:
                 clocks += (row["sent"] + (row["source_ms"] + put) / 1000,)
             if not remaining:
                 expected_clocks = clocks
@@ -134,16 +175,23 @@ def _rows(path, lane, config, index, n):
         peak = phase.get("peak_inflight_groups")
         if type(peak) is not int or not 1 <= peak <= min(send_groups, config["kafka_inflight"]):
             raise ValueError("inconsistent Kafka pipeline depth")
-    commit_end = batch_end = commits = merged_commits = largest = 0
+    commit_end = batch_end = prefix_end = commits = merged_commits = largest = 0
     previous = last_commit = last_release = last_early = None
     source = _source_groups(_records(path, lane, n), phase, config.get("source_batch", 1), batch_limit)
+    if "receive_buffer" in config:
+        if __package__:
+            from .p4_receive_review import checked_batches
+        else:
+            from p4_receive_review import checked_batches
+        source = checked_batches(source, config["receive_buffer"])
     for i, row in enumerate(source):
         _validate(row, _STAGES, i + 1, batch_limit)
         sent, durable, visible = row["sent"], row["durable"], row["visible"]
         lag, latency = row["schedule_lag_ms"], row["input_to_visible_ms"]
         if (min(row[k] for k in _STAGES) < 0 or latency < 0
                 or previous and any(a < b for a, b in zip((sent, durable, visible), previous))
-                or not row["ack_ms"] <= row["source_ms"] <= row["durable_ms"]
+                or row["source_ms"] < row["ack_ms"] or row["ack_ms"] > row["durable_ms"]
+                or not config.get("ack_overlap") and row["source_ms"] > row["durable_ms"]
                 or row["preview_ms"] > row["durable_ms"]
                 or not isclose(latency, (visible - sent) * 1000, abs_tol=1e-5)
                 or not isclose(row["durable_ms"], (durable - sent) * 1000, abs_tol=1e-5)
@@ -157,15 +205,22 @@ def _rows(path, lane, config, index, n):
         size = row["commit_rows"]
         if type(size) is not int or not 1 <= size <= (merged or batch_limit):
             raise ValueError("invalid commit size")
+        ready = row.get("ready_rows") if config.get("ready_prefix") else row["batch"]
+        if type(ready) is not int or not 1 <= ready <= row["batch"]:
+            raise ValueError("invalid ready prefix length")
         if i == commit_end:
             commits += 1
             commit_end, commit_size, stamp = i + size, size, durable
-            merged_commits += size > row["batch"]
+            merged_commits += size > ready
             largest = max(size, largest)
         if i == batch_end:
             batch_end, batch_size = i + row["batch"], row["batch"]
+        if i == prefix_end:
+            prefix_end, prefix_size, checked = i + ready, ready, row.get("checked")
         if (size != commit_size or stamp != durable or row["batch"] != batch_size
-                or batch_end > commit_end or not merged and size != batch_size):
+                or prefix_size != ready or prefix_end > min(batch_end, commit_end)
+                or config.get("ready_prefix") and (not checked or row["checked"] != checked)
+                or not merged and size != batch_size):
             raise ValueError("inconsistent commit boundaries")
         if i == 0:
             first, first_lag = sent, lag

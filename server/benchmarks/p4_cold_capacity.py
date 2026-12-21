@@ -50,7 +50,7 @@ def _scan(rows, index, lane, config, origin, epoch, flow, info):
             raise ValueError("inconsistent planned dispatch")
         if seq > tail_start:
             tail_lag = max(tail_lag, lag)
-        ready = sent + row["source_ms"] / 1000
+        ready = sent + row.get("model_ready_ms", row["source_ms"]) / 1000
         begin = ready + row["queue_ms"] / 1000
         end = begin + row["model_ms"] / 1000
         # The same model invocation is repeated in every member's sample.
@@ -76,7 +76,12 @@ def _scan(rows, index, lane, config, origin, epoch, flow, info):
         bins[0] = min(len(ends), int(due_ms // 10_000))
         deltas[bins[0]]["planned"] += 1
         deltas[bins[0]]["late_sends"] += lag > interval
-        for key, start, stop in zip(_QUEUES, bins[:-1], bins[1:], strict=True):
+        spans = list(zip(_QUEUES, bins[:-1], bins[1:], strict=True))
+        if config.get("ack_overlap"):
+            # Source verification and the model now overlap. These are
+            # independently measured queue sizes, not additive stage counts.
+            spans[2] = ("awaiting_source", bins[2], bisect_right(ends, sent + row["source_ms"] / 1000))
+        for key, start, stop in spans:
             if start != stop:
                 deltas[start][key] += 1
                 deltas[stop][key] -= 1
@@ -170,6 +175,8 @@ def _measure(path, report, capacity):
     lanes, config = report["lanes"], report["config"]
     flow = "source_to_commit" in capacity
     stages = capacity_check._FLOW if flow else _BASIC
+    if flow and config.get("ack_overlap"):
+        stages = capacity_check._OVERLAP_FLOW
     info = []
     with ExitStack() as stack:
         db = stack.enter_context(closing(_scratch()))
