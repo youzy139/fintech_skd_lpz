@@ -17,7 +17,7 @@ import java.util.TreeMap;
 /** Reports the Kafka consumer's resolved starting positions on the fetcher thread. */
 public class MarketLensDeploymentReader extends KafkaPartitionSplitReader {
     private final Path marker;
-    private final Map<Integer, Long> offsets = new TreeMap<>();
+    private final Map<String, Long> offsets = new TreeMap<>();
 
     public MarketLensDeploymentReader(Properties props, SourceReaderContext context,
                                       KafkaSourceReaderMetrics metrics, String deploymentToken) {
@@ -31,7 +31,7 @@ public class MarketLensDeploymentReader extends KafkaPartitionSplitReader {
         super.handleSplitsChanges(change);
         if (marker == null) return;
         for (KafkaPartitionSplit split : change.splits()) {
-            offsets.put(split.getPartition(), getConsumerPosition(split.getTopicPartition(), "initial checkpoint readiness"));
+            offsets.put(split.getTopic() + " " + split.getPartition(), getConsumerPosition(split.getTopicPartition(), "initial checkpoint readiness"));
         }
         var evidence = new StringBuilder().append(System.currentTimeMillis()).append('\n');
         offsets.forEach((partition, offset) -> evidence.append(partition).append(' ').append(offset).append('\n'));

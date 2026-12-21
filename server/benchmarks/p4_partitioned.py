@@ -76,6 +76,10 @@ class Job(FlinkJobManager):
             args["sourceCommit"] = self.settings["source_commit"]
         if self.settings.get("deployment_token"):
             args["deploymentToken"] = self.settings["deployment_token"]
+        if self.settings.get("first_credit"):
+            args["firstCreditTrace"] = "true"
+        if self.settings.get("diagnostic_run"):
+            args["diagnosticRun"] = self.settings["diagnostic_run"]
         return [part for key, value in args.items() for part in (f"--{key}", str(value))]
 
     def _start_sync(self, session_id, run_id, kafka, savepoint_path=None):
@@ -152,12 +156,16 @@ class Partitioned:
         self.outputs = [TopicPartition(self.topics[k], 0) for k in ("preview", "out")]
         self.inputs = [TopicPartition(self.topics["in"], p) for p in self.parts]
 
-    async def open(self, stack: AsyncExitStack, *, split=False):
-        self.admin = AIOKafkaAdminClient(bootstrap_servers=BROKER)
-        self.producer = AIOKafkaProducer(bootstrap_servers=BROKER, acks="all", enable_idempotence=True)
-        for client, stop in ((self.admin, self.admin.close), (self.producer, self.producer.stop)):
-            stack.push_async_callback(stop)
-            await client.start()
+    async def open(self, stack: AsyncExitStack, *, split=False, shared=None, wait_topics=False):
+        if shared is None:
+            self.admin = AIOKafkaAdminClient(bootstrap_servers=BROKER)
+            self.producer = AIOKafkaProducer(bootstrap_servers=BROKER, acks="all", enable_idempotence=True)
+            for client, stop in ((self.admin, self.admin.close), (self.producer, self.producer.stop)):
+                stack.push_async_callback(stop)
+                await client.start()
+        else:
+            self.admin, self.producer = shared.admin, shared.producer
+            self._input_group = shared.input_group
         days = (datetime.now(timezone.utc).date() - date.fromisoformat(self.day)).days
         configs = {"retention.ms": str((max(0, days) + 7) * 86400000)}
         created = await self.admin.create_topics([
@@ -165,6 +173,13 @@ class Partitioned:
             for k, t in self.topics.items()])
         if any(error[1] for error in created.topic_errors):
             raise RuntimeError("dedicated topic creation failed")
+
+        if wait_topics or shared is not None:
+            from .p4_first_checkpoint import healthy_topics
+            topics = {topic: len(self.parts) if kind == "in" else 1 for kind, topic in self.topics.items()}
+            async with asyncio.timeout(15):
+                while not healthy_topics(await self.admin.describe_topics(list(topics)), topics):
+                    await asyncio.sleep(.05)
 
         async def reader(partitions):
             consumer = AIOKafkaConsumer(bootstrap_servers=BROKER, group_id=None, enable_auto_commit=False,
@@ -183,7 +198,7 @@ class Partitioned:
 
     @property
     def input_group(self):
-        return "marketlens-flink-partitioned-" + self.run
+        return getattr(self, "_input_group", "marketlens-flink-partitioned-" + self.run)
 
     async def wait_seed_commit(self, stage):
         """Admit a fresh run only once a normal Flink checkpoint covers all seeds."""

@@ -90,6 +90,28 @@ class PartitionedIncrementalJobTest {
     }
 
     @Test
+    void diagnosticInputBindsTopicRunAndEventIdentity() throws IOException {
+        String diagnostic = "d1a6" + "1".repeat(28);
+        String diagnosticTopic = "marketlens.rt." + diagnostic + ".inc-partitioned-in";
+        var decoder = new PartitionedIncrementalJob.Decode(RUN, TOPIC, 3, false, diagnostic, diagnosticTopic);
+        byte[] key = "diag.A".getBytes(UTF_8);
+        int partition = org.apache.kafka.common.utils.Utils.toPositive(
+                org.apache.kafka.common.utils.Utils.murmur2(key)) % 3;
+        var row = quote(1, "diag.A", 1).put("run_id", diagnostic)
+                .put("event_type", "diagnostic").put("event_id", diagnostic + ":1");
+        var captured = new Capture<Input>();
+        decoder.deserialize(new ConsumerRecord<>(diagnosticTopic, partition, 1, key,
+                row.toString().getBytes(UTF_8)), captured);
+        assertEquals(1, captured.rows.size());
+        assertTrue(captured.rows.get(0).diagnostic);
+        assertThrows(IllegalArgumentException.class, () -> decoder.deserialize(
+                new ConsumerRecord<>(TOPIC, partition, 1, key, row.toString().getBytes(UTF_8)), captured));
+        row.put("event_id", diagnostic + ":2");
+        assertThrows(IllegalArgumentException.class, () -> decoder.deserialize(
+                new ConsumerRecord<>(diagnosticTopic, partition, 1, key, row.toString().getBytes(UTF_8)), captured));
+    }
+
+    @Test
     void isolatedTopicsParallelismAndCheckpointAreMandatory() {
         String prefix = "marketlens.rt." + RUN + ".inc-partitioned-";
         var args = new LinkedHashMap<>(Map.of(

@@ -29,7 +29,16 @@ def reader_readiness(directory, count, expected):
             return None
         offsets = {}
         for line in lines:
-            part, offset = map(int, line.split())
+            fields = line.split()
+            if len(fields) == 3:
+                topic, partition, raw_offset = fields
+                part, offset = f"{topic}:{int(partition)}", int(raw_offset)
+            else:
+                part, offset = map(int, fields)
+            if isinstance(part, int) and part not in expected:
+                candidates = [key for key in expected if isinstance(key, str) and key.endswith(f":{part}")]
+                if len(candidates) == 1:
+                    part = candidates[0]
             if part in covered or part in offsets or expected.get(part) != offset:
                 raise ValueError("Unexpected or duplicate initial SourceReader offset")
             offsets[part] = offset
@@ -87,6 +96,11 @@ async def observe(client, stage, expected, cohort):
     """Wait for every job in the cohort, then release native checkpoint scheduling."""
     proof = stage["first_checkpoint_deployment"]
     topics = {client.topics["in"]: len(client.parts), client.topics["preview"]: 1, client.topics["out"]: 1}
+    expected = {f"{client.topics['in']}:{part}": offset for part, offset in expected.items()}
+    if (diagnostic := getattr(client, "diagnostic", None)) is not None:
+        topics.update({diagnostic.topics["in"]: len(diagnostic.parts), diagnostic.topics["preview"]: 1,
+                       diagnostic.topics["out"]: 1})
+        expected.update({f"{diagnostic.topics['in']}:{part}": 0 for part in diagnostic.parts})
     base = GATE / proof["token"]
     async with asyncio.timeout(90):
         while True:

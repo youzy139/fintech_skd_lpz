@@ -199,7 +199,7 @@ class DecisionLedger(PreviewResultService):
     def append_preview(self, *args, **kwargs):
         raise RuntimeError("business writes require a verified window")
 
-    def decide(self, lease, facts, windows):
+    def decide(self, lease, facts, windows, *, commit_trace=None):
         if not 1 <= len(facts) <= 64 or len(windows) != len(facts):
             raise ValueError("invalid decision batch")
         # Advance the private cursor only after SQLite has committed the entire group.
@@ -231,8 +231,10 @@ class DecisionLedger(PreviewResultService):
             if pending is not None:
                 outbox = clock()
             db.executemany("INSERT INTO decision_outbox VALUES(?,?,?,?,?,?)", receipts)
-            if pending is not None:
+            if pending is not None or commit_trace is not None:
                 committing = clock()
+        if commit_trace is not None:
+            commit_trace.extend((committing, clock()))
         if pending is not None:
             finished = clock()
             self.last_profile = (self.journal.begin_ms, (finished - writing) * 1000,

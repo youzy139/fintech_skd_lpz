@@ -16,6 +16,7 @@ import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.ExternalizedCheckpointRetention;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.kafka.sink.KafkaSink;
+import org.apache.flink.connector.kafka.sink.KafkaRecordSerializationSchema;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.MarketLensCommitSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
@@ -31,6 +32,8 @@ import org.apache.flink.util.ParameterTool;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -64,6 +67,7 @@ public final class PartitionedIncrementalJob {
         int readers = params.getInt("parallelism", 1);
         int buffer = params.getInt("bufferMs", 100);
         String deploymentToken = params.get("deploymentToken");
+        String diagnosticRun = params.get("diagnosticRun");
         if (!run.matches("[a-f0-9]{32}") || !SESSION.equals(params.getRequired("sessionId"))
                 || !params.getRequired("inputTopic").equals(prefix + "in")
                 || !params.getRequired("previewTopic").equals(prefix + "preview")
@@ -73,6 +77,9 @@ public final class PartitionedIncrementalJob {
                 || !Set.of("stock", "trace", "wake").contains(params.get("sourceCommit", "stock"))
                 || deploymentToken != null && (!deploymentToken.matches("[a-f0-9]{32}")
                                                || !params.get("sourceCommit", "stock").equals("wake"))
+                || params.getBoolean("firstCreditTrace", false) && deploymentToken == null
+                || diagnosticRun != null && (deploymentToken == null || diagnosticRun.equals(run)
+                                              || !diagnosticRun.matches("d1a6[a-f0-9]{28}"))
                 || count < 1 || count > 256 || readers < 1 || readers > Math.min(count, 4)
                 || buffer != 100 && buffer != 5) {
             throw new IllegalArgumentException("Expected isolated partitioned incremental benchmark");
@@ -99,7 +106,13 @@ public final class PartitionedIncrementalJob {
         Set<TopicPartition> partitions = new HashSet<>();
         String topic = params.getRequired("inputTopic");
         for (int i = 0; i < count; i++) partitions.add(new TopicPartition(topic, i));
-        var decoder = new Decode(run, topic, count);
+        String diagnostic = params.get("diagnosticRun");
+        String diagnosticTopic = diagnostic == null ? null : topic(diagnostic, "in");
+        if (diagnosticTopic != null) {
+            for (int i = 0; i < count; i++) partitions.add(new TopicPartition(diagnosticTopic, i));
+        }
+        var decoder = new Decode(run, topic, count, params.getBoolean("firstCreditTrace", false),
+                diagnostic, diagnosticTopic);
         var source = KafkaSource.<Input>builder()
                 .setBootstrapServers(brokers)
                 .setPartitions(partitions)
@@ -121,18 +134,18 @@ public final class PartitionedIncrementalJob {
         // Each Kafka split gets its own time progression. Idle splits never stand in for explicit seals.
         var results = env.fromSource(source, watermarks, "Partitioned incremental source")
                 .setParallelism(params.getInt("parallelism", 1)).uid("inc-partitioned-source-v1")
-                .global().flatMap(new Cursor(run, count)).setParallelism(1)
+                .global().flatMap(new Cursor(run, count, diagnostic)).setParallelism(1)
                 .name("partitioned-incremental-aggregate").uid("inc-partitioned-v1");
         results.sinkTo(KafkaSink.<String>builder()
                 .setBootstrapServers(brokers)
-                .setRecordSerializer(DailyWindowJob.daySerializer(params.getRequired("previewTopic")))
+                .setRecordSerializer(serializer(params.getRequired("previewTopic"), diagnostic, "preview"))
                 .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
                 .setProperty("enable.idempotence", "true")
                 .setProperty("acks", "all")
                 .build()).uid("inc-partitioned-preview-v1");
         results.sinkTo(KafkaSink.<String>builder()
                 .setBootstrapServers(brokers)
-                .setRecordSerializer(DailyWindowJob.daySerializer(params.getRequired("outputTopic")))
+                .setRecordSerializer(serializer(params.getRequired("outputTopic"), diagnostic, "out"))
                 .setDeliveryGuarantee(DeliveryGuarantee.EXACTLY_ONCE)
                 .setTransactionalIdPrefix("marketlens-inc-partitioned-v1-" + run + "-")
                 .setProperty("transaction.timeout.ms", "60000")
@@ -140,22 +153,51 @@ public final class PartitionedIncrementalJob {
         env.execute("MarketLens partitioned incremental preview " + run);
     }
 
+    private static String topic(String run, String suffix) {
+        return "marketlens.rt." + run + ".inc-partitioned-" + suffix;
+    }
+
+    private static KafkaRecordSerializationSchema<String> serializer(String business, String diagnostic, String suffix) {
+        var businessSerializer = DailyWindowJob.daySerializer(business);
+        if (diagnostic == null) return businessSerializer;
+        var diagnosticSerializer = DailyWindowJob.daySerializer(topic(diagnostic, suffix));
+        return (result, context, timestamp) -> result.charAt(0) == 'D'
+                ? diagnosticSerializer.serialize(result.substring(1), context, timestamp)
+                : businessSerializer.serialize(result, context, timestamp);
+    }
+
     /** Flink POJO. Preserve exact Kafka bytes for the partition digest and Savepoint replay. */
     public static final class Input {
         public int partition;
+        public boolean diagnostic;
         public long offset;
         public long timestamp;
         public byte[] raw;
     }
 
     static final class Decode implements KafkaRecordDeserializationSchema<Input> {
-        private final String run, topic;
+        private static final Logger LOG = LoggerFactory.getLogger(Decode.class);
+        private final String run, topic, diagnosticRun, diagnosticTopic;
         private final int count;
+        private final boolean traceFirstCredit;
+        private transient StringBuilder creditRecords, diagnosticRecords;
 
         Decode(String run, String topic, int count) {
+            this(run, topic, count, false);
+        }
+
+        Decode(String run, String topic, int count, boolean traceFirstCredit) {
+            this(run, topic, count, traceFirstCredit, null, null);
+        }
+
+        Decode(String run, String topic, int count, boolean traceFirstCredit, String diagnosticRun,
+               String diagnosticTopic) {
             this.run = run;
             this.topic = topic;
+            this.diagnosticRun = diagnosticRun;
+            this.diagnosticTopic = diagnosticTopic;
             this.count = count;
+            this.traceFirstCredit = traceFirstCredit;
         }
 
         @Override
@@ -163,15 +205,17 @@ public final class PartitionedIncrementalJob {
 
         @Override
         public void deserialize(ConsumerRecord<byte[], byte[]> record, Collector<Input> out) throws IOException {
-            if (!topic.equals(record.topic()) || record.partition() < 0 || record.partition() >= count
+            boolean diagnostic = record.topic().equals(diagnosticTopic);
+            if ((!diagnostic && !topic.equals(record.topic())) || record.partition() < 0 || record.partition() >= count
                     || record.offset() < 0 || record.value() == null || record.value().length > 900_000) {
                 throw new IllegalArgumentException("Invalid Kafka record");
             }
             Input item = new Input();
             item.partition = record.partition();
+            item.diagnostic = diagnostic;
             item.offset = record.offset();
             item.raw = record.value();
-            ObjectNode event = decode(item, run);
+            ObjectNode event = decode(item, diagnostic ? diagnosticRun : run);
             LocalDate day = LocalDate.parse(event.path("day").asText(""));
             item.timestamp = day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
             switch (event.path("kind").asText("")) {
@@ -185,11 +229,22 @@ public final class PartitionedIncrementalJob {
                         throw new IllegalArgumentException("Misrouted partition seal");
                     }
                     item.timestamp += Duration.ofDays(3).toMillis();
+                    if (diagnostic && diagnosticRecords != null && diagnosticRecords.length() != 0) {
+                        LOG.info("ML_FIRST_CREDIT_SOURCE {} {}", diagnosticRun, diagnosticRecords);
+                        diagnosticRecords.setLength(0);
+                    } else if (!diagnostic) {
+                        flushCredit();
+                    }
                 }
                 case "quote" -> {
                     String code = event.path("code").asText("");
                     byte[] key = code.getBytes(StandardCharsets.UTF_8);
-                    if (event.size() != 9 || code.isBlank() || !event.path("code").isTextual()
+                    if (event.size() != (diagnostic ? 11 : 9)
+                            || diagnostic && (!"diagnostic".equals(event.path("event_type").textValue())
+                                || !code.startsWith("diag.")
+                                || !event.path("event_id").asText("").equals(diagnosticRun + ":" + integer(event, "seq"))
+                                || integer(event, "seq") < 1 || integer(event, "seq") > 16)
+                            || code.isBlank() || !event.path("code").isTextual()
                             || !Arrays.equals(record.key(), key) || Utils.toPositive(Utils.murmur2(key)) % count != item.partition
                             || integer(event, "revision") <= 0 || !event.path("value").isNumber()
                             || !Double.isFinite(event.get("value").doubleValue())) {
@@ -200,10 +255,41 @@ public final class PartitionedIncrementalJob {
                         throw new IllegalArgumentException("Quote outside its UTC day");
                     }
                     item.timestamp = timestamp.toEpochMilli();
+                    if (traceFirstCredit) {
+                        if (diagnostic) {
+                            if (diagnosticRecords == null) diagnosticRecords = new StringBuilder();
+                            appendCredit(diagnosticRecords, integer(event, "seq"), item.partition, item.offset);
+                        } else {
+                            traceCredit(integer(event, "seq"), item.partition, item.offset);
+                        }
+                    }
                 }
                 default -> throw new IllegalArgumentException("Unknown record kind");
             }
             out.collect(item);
+        }
+
+        private void traceCredit(long seq, int partition, long offset) {
+            // Report the source mailbox's decoded row just before it is emitted.
+            // Defer logging until after rows outside the observed prefix arrive.
+            if (seq <= 128) {
+                if (creditRecords == null) creditRecords = new StringBuilder();
+                appendCredit(creditRecords, seq, partition, offset);
+            } else {
+                flushCredit();
+            }
+        }
+
+        private static void appendCredit(StringBuilder records, long seq, int partition, long offset) {
+            records.append(seq).append(',').append(partition).append(',')
+                    .append(offset).append(',').append(System.currentTimeMillis()).append(';');
+        }
+
+        private void flushCredit() {
+            if (creditRecords != null && creditRecords.length() != 0) {
+                LOG.info("ML_FIRST_CREDIT_SOURCE {} {}", run, creditRecords);
+                creditRecords.setLength(0);
+            }
         }
     }
 
@@ -229,12 +315,18 @@ public final class PartitionedIncrementalJob {
         private final String run;
         private final int count;
         private transient ListState<Input> ledger;
-        private transient PartitionedDay day;
+        private final String diagnosticRun;
+        private transient PartitionedDay day, diagnosticDay;
         private transient Counter late, duplicates;
 
         Cursor(String run, int count) {
+            this(run, count, null);
+        }
+
+        Cursor(String run, int count, String diagnosticRun) {
             this.run = run;
             this.count = count;
+            this.diagnosticRun = diagnosticRun;
         }
 
         @Override
@@ -242,8 +334,9 @@ public final class PartitionedIncrementalJob {
             ledger = context.getOperatorStateStore().getListState(
                     new ListStateDescriptor<>("inc-partitioned-input-v1", Input.class));
             day = new PartitionedDay(run, count);
+            diagnosticDay = diagnosticRun == null ? null : new PartitionedDay(diagnosticRun, count);
             if (context.isRestored()) {
-                for (Input item : ledger.get()) day.accept(item, null);
+                for (Input item : ledger.get()) (item.diagnostic ? diagnosticDay : day).accept(item, null);
             }
         }
 
@@ -262,6 +355,16 @@ public final class PartitionedIncrementalJob {
 
         @Override
         public void flatMap(Input item, Collector<String> out) throws Exception {
+            if (item.diagnostic) {
+                diagnosticDay.accept(item, new Collector<>() {
+                    @Override
+                    public void collect(String row) { out.collect("D" + row); }
+                    @Override
+                    public void close() {}
+                });
+                ledger.add(item);
+                return;
+            }
             long oldLate = day.late, oldDuplicates = day.duplicates;
             day.accept(item, out);
             ledger.add(item);
@@ -373,11 +476,17 @@ public final class PartitionedIncrementalJob {
         private void emitOrdered(ObjectNode event, Input item, Collector<String> out) throws IOException {
             // Reuse the single-partition cache/validation, including history cutoff and revision checks.
             JsonNode time = event.remove("event_time");
+            JsonNode eventType = item.diagnostic ? event.remove("event_type") : null;
+            JsonNode eventId = item.diagnostic ? event.remove("event_id") : null;
             ObjectNode result = (ObjectNode) JSON.readTree(day.accept(event.toString(), true));
             latest = result.get("features");
             next++;
             if (out != null) {
                 result.set("event_time", time);
+                if (item.diagnostic) {
+                    result.set("event_type", eventType);
+                    result.set("event_id", eventId);
+                }
                 result.put("partition", item.partition).put("offset", item.offset).put("complete", false);
                 out.collect(result.toString());
             }

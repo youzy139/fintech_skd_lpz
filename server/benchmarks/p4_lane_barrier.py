@@ -88,7 +88,7 @@ class PhaseBarrier:
             self._waiting = False
 
 
-def make_barriers(ctx, count: int, *, deployment=False) -> tuple[PhaseBarrier, ...]:
+def make_barriers(ctx, count: int, *, deployment=False, diagnostic=False) -> tuple[PhaseBarrier, ...]:
     """Separate counters and clocks for initial and restored phases, shared abort."""
     if type(count) is not int or count <= 0:
         raise ValueError("expected a positive lane count")
@@ -97,4 +97,4 @@ def make_barriers(ctx, count: int, *, deployment=False) -> tuple[PhaseBarrier, .
     def phase():
         return PhaseBarrier(ctx.RawArray("B", count), aborted, ctx.RawArray("d", [-1.0] * count))
 
-    return tuple(phase() for _ in range(4 if deployment else 2))
+    return tuple(phase() for _ in range((4 if deployment else 2) + int(diagnostic)))

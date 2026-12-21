@@ -41,6 +41,11 @@ def test_isolated_wal_baseline_only(monkeypatch):
                 options(LIVE)
     monkeypatch.setenv("MARKETLENS_P4_STREAM_PROOF", "once")
     assert options(LIVE).seal_checkpoint and options(LIVE).stream_proof == "once"
+    assert options(LIVE).first_credit is None
+    assert options(LIVE + ["--checkpoint-startup", "ready", "--first-credit", "idle"]).first_credit == "idle"
+    for startup in ([], ["--checkpoint-startup", "early"]):
+        with pytest.raises(SystemExit):
+            options(LIVE + startup + ["--first-credit", "immediate"])
     report = dict(config={}, lanes=[dict(phases=[dict(seal_checkpoint={})])])
     with pytest.raises(ValueError, match="unexpected final checkpoint"):
         step(report)

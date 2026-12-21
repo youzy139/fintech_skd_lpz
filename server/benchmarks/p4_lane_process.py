@@ -35,7 +35,8 @@ async def _serve(args, root, info, plan, barriers, index):
     watch = asyncio.create_task(_watch_abort(barriers[0], asyncio.current_task()))
     try:
         async with gateway(services, streams, port=8100 + index):
-            await run_lane(args, root, info, services, streams, *plan, barriers, index)
+            probe = {"diagnostic": plan[3]} if len(plan) == 4 else {}
+            await run_lane(args, root, info, services, streams, *plan[:3], barriers, index, **probe)
     finally:
         watch.cancel()
         with suppress(asyncio.CancelledError):
@@ -134,7 +135,8 @@ def _join(children, barrier, grace=90):
 
 async def run_processes(args, root, lanes, plans):
     ctx = mp.get_context("spawn")
-    barriers = make_barriers(ctx, len(lanes), deployment=bool(getattr(args, "checkpoint_startup", None)))
+    barriers = make_barriers(ctx, len(lanes), deployment=bool(getattr(args, "checkpoint_startup", None)),
+                             diagnostic=bool(getattr(args, "diagnostic_probe", None)))
     children, blocks = [], []
     try:
         for index, (lane, plan) in enumerate(zip(lanes, plans, strict=True)):

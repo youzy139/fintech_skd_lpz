@@ -88,11 +88,16 @@ async def writer(path, run, contract, services, create, *, worker=False, decisio
         try:
             service, lease = await lane.call(open_writer)
             services[run] = service
+            probe = getattr(service, "diagnostic", None)
+            if probe is not None:
+                services[probe.run] = probe
 
             async def renew():
                 while True:
                     await asyncio.sleep(4)
                     await lane.call(service.renew, lease.owner, lease.epoch)
+                    if probe is not None:
+                        await lane.call(probe.renew, probe.lease.owner, probe.lease.epoch)
 
             async with asyncio.TaskGroup() as tasks:
                 pulse = tasks.create_task(renew())
@@ -102,6 +107,8 @@ async def writer(path, run, contract, services, create, *, worker=False, decisio
                     pulse.cancel()
         finally:
             services.pop(run, None)
+            if decision and "diagnostic" in decision:
+                services.pop(decision["diagnostic"][2]["run_id"], None)
 
 
 async def audit_pages(base, run, contract, rows):
@@ -271,10 +278,12 @@ def audit_stream(base, service, spool, reference, seed, quotes, end, stage, canc
     return full.hexdigest(), business.hexdigest(), last
 
 
-async def run_lane(args, root, info, services, streams, seed, quotes, engine, barriers, lane):
+async def run_lane(args, root, info, services, streams, seed, quotes, engine, barriers, lane, *, diagnostic=None):
     run, contract = seed["run_id"], info["contract"]
     path = Path("/journal") / f"{run}.sqlite"
     client = Partitioned(seed, args.buffer_ms)
+    if getattr(args, "first_credit", None):
+        client.manager.settings["first_credit"] = True
     if args.source_commit != "stock":
         client.manager.settings["source_commit"] = args.source_commit
     samples = info["samples"] = (SampleStore(len(quotes)) if args.storage == "stream"
@@ -293,7 +302,12 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
         if args.storage == "stream":
             spool = stack.enter_context(Spool(client.parts))
             client.audit, client.positions = spool.audit, spool.positions
-        await client.open(stack, split=args.source_pipeline)
+        await client.open(stack, split=args.source_pipeline, wait_topics=diagnostic is not None)
+        probe = None
+        if diagnostic is not None:
+            from .p4_diagnostic_probe import DiagnosticProbe
+            probe = DiagnosticProbe(diagnostic, args, client, root, lane, info.setdefault("diagnostic", {}))
+            await probe.open(stack)
         trace = stack.enter_context((root / f"{run}.jsonl").open("x", buffering=1))
         for phase, (start, end) in enumerate(zip(cuts, cuts[1:])):
             stage = {}
@@ -307,8 +321,11 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
             decision = (dict(seed=seed, plan=quotes, start=start, end=end, stage=stage,
                              direct_delivery=args.direct_delivery, provisional=args.provisional,
                              seal_pipeline=args.seal_pipeline,
+                             first_credit=bool(getattr(args, "first_credit", None)),
                              duplicate_at=len(quotes) // 2 if args.restore else None)
                         if args.business_commit else None)
+            if probe is not None:
+                decision["diagnostic"] = probe.writer_args()
             async with (writer(path, run, contract, services, not start,
                                worker=args.journal == "worker", decision=decision,
                                split_delivery=args.split_delivery) as (service, lease),
@@ -332,17 +349,23 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                         checkpoint = group.create_task(observe(client, stage, initial_offsets, barriers[phase + 2]))
                     async with resident(args.model, engine, prefix[0], run, start + 1, stage,
                                         vector=args.vector, batch_limit=args.limit,
-                                        warmup=args.warmup and not start) as model:
+                                        warmup=args.warmup and not start,
+                                        diagnostic=(probe.run, probe.engine) if probe is not None else None) as model:
                         if not start:
                             sending_seed = clock()
                             await client.initialize(seed)
                             stage["seed_ack_ms"] = (clock() - sending_seed) * 1000
+                            if probe is not None:
+                                await probe.client.initialize(probe.seed)
+                                await probe.client.prime(probe.stage)
                         else:
                             info["recovery_ready_ms"] = (clock() - begin) * 1000
                         stream = streams[run] = Stream(client, service, lease, policy, quotes, samples,
                                                        start, end, prefix, model, args, lane=lane, spool=spool)
                         if startup:
                             stream.checkpoint_deployment = stage["first_checkpoint_deployment"]
+                        if getattr(args, "first_credit", None):
+                            stream.credit_trace = stage["first_credit"] = dict(mode=args.first_credit)
                         stream.online_audit = online
                         if delivery is not None:
                             delivery.begin(stage, start, end)
@@ -357,13 +380,21 @@ async def run_lane(args, root, info, services, streams, seed, quotes, engine, ba
                                 await asyncio.to_thread(warm_readers, args.base_url, run, stage)
                             if startup == "ready":
                                 await checkpoint
-                            await stream.exchange(args.base_url, barriers[phase], stage, trace)
+                            before_send = None
+                            if probe is not None and args.diagnostic_probe == "probe":
+                                probe.stage["decision_worker"] = {"pid": stage["decision_worker"]["pid"]}
+                                async def exercise():
+                                    await probe.exercise(service.diagnostic, streams, model, policy, barriers[4])
+                                before_send = exercise
+                            await stream.exchange(args.base_url, barriers[phase], stage, trace, before_send=before_send)
                             if checkpoint is not None:
                                 await checkpoint
                             # Empty partitions have no quote to trigger a read of their seed.
                             await client.verify_source()
                         # No lane may start shutdown or final reconciliation during a peer's load window.
                         await barriers[phase].wait()
+                        if probe is not None:
+                            await probe.seal()
                         if spool is not None:
                             checking = clock()
                             await _settled(stream.finish_samples)
@@ -497,6 +528,9 @@ async def execute(args, root, report):
         raise RuntimeError("need two free Flink slots per run")
     lanes = report["lanes"] = [{} for _ in days]
     plans = [plan(catalog, config, args, day, info) for day, info in zip(days, lanes)]
+    if args.diagnostic_probe:
+        from .p4_diagnostic_probe import diagnostic_plan
+        plans = [(*lane_plan, diagnostic_plan(catalog, config, day)) for day, lane_plan in zip(days, plans)]
     report["ready_utc"] = utc()
     # Larger disk-backed audits can outlive the fixed allowance. Exchange and
     # broker deadlines stay unchanged; the extra time never counts as throughput.
@@ -576,6 +610,10 @@ def options(argv=None):
     parser.add_argument("--restore", action="store_true", help="separate recovery probe, excluded from sustained tests")
     parser.add_argument("--checkpoint-startup", choices=["ready", "early"],
                         help="isolated scheduler gate, with input after readiness or immediately after submission")
+    parser.add_argument("--first-credit", choices=["immediate", "idle"],
+                        help="trace the first 128 records, with an optional five-second idle before first send")
+    parser.add_argument("--diagnostic-probe", choices=["control", "probe"],
+                        help="isolated first-execution comparison with a private 16-row diagnostic market")
     args = parser.parse_args(argv)
     streaming = os.getenv("MARKETLENS_P4_STREAM_PROOF", "0")
     if streaming not in ("0", "1", "wal", "once"):
@@ -635,6 +673,16 @@ def options(argv=None):
                        for key in ("RECEIPTS", "WRITER_GROUP", "RECEIVE_BUFFER"))):
             parser.error("seal checkpoint requires the independent wake/prefix/WAL baseline")
         args.seal_checkpoint = True
+    if args.first_credit and (args.checkpoint_startup != "ready" or args.restore
+                              or not getattr(args, "seal_checkpoint", False) or args.stream_proof != "once"):
+        parser.error("first credit requires the fresh eight-lane ready/once/active-seal benchmark")
+    if args.diagnostic_probe and not (
+            args.first_credit == "immediate" and args.prime and args.stagger and args.vector
+            and args.business_commit and args.incremental_audit and args.direct_delivery
+            and args.source_pipeline and args.audit_delta and args.kafka_inflight == 1
+            and args.kafka_batch == args.burst == 8 and args.limit == 16
+            and not (args.restore or args.warmup or args.max_wait_ms or args.provisional)):
+        parser.error("diagnostic probes require the frozen fresh first-credit comparison configuration")
     if (not 1 <= args.kafka_batch <= 32 or args.stagger and args.restore
             or args.kafka_inflight > 1 and args.kafka_batch == 1
             or not 0 <= args.merge_ms <= 5 or not args.merge_rows and args.merge_ms

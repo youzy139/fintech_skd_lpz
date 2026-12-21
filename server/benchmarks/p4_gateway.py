@@ -161,6 +161,7 @@ class Stream:
         self.ingress_failed = asyncio.Event()
         self.online_audit = None
         self.delivery_proof = None
+        self.credit_trace = None
         self.business = getattr(config, "business_commit", False)
         self.provisional = getattr(config, "provisional", False)
         self.early_received = start
@@ -182,6 +183,8 @@ class Stream:
             batch = []
             for i in range(cursor, stop):
                 raw = await socket.receive_bytes()
+                if getattr(self, "credit_trace", None) is not None and i < 128:
+                    self.samples[i]["gateway_read_at"] = clock()
                 quote = self.quotes[i]
                 if raw != _encode(quote):
                     raise ValueError("input differs from the planned run")
@@ -207,6 +210,10 @@ class Stream:
                 deployment = self.checkpoint_deployment
                 deployment["first_gateway_ms"] = time_ns() // 1_000_000
                 print(f"ML_FIRST_INGRESS {self.run} {deployment['first_gateway_ms']}", flush=True)
+            if getattr(self, "credit_trace", None) is not None and cursor < 128:
+                started = clock()
+                for row in self.samples[cursor:min(128, cursor + len(batch))]:
+                    row["produce_at"] = started
             if self.config.kafka_batch == 1:
                 await self.client.offer(batch[0])
             else:
@@ -222,6 +229,10 @@ class Stream:
         else:
             await barrier.wait()
             self.send_epoch = clock()
+        if getattr(self, "credit_trace", None) is not None:
+            self.credit_trace.update(wall_ns=time_ns(), at=clock(), ready_epoch=self.send_epoch)
+            if self.credit_trace["mode"] == "idle":
+                self.send_epoch += 5
         origin = self.send_epoch + self.offset_ms / 1000
         for i in range(self.start, self.end):
             due = clock()
@@ -297,6 +308,8 @@ class Stream:
                 entered = clock()
                 for i, (_, ready) in enumerate(batch, first):
                     self.samples[i]["source_put_ms"] = (entered - ready) * 1000
+                    if getattr(self, "credit_trace", None) is not None and i < 128:
+                        self.samples[i]["model_enqueued_at"] = entered
             first = stop
 
     async def watch_ingress(self):
@@ -308,7 +321,14 @@ class Stream:
     async def infer(self):
         i = self.start
         while i < self.end:
-            group, waited, strategy = await adaptive_group(self.pending, None, i, self.end, self.policy)
+            if getattr(self, "diagnostic", False):
+                if i != 0 or self.end != 16:
+                    raise ValueError("expected exactly one diagnostic model batch")
+                before = clock()
+                group = [await self.pending.get() for _ in range(16)]
+                waited, strategy = (clock() - before) * 1000, "diagnostic"
+            else:
+                group, waited, strategy = await adaptive_group(self.pending, None, i, self.end, self.policy)
             inputs = [(q, digest, ready) for (q, digest), ready in group]
             dispatched = clock()
             if self.config.model == "thread":
@@ -323,6 +343,10 @@ class Stream:
                            dispatch_ms=(begin - dispatched) * 1000, response_ms=(returned - end) * 1000,
                            model_overhead_ms=((returned - end) + (begin - dispatched)) * 1000,
                            model_ms=(end - begin) * 1000)
+            if getattr(self, "credit_trace", None) is not None and i < 128:
+                for row in self.samples[i:min(128, i + len(group))]:
+                    row.update(model_batch_first=i + 1, model_started_at=begin,
+                               model_done_at=end, model_return_at=returned)
             await self.predictions.put((i, facts, end))
             i += len(group)
         await self.predictions.put(None)
@@ -414,6 +438,8 @@ class Stream:
             self.visible.append(digest)
             if self.provisional:
                 self.pair_preview(i, digest)
+            if getattr(self, "credit_trace", None) is not None and i < 128:
+                row["preview_checked_at"] = clock()
             self.received += 1
             if self.online_audit is not None:
                 self.online_audit.advance(self.received)
@@ -470,6 +496,8 @@ class Stream:
                 proof.accept("COMMITTED", item, _encode(item["payload"]))
             self.spool.decisions.append(sha256(_encode(item)).digest())
             self.samples[i]["committed_at"] = now
+            if getattr(self, "credit_trace", None) is not None and i < 128:
+                self.samples[i]["committed_checked_at"] = clock()
             self.delivered += 1
             self.release_received()
 
@@ -480,7 +508,11 @@ class Stream:
             while not done.is_set():
                 due = clock() + 0.010
                 await asyncio.sleep(0.010)
-                lags.append(max(0.0, (clock() - due) * 1000))
+                now = clock()
+                lag = max(0.0, (now - due) * 1000)
+                lags.append(lag)
+                if getattr(self, "credit_trace", None) is not None and (self.send_epoch is None or now < self.send_epoch + 3):
+                    self.credit_trace.setdefault("loop", []).append((now, lag))
         finally:
             if lags:
                 stage.update(loop_lag_ms=distribution(lags), loop_probes=len(lags))
@@ -554,7 +586,7 @@ class Stream:
         stage.update(first_visible_ms=(first["visible"] - stage["phase_start"]) * 1000,
                      first_burst=burst)
 
-    async def exchange(self, base, barrier, stage, trace):
+    async def exchange(self, base, barrier, stage, trace, *, before_send=None):
         self.windows = asyncio.Queue(64)
         done = asyncio.Event()
         try:
@@ -568,6 +600,9 @@ class Stream:
                         reader = self.delivery_proof.resumable("PREVIEW", reader, sockets, base)
                         decisions = self.delivery_proof.resumable("COMMITTED", decisions, sockets, base)
                     delivery = group.create_task(self.receive_decisions(decisions))
+                if before_send is not None:
+                    # Both business subscriptions stay open during the separate diagnostic exchange.
+                    await before_send()
                 if self.provisional:
                     early = await sockets.enter_async_context(
                         connect(base, f"/ws/{self.run}?kind=PROVISIONAL&after={self.start}"))

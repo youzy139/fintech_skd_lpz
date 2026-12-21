@@ -134,7 +134,7 @@ def _warm_vector(engine):
 
 def _worker(connection, slot, bootstrap, vector=False, batch_limit=8, warmup=False):
     with connection:
-        engine, arrived, run, cursor = _unpack_bootstrap(bootstrap)
+        engine, arrived, run, cursor, diagnostic = _unpack_bootstrap(bootstrap)
         channel = BatchChannel(connection, slot)
         stats = _warm_vector(engine) if warmup else None
         if vector:
@@ -142,11 +142,24 @@ def _worker(connection, slot, bootstrap, vector=False, batch_limit=8, warmup=Fal
             model = VectorPreview(engine, batch_limit=batch_limit)
         else:
             model = BatchPreview(engine)
+        if diagnostic is not None:
+            diagnostic_run, diagnostic_engine = diagnostic
+            diagnostic_model = VectorPreview(diagnostic_engine, batch_limit=batch_limit)
+            diagnostic_context = diagnostic_run, diagnostic_engine.day.isoformat()
+        diagnostic_done = False
         day = engine.day.isoformat()
         channel.send(("ready", os.getpid(), run, day, cursor, batch_limit, stats))
         started = process_time()
         output_bytes = 0
         while (inputs := channel.recv()) is not None:
+            if isinstance(inputs, tuple) and len(inputs) == 2 and inputs[0] == "diagnostic":
+                if diagnostic is None or diagnostic_done or cursor != 1 or len(inputs[1]) != 16:
+                    raise ValueError("unexpected diagnostic model batch")
+                _validate(inputs[1], *diagnostic_context, 1, batch_limit)
+                result = _infer(diagnostic_model, {}, inputs[1])
+                diagnostic_done = True
+                output_bytes += channel.send((*result, diagnostic_model.fallback_count))
+                continue
             _validate(inputs, run, day, cursor, batch_limit)
             result = _infer(model, arrived, inputs)
             cursor += len(inputs)
@@ -158,12 +171,12 @@ def _worker(connection, slot, bootstrap, vector=False, batch_limit=8, warmup=Fal
 class Resident:
     """Exactly one request in flight. A partial RPC permanently invalidates this cursor."""
 
-    def __init__(self, mode, engine, arrived, run, cursor, metrics):
+    def __init__(self, mode, engine, arrived, run, cursor, metrics, diagnostic=None):
         ctx = mp.get_context("spawn")
         self.parent, self.child = ctx.Pipe()
         slot = make_slot(ctx, mode)
         self.channel = BatchChannel(self.parent, slot)
-        self.initial = (ctx, slot, engine, arrived)
+        self.initial = (ctx, slot, engine, arrived, diagnostic)
         self.process = self.bootstrap = None
         self.run, self.day, self.cursor = run, engine.day.isoformat(), cursor
         self.metrics = metrics
@@ -171,12 +184,13 @@ class Resident:
         self.metrics.update(mode=mode, batches=0, input_bytes=0)
         self.ready = False
         self.fallback_count = 0
+        self.diagnostic_done = False
 
     def _start(self):
         try:
-            ctx, slot, engine, arrived = self.initial
+            ctx, slot, engine, arrived, diagnostic = self.initial
             self.initial = None
-            self.bootstrap = _pack_bootstrap(ctx, engine, arrived, self.run, self.cursor)
+            self.bootstrap = _pack_bootstrap(ctx, engine, arrived, self.run, self.cursor, diagnostic)
             self.metrics["bootstrap_bytes"] = len(self.bootstrap[0])
             self.process = ctx.Process(target=_worker, args=(self.child, slot, self.bootstrap,
                                                             self.metrics.get("vector", False), self.batch_limit,
@@ -231,6 +245,19 @@ class Resident:
         self.ready = True
         return facts, begin, end
 
+    async def infer_diagnostic(self, inputs, run, day):
+        if not self.ready or self.diagnostic_done or self.cursor != 1 or len(inputs) != 16:
+            raise ValueError("diagnostic model requires one full batch before business inference")
+        _validate(inputs, run, day, 1, self.batch_limit)
+        self.ready = False
+        async with asyncio.timeout(15):
+            _, (facts, begin, end, fallback) = await _settled(
+                self._exchange, ("diagnostic", inputs), interrupt=self.process.kill)
+        _check_reply(inputs, facts)
+        self.diagnostic_done = True
+        self.ready = True
+        return facts, begin, end, fallback
+
     async def finish(self):
         if not self.ready:
             raise RuntimeError("model did not finish cleanly")
@@ -262,7 +289,10 @@ class Resident:
 
 
 @asynccontextmanager
-async def resident(mode, engine, arrived, run, first, stage, *, vector=False, batch_limit=8, warmup=False):
+async def resident(mode, engine, arrived, run, first, stage, *, vector=False, batch_limit=8, warmup=False,
+                   diagnostic=None):
+    if diagnostic is not None and (mode == "thread" or not vector or batch_limit != 16 or warmup or first != 1):
+        raise ValueError("diagnostics require the fresh vector process and a single 16-row batch")
     if (type(batch_limit) is not int or batch_limit not in P4_BATCH_SIZES
             or batch_limit > 8 and not vector):
         raise ValueError("invalid model batch limit or missing vector mode")
@@ -277,7 +307,7 @@ async def resident(mode, engine, arrived, run, first, stage, *, vector=False, ba
         yield BatchPreview(engine)
         return
     metrics["batch_limit"] = batch_limit
-    worker = Resident(mode, engine, arrived, run, first, metrics)
+    worker = Resident(mode, engine, arrived, run, first, metrics, diagnostic)
     try:
         await worker.start()
         yield worker

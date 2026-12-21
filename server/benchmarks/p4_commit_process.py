@@ -1,7 +1,7 @@
 """Single-flight local IPC to the sole business writer. Never accepts remote pickle."""
 from __future__ import annotations
 
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 import multiprocessing as mp
 import os
 from time import perf_counter as clock, process_time
@@ -27,33 +27,52 @@ def _write_profile(db, groups):
             for i, name in enumerate(_TIMINGS)}
 
 
-def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at, direct_delivery, seal_pipeline=False):
-    seed, plan = _unpack_bootstrap(bootstrap)
+def _session(path, contract, seed, plan, create, duplicate_at, direct_delivery, seal_pipeline, first_credit):
     run = seed["run_id"]
-    with (pipe, closing(Journal(path, run, contract, create=create)) as journal,
+    with (closing(Journal(path, run, contract, create=create)) as journal,
           closing(_scratch()) if seal_pipeline else nullcontext() as profile,
           DecisionLedger(journal, contract, seed, plan, create=create, duplicate_at=duplicate_at,
                          seal_pipeline=seal_pipeline) as service):
         if profile is not None:
             profile.execute("CREATE TABLE timings(v0 REAL,v1 REAL,v2 REAL,v3 REAL)")
         lease = service.acquire(uuid4().hex)
-        channel = BatchChannel(pipe, slot)
-        channel.send(("ready", os.getpid(), run, contract, lease, service.cursor.seq))
         groups = 0
+        credit_transactions = []
+        wal_clock = None
+        if first_credit and os.getenv("MARKETLENS_P4_WAL_CLOCK") == "1":
+            import ctypes
+            wal_clock = ctypes.CDLL(None)
+            wal_clock.marketlens_wal_end.argtypes = [ctypes.POINTER(ctypes.c_int)]
+            wal_clock.marketlens_wal_end.restype = ctypes.c_uint64
+            sync_counts = (ctypes.c_int * 3)()
+        command, args = yield ("ready", os.getpid(), run, contract, lease, service.cursor.seq)
         while True:
-            command, args = channel.recv()
             if command == "close":
                 service.release(lease.owner, lease.epoch)
                 extra = (dict(write_profile=_write_profile(profile, groups), seal_mode=service.seal_mode)
                          if profile is not None else {})
                 if service.snapshot_root is not None:
                     extra["snapshot_root"] = service.snapshot_root
-                channel.send(("closed", dict(cpu_s=process_time(), peak_rss_kib=_memory(), groups=groups,
-                                             rows=service.cursor.seq, positions=service.cursor.positions, **extra)))
-                return
+                if first_credit:
+                    extra["credit_transactions"] = credit_transactions
+                return dict(cpu_s=process_time(), peak_rss_kib=_memory(), groups=groups,
+                            rows=service.cursor.seq, positions=service.cursor.positions, **extra)
             if command == "decide":
                 begin = clock()
-                added = service.decide(lease, *args)
+                if first_credit and args[0][0]["seq"] <= 128:
+                    stamps = []
+                    if wal_clock is not None:
+                        wal_clock.marketlens_wal_begin()
+                    try:
+                        added = service.decide(lease, *args, commit_trace=stamps)
+                    finally:
+                        if wal_clock is not None:
+                            sync_ns = wal_clock.marketlens_wal_end(sync_counts)
+                    credit_transactions.append([args[0][0]["seq"], args[0][-1]["seq"], begin, *stamps])
+                    if wal_clock is not None:
+                        credit_transactions[-1].extend([*sync_counts, sync_ns])
+                else:
+                    added = service.decide(lease, *args)
                 result = added, begin, clock()
                 if direct_delivery:
                     # Read actual persisted receipts, only after FULL commit.
@@ -77,11 +96,53 @@ def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at, direct_d
                 result = service.finalize(lease.owner, lease.epoch, digest, count=count)
             else:
                 raise ValueError("unknown decision operation")
-            channel.send((command, result))
-            if command == "decide" and profile is not None:
+            previous = command
+            command, args = yield (command, result)
+            if previous == "decide" and profile is not None:
                 # A separate, file-backed scratch database. Keep this out of
                 # the FULL transaction and send the acknowledgement first.
                 profile.execute("INSERT INTO timings VALUES (?,?,?,?)", service.last_profile)
+
+
+def _close_session(session):
+    try:
+        session.send(("close", ()))
+    except StopIteration as done:
+        return done.value
+    raise RuntimeError("decision writer did not close")
+
+
+def _serve(pipe, slot, path, contract, bootstrap, create, duplicate_at, direct_delivery, seal_pipeline=False,
+           first_credit=False, diagnostic=None):
+    seed, plan = _unpack_bootstrap(bootstrap)
+    with pipe, ExitStack() as stack:
+        channel = BatchChannel(pipe, slot)
+        business = stack.enter_context(closing(
+            _session(path, contract, seed, plan, create, duplicate_at, direct_delivery, seal_pipeline, first_credit)))
+        ready = next(business)
+        probe = None
+        if diagnostic is not None:
+            diagnostic_path, diagnostic_contract, diagnostic_seed, diagnostic_plan = diagnostic
+            probe = stack.enter_context(closing(_session(
+                diagnostic_path, diagnostic_contract, diagnostic_seed, diagnostic_plan,
+                True, None, direct_delivery, False, first_credit)))
+            ready = (*ready, next(probe))
+        channel.send(ready)
+        while True:
+            command, args = channel.recv()
+            if command == "close":
+                proof = _close_session(business)
+                if probe is not None:
+                    proof["diagnostic"] = _close_session(probe)
+                channel.send(("closed", proof))
+                return
+            if command.startswith("diagnostic:"):
+                if probe is None:
+                    raise ValueError("diagnostic writer context was not assigned")
+                operation, result = probe.send((command.removeprefix("diagnostic:"), args))
+                channel.send(("diagnostic:" + operation, result))
+            else:
+                channel.send(business.send((command, args)))
 
 
 class DeliveryLane:
@@ -140,6 +201,8 @@ class _Reader(DecisionReader):
 
 
     def _call(self, command, *args):
+        if getattr(self, "_diagnostic", False):
+            command = "diagnostic:" + command
         self._channel.send((command, args))
         if not self._pipe.poll(30):
             raise TimeoutError("decision writer timeout")
@@ -213,7 +276,7 @@ class _Reader(DecisionReader):
 
 @contextmanager
 def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, lane, stage,
-              direct_delivery=False, provisional=False, seal_pipeline=False):
+              direct_delivery=False, provisional=False, seal_pipeline=False, first_credit=False, diagnostic=None):
     """Run only under JournalLane, which serializes and settles all RPCs before teardown."""
     if type(direct_delivery) is not bool or direct_delivery and not isinstance(lane, DeliveryLane):
         raise ValueError("direct delivery requires a separate reader")
@@ -230,7 +293,7 @@ def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, l
     bootstrap = _pack_bootstrap(ctx, seed, plan)
     process = ctx.Process(target=_serve, name="decision-" + run[:8], daemon=True,
                           args=(child, slot, path, contract, bootstrap, create, duplicate_at, direct_delivery,
-                                seal_pipeline))
+                                seal_pipeline, first_credit, diagnostic))
     stats = stage["decision_worker"] = dict(restored_rows=start, direct_delivery=direct_delivery,
                                              provisional=provisional)
     try:
@@ -239,12 +302,13 @@ def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, l
         stats.update(pid=process.pid)
         if not parent.poll(45):
             raise TimeoutError("decision writer startup")
-        kind, pid, bound, version, lease, cursor = channel.recv()
+        ready = channel.recv()
+        kind, pid, bound, version, lease, cursor = ready[:6]
         if (kind, pid, bound, version, cursor) != ("ready", process.pid, run, contract, start):
             raise ValueError("unexpected decision handshake")
         stats.update(epoch=lease.epoch, startup_ms=(clock() - before) * 1000)
         with (closing(Journal(path, run, contract, create=False)) as journal,
-              _Reader(journal, run, contract, lane=lane) as service):
+              _Reader(journal, run, contract, lane=lane) as service, ExitStack() as readers):
             journal._db.execute("PRAGMA query_only=ON")
             service._channel, service._pipe, service.lease = channel, parent, lease
             service._snapshot_plan = seed, plan, duplicate_at
@@ -255,12 +319,31 @@ def authority(path, contract, seed, plan, *, create, start, end, duplicate_at, l
             if provisional:
                 service._early = Provisional(run, contract, lease.epoch, plan, start, end)
             stats["split_delivery"] = isinstance(lane, DeliveryLane)
+            if diagnostic is not None:
+                probe_path, probe_contract, probe_seed, probe_plan = diagnostic
+                probe_run = probe_seed["run_id"]
+                (probe_kind, probe_pid, bound_run, bound_contract, probe_lease, probe_cursor) = ready[6]
+                if ((probe_kind, probe_pid, bound_run, bound_contract, probe_cursor)
+                        != ("ready", process.pid, probe_run, probe_contract, 0)):
+                    raise ValueError("unexpected diagnostic writer handshake")
+                probe_journal = readers.enter_context(closing(Journal(probe_path, probe_run, probe_contract, create=False)))
+                probe = readers.enter_context(_Reader(probe_journal, probe_run, probe_contract, lane=lane))
+                probe_journal._db.execute("PRAGMA query_only=ON")
+                probe._channel, probe._pipe, probe.lease = channel, parent, probe_lease
+                probe._snapshot_plan = probe_seed, probe_plan, None
+                probe._published = 0, False
+                probe._diagnostic = True
+                if direct_delivery:
+                    probe._direct = DirectDelivery()
+                service.diagnostic = probe
             yield service, lease
         channel.send(("close", ()))
         if not parent.poll(15):
             raise TimeoutError("decision writer shutdown")
         closed, proof = channel.recv()
         stats.update(proof)
+        if diagnostic is not None and proof["diagnostic"]["rows"] not in (0, len(diagnostic[-1])):
+            raise RuntimeError("incomplete diagnostic writer proof")
         process.join(5)
         if closed != "closed" or proof["rows"] != end or process.exitcode != 0:
             raise RuntimeError("incomplete decision worker proof")
