@@ -2,10 +2,11 @@ package com.marketlens.flink;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.io.Serializable;
 import java.util.Arrays;
 
 /** One preview day over a fixed prefix of 60 global close dates. */
-final class IncrementalClose {
+final class IncrementalClose implements Serializable {
     private static final int DAYS = RollingCloseFeatures.LOOKBACK;
     private static final int WINDOW = BenchmarkCloseFeatures.WINDOW;
     private final double[] lag, prior, trailing, market, current, momentum, trend;
@@ -13,7 +14,7 @@ final class IncrementalClose {
     private final Mean correlations = new Mean();
 
     /** Compensated running sum permits replacing a single pair without rescanning the matrix. */
-    private static final class Mean {
+    private static final class Mean implements Serializable {
         private double sum, error;
         private int count;
 
@@ -34,7 +35,7 @@ final class IncrementalClose {
     }
 
     /** Welford statistics through yesterday. Preview observations never enter the prefix. */
-    private static final class Pair {
+    private static final class Pair implements Serializable {
         private int n;
         private double mx, my, xx, yy, xy;
 

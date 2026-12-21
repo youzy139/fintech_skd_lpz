@@ -27,6 +27,7 @@ import org.apache.flink.util.ParameterTool;
 import org.apache.kafka.common.TopicPartition;
 
 import java.io.IOException;
+import java.io.Serializable;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -130,19 +131,27 @@ public final class BenchmarkIncrementalJob {
         }
     }
 
-    private record Quote(int asset, long revision, double value) {}
+    private record Quote(int asset, long revision, double value) implements Serializable {}
 
-    static final class Day {
+    static final class Day implements Serializable {
         private final String run;
+        private final boolean retainHistory;
         private final ArrayList<Quote> seen = new ArrayList<>();
         private final Map<String, Integer> codes = new HashMap<>();
         private long[] revisions;
         private JsonNode seed;
         private IncrementalClose cache;
+        private long sequence;
+        private long accepted;
 
-        Day(String run) { this.run = run; }
+        Day(String run) { this(run, true); }
 
-        int accepted() { return seed == null ? 0 : 1 + seen.size(); }
+        Day(String run, boolean retainHistory) {
+            this.run = run;
+            this.retainHistory = retainHistory;
+        }
+
+        int accepted() { return seed == null ? 0 : (int) accepted; }
 
         String accept(String raw, boolean emit) throws IOException {
             return accept(raw, emit, null);
@@ -165,19 +174,23 @@ public final class BenchmarkIncrementalJob {
             }
             if (seed == null || !"quote".equals(kind) || input.size() != 8 || raw.length() > 2048
                     || !seed.get("day").equals(input.path("day")) || seq < 1 || seq > 1_000_000
-                    || seq > seen.size() + 1) throw new IllegalArgumentException("Invalid quote sequence or day");
+                    || seq > sequence + 1) throw new IllegalArgumentException("Invalid quote sequence or day");
             String code = input.path("code").textValue();
             Integer asset = codes.get(code);
             if (asset == null) throw new IllegalArgumentException("Unknown code");
             Quote quote = new Quote(asset, integer(input, "revision"), price(input.path("value")));
-            if (seq <= seen.size()) {
-                if (!quote.equals(seen.get((int) seq - 1))) throw new IllegalArgumentException("Conflicting retry");
+            if (seq <= sequence) {
+                if (retainHistory && !quote.equals(seen.get((int) seq - 1))) {
+                    throw new IllegalArgumentException("Conflicting retry");
+                }
                 return null;
             }
             if (quote.revision <= revisions[asset]) throw new IllegalArgumentException("Stale revision");
             long start = System.nanoTime();
             cache.update(asset, quote.value);
-            seen.add(quote);
+            if (retainHistory) seen.add(quote);
+            sequence = seq;
+            accepted++;
             revisions[asset] = quote.revision;
             if (!emit) return null;
             ObjectNode features = cache.features();
@@ -226,6 +239,7 @@ public final class BenchmarkIncrementalJob {
             cache = new IncrementalClose(rows);
             revisions = new long[codes.size()];
             seed = input;
+            accepted = 1;
         }
 
         private static LocalDate date(JsonNode node) {
