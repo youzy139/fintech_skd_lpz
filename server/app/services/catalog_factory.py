@@ -5,6 +5,7 @@ from app.services.cache import CachedCatalogStore, RedisJsonCache, local_cache_f
 from app.services.catalog import CatalogStore
 from app.services.clickhouse_store import ClickHouseCatalogStore
 from app.services.contracts import CatalogReader, CatalogStorage
+from app.services.read_cache import VersionedCatalogReader
 from app.services.remote_catalog import RemoteCatalogClient
 
 
@@ -24,5 +25,14 @@ def create_catalog(config: AppConfig) -> CatalogStorage:
 
 def create_catalog_reader(config: AppConfig) -> CatalogReader:
     if config.data_service["url"]:
-        return RemoteCatalogClient(config.data_service["url"], config.data_service["timeout_seconds"])
+        from os import getenv
+
+        reader = RemoteCatalogClient(config.data_service["url"], config.data_service["timeout_seconds"])
+        if getenv("CATALOG_READ_CACHE_ENABLED", "true").lower() in {"0", "false", "no"}:
+            return reader
+        return VersionedCatalogReader(
+            reader,
+            ttl_seconds=float(getenv("CATALOG_READ_CACHE_TTL_SECONDS", "1")),
+            max_entries=int(getenv("CATALOG_READ_CACHE_MAX_ENTRIES", "512")),
+        )
     return create_catalog(config)

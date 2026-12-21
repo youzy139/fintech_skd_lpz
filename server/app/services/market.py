@@ -33,6 +33,7 @@ class MarketService:
         self.series: list[AssetSeries] = []
         self.states: list[dict] = []
         self.alerts: list[dict] = []
+        self._assets_cache: list[dict] | None = None
         self.features = None
         self.state_session = None
         self.hot_state = None
@@ -110,7 +111,9 @@ class MarketService:
         return {**build_research_case(evidence), "selection_policy": "explicit_rule_and_date"}
 
     def assets(self) -> list[dict]:
-        return [{"category": item.meta.category, "name": item.meta.name, "code": item.meta.code, "field": item.meta.field, "calendar": item.meta.calendar, "start": item.frame["date"].min().strftime("%Y-%m-%d"), "end": item.frame["date"].max().strftime("%Y-%m-%d"), "rows": len(item.frame)} for item in self.series]
+        if self._assets_cache is None:
+            self._assets_cache = [{"category": item.meta.category, "name": item.meta.name, "code": item.meta.code, "field": item.meta.field, "calendar": item.meta.calendar, "start": item.frame["date"].min().strftime("%Y-%m-%d"), "end": item.frame["date"].max().strftime("%Y-%m-%d"), "rows": len(item.frame)} for item in self.series]
+        return [dict(item) for item in self._assets_cache]
 
     def asset_series(self, code: str, limit: int) -> dict:
         item = next((entry for entry in self.series if entry.meta.code == code), None)

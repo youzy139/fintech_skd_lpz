@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import hmac
 import json
 import os
+import queue
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from contextvars import ContextVar
 from contextlib import contextmanager
@@ -59,12 +62,96 @@ class Principal:
         return {"username": self.username, "role": self.role, "domains": sorted(self.domains), "assets": sorted(self.assets), "sources": sorted(self.sources), "expires_at": self.expires, "can_control_replay": self.role in {"analyst", "admin"} and DOMAINS <= self.domains and "*" in self.assets}
 
 
+class _WorkspaceWriter:
+    """Single writer batches workspace commits; callers wait for durable commit."""
+
+    def __init__(self, store: "AuthStore"):
+        self.store = store
+        self.queue: queue.Queue = queue.Queue()
+        self.thread = threading.Thread(target=self._run, name="marketlens-workspace-writer", daemon=True)
+        self.thread.start()
+
+    @staticmethod
+    def _serialize(payload: dict[str, Any]) -> str:
+        return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    def submit(self, username: str, payload: dict[str, Any]) -> dict[str, Any]:
+        event = threading.Event()
+        box: dict[str, Any] = {}
+        self.queue.put((username, payload, event, box, contextvars.copy_context()))
+        if not event.wait(timeout=30):
+            raise TimeoutError("workspace write timed out")
+        if "error" in box:
+            raise box["error"]
+        return box["result"]
+
+    def _process(self, batch) -> None:
+        try:
+            with self.store.connect() as db:
+                for username, payload, _event, box, _context in batch:
+                    serialized = self._serialize(payload)
+                    now = int(time.time())
+                    db.execute("""
+                        INSERT INTO research_workspaces(username,payload_json,revision,updated_at) VALUES(?,?,1,?)
+                        ON CONFLICT(username) DO UPDATE SET payload_json=excluded.payload_json,
+                            revision=research_workspaces.revision+1,updated_at=excluded.updated_at
+                    """, (username, serialized, now))
+                    row = db.execute("SELECT payload_json,revision,updated_at FROM research_workspaces WHERE username=?", (username,)).fetchone()
+                    box["result"] = {"payload": json.loads(row["payload_json"]), "revision": row["revision"], "updated_at": row["updated_at"]}
+        except BaseException as error:
+            for _username, _payload, _event, box, _context in batch:
+                box["error"] = error
+        finally:
+            for _username, _payload, event, _box, _context in batch:
+                event.set()
+
+    def _run(self) -> None:
+        while True:
+            first = self.queue.get()
+            if first is None:
+                return
+            batch = [first]
+            stop = False
+            while len(batch) < 128:
+                try:
+                    item = self.queue.get_nowait()
+                except queue.Empty:
+                    break
+                if item is None:
+                    stop = True
+                    break
+                batch.append(item)
+            if len(batch) == 1:
+                batch[0][4].run(self._process, batch)
+            else:
+                self._process(batch)
+            if stop:
+                return
+
+    def close(self) -> None:
+        self.queue.put(None)
+        self.thread.join(timeout=10)
+
+
 class AuthStore:
     def __init__(self, path: Path):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._local = threading.local()
+        self._connections: list[sqlite3.Connection] = []
+        self._connection_lock = threading.Lock()
+        self._workspace_writer: _WorkspaceWriter | None = None
+        self._workspace_lock = threading.Lock()
         with self.connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA busy_timeout=10000")
+            for attempt in range(20):
+                try:
+                    db.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as error:
+                    if "locked" not in str(error).lower() or attempt == 19:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS auth_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS auth_users (username TEXT PRIMARY KEY, password TEXT NOT NULL, role TEXT NOT NULL, domains TEXT NOT NULL, enabled INTEGER NOT NULL, version INTEGER NOT NULL, scopes TEXT NOT NULL DEFAULT '{"assets":["*"],"sources":["*"]}');
@@ -120,13 +207,35 @@ class AuthStore:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
+        db = getattr(self._local, "connection", None)
+        if db is None:
+            db = sqlite3.connect(self.path, timeout=10)
+            db.row_factory = sqlite3.Row
+            self._local.connection = db
+            with self._connection_lock:
+                self._connections.append(db)
+        with db:
+            yield db
+
+    def close(self) -> None:
+        writer = getattr(self, "_workspace_writer", None)
+        if writer is not None:
+            writer.close()
+            self._workspace_writer = None
+        with self._connection_lock:
+            connections, self._connections = list(self._connections), []
+            self._local = threading.local()
+        for connection in connections:
+            try:
+                connection.close()
+            except sqlite3.Error:
+                pass
+
+    def __del__(self):
         try:
-            with db:
-                yield db
-        finally:
-            db.close()
+            self.close()
+        except Exception:
+            pass
 
     @staticmethod
     def audit(db, actor, action, target, status=200):
@@ -290,16 +399,13 @@ class AuthStore:
         return {"payload": json.loads(row["payload_json"]), "revision": row["revision"], "updated_at": row["updated_at"]}
 
     def save_research_workspace(self, username: str, payload: dict[str, Any]) -> dict[str, Any]:
-        serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        now = int(time.time())
-        with self.connect() as db:
-            db.execute("""
-                INSERT INTO research_workspaces(username,payload_json,revision,updated_at) VALUES(?,?,1,?)
-                ON CONFLICT(username) DO UPDATE SET payload_json=excluded.payload_json,
-                    revision=research_workspaces.revision+1,updated_at=excluded.updated_at
-            """, (username, serialized, now))
-            row = db.execute("SELECT payload_json,revision,updated_at FROM research_workspaces WHERE username=?", (username,)).fetchone()
-        return {"payload": json.loads(row["payload_json"]), "revision": row["revision"], "updated_at": row["updated_at"]}
+        writer = self._workspace_writer
+        if writer is None:
+            with self._workspace_lock:
+                if self._workspace_writer is None:
+                    self._workspace_writer = _WorkspaceWriter(self)
+                writer = self._workspace_writer
+        return writer.submit(username, payload)
 
     def save_user(self, actor, username, password, role, domains, enabled, assets=None, sources=None, create=False):
         self.validate_user(username, password, role, domains)

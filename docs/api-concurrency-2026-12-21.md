@@ -29,8 +29,22 @@
 
 标准 `independent_user_performance.py` 同一配置复测（`independent-users-wal.json`）：新连接 p95 561.64 ms、长连接 p95 252.51 ms（p50 110.46 ms、620.46 请求/s），1,010 请求全部 200；该只读混合基准受客户端同机线程调度波动影响，仍**未达到 API p95 <50 ms**，不宣称解决目标。WAL 改动保留用于降低读写锁阻塞；后续仍需在正式 Nginx/三业务服务路径拆分客户端连接、鉴权和服务端查询成本。
 
+## 连接复用、工区写队列、读缓存与正式多服务路径（2026-12-22）
+
+- `AuthStore` 改为线程本地 SQLite 连接复用；`save_research_workspace` 进入单写线程批量事务队列（最多 128 个工区更新合并一次提交，调用方仍等待 durable commit）；`MarketService` 缓存资产列表，远程目录读取增加 `VersionedCatalogReader`（按 `data_version` 键控、TTL 1 秒、单飞加载、版本变化清缓存）；默认 Compose 增加 `SERVER_THREAD_POOL_SIZE` 透传，默认仍 40。
+- 本地 101 用户阶段诊断（`p4_api_isolated.py`，连接复用/写队列后）：新连接 p95 134.96 ms、长连接 p95 318.19 ms（p50 47.57 ms）；较 WAL 单改动的 167.86/462.82 ms 进一步下降，但仍高于 50 ms。
+- 正式路径基准 `server/benchmarks/formal_api_performance.py` 在隔离项目 `ml-compose-0723` 的容器网络内运行，目标为真实 `Nginx(frontend:8080) → backend → feature/data-service`，101 个合成账号、1,010 请求全部 HTTP 200：
+
+| 客户端/服务线程池 | 新连接 p95 | 长连接 p95 | 长连接 p50 | 备注 |
+| --- | ---: | ---: | ---: | --- |
+| 单进程客户端 / 40 | 2,538.68 ms | 205.75 ms | 147.30 ms | 客户端 101 线程受 GIL 调度影响明显 |
+| 8 进程客户端 / 40 | **393.49 ms** | **240.54 ms** | 148.14 ms | 608.01 请求/s；正式路径基线 |
+| 8 进程客户端 / 96 | 417.49 ms | 214.91 ms | 146.66 ms | 96 线程无稳定收益 |
+
+- 正式路径 p95 仍未达到 50 ms；机器可读报告：`server/data/benchmarks/formal-api-v0726.json`、`formal-api-t40-p8.json`、`formal-api-t96-p8.json`。结果仍然受同机 Docker/客户端调度、多层代理与重复鉴权影响，未描述为生产 SLA。
+
 ## 结论与缺口
 
 - 并发用户数 >100 且无错误请求已验证；**API p95 <50ms 仍未达成**，不能把服务端局部路由 p95 或历史缓存命中结果替代客户端并发结论。
-- 下一步需在真实 Nginx/三业务服务路径复验，并拆分连接建立、JWT 校验/身份库查询、目录查询与线程池排队成本；本次仅应用 WAL 改善写锁阻塞，未放宽门槛。
-- 复现：`PYTHONNOUSERSITE=1 PYTHONUTF8=1 conda run -n fintech python server/benchmarks/independent_user_performance.py --users 101 --rounds 5 --warmup 10 --port 18000 --output server/data/benchmarks/independent-users-v0723.json`（运行前确认端口空闲）。
+- 下一步需减少正式链路重复鉴权/代理跳数、让内部服务只验证可信服务身份并复核会话，以及继续优化鉴权与目录查询路径；本次未放宽门槛。
+- 复现：`PYTHONNOUSERSITE=1 PYTHONUTF8=1 conda run -n fintech python server/benchmarks/independent_user_performance.py --users 101 --rounds 5 --warmup 10 --port 18000 --output server/data/benchmarks/independent-users-v0723.json`（运行前确认端口空闲）；正式路径使用 `formal_api_performance.py --base-url http://frontend:8080 --users 101 --rounds 5 --warmup 10 --client-processes 8 --auth-database ...`。

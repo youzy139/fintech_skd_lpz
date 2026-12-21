@@ -229,23 +229,27 @@ def main():
     try:
         with tempfile.TemporaryDirectory(dir=out) as directory:
             prepare(Path(directory))
-            from app.core.auth import auth_store
+            from app.core.auth import auth_store, store_for
             store = auth_store()
-            tokens = []
-            for index in range(USERS):
-                user = f"bench-{index:03d}"
-                password = secrets.token_urlsafe(24)
-                store.save_user("benchmark", user, password, "observer", ["market", "catalog"], True, create=True)
-                tokens.append(store.login(user, password))
-            if len(set(tokens)) != USERS:
-                raise RuntimeError("non-unique local sessions")
-            for revision, mode in enumerate(("new_connection", "keep_alive"), 1):
-                with _server(trace_writes) as port:
-                    result = _measure(port, tokens, revision, mode == "keep_alive", trace_writes)
-                    report["modes"][mode] = result
-                print(mode, result["complete"], result["overall"]["latency_ms"], flush=True)
-            if not all(m["complete"] for m in report["modes"].values()):
-                raise RuntimeError("unverified requests")
+            try:
+                tokens = []
+                for index in range(USERS):
+                    user = f"bench-{index:03d}"
+                    password = secrets.token_urlsafe(24)
+                    store.save_user("benchmark", user, password, "observer", ["market", "catalog"], True, create=True)
+                    tokens.append(store.login(user, password))
+                if len(set(tokens)) != USERS:
+                    raise RuntimeError("non-unique local sessions")
+                for revision, mode in enumerate(("new_connection", "keep_alive"), 1):
+                    with _server(trace_writes) as port:
+                        result = _measure(port, tokens, revision, mode == "keep_alive", trace_writes)
+                        report["modes"][mode] = result
+                    print(mode, result["complete"], result["overall"]["latency_ms"], flush=True)
+                if not all(m["complete"] for m in report["modes"].values()):
+                    raise RuntimeError("unverified requests")
+            finally:
+                store.close()
+                store_for.cache_clear()
         report["complete"] = True
     except Exception as exc:
         report["error"] = type(exc).__name__
