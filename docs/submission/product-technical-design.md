@@ -176,7 +176,7 @@ v0.6.29 准确发布提交的五项远端 CI 已成功；`v0.6.30` 标签指向 
 
 2026-12-21 本地回归（v0.7.23）：完整后端 **2,115 项通过、1 项跳过，分支覆盖率 82.01%**（NumPy 2.2.5 / pandas 2.2.3 锁定依赖）；Flink Java **54 项通过**并成功打包；前端 Node 22 **20 文件 / 105 项通过**、662 模块生产构建通过；固定端口 Chrome E2E 1 项通过。分支 `claude/feature-visible-v0723` 已推送，PR [#1](https://github.com/youzy139/fintech_skd_lpz/pull/1) 以 `codex/handoff-2026-12-21` 为 base 触发远端 CI；提交 `5ee002c` 的运行 [50783768500](https://github.com/youzy139/fintech_skd_lpz/actions/runs/50783768500) 中 backend、frontend、browser-e2e、flink、containers 五项均 `completed/success`。
 
-2026-12-21 v0.7.24 本地回归：完整后端 **2,121 项通过、1 项跳过，分支覆盖率 81.44%**（703.56 秒）；Flink Java **56 项通过**并成功打包；前端 **20 文件 / 105 项通过**、662 模块构建；固定端口 Chrome E2E 1 项通过。默认 feature-service 已挂载正式 `HotStateRuntime`（`HOT_STATE_ENABLED=true`）并通过真实 Redis 触发验证 `decisions=1/outbox=1`（状态日 2026-05-01、规则版本 `rules-7aaaeab82c7ce2a5`、重复触发幂等）；多日连续链路 3 日 9 条特征/3 决策/3 Outbox、18/18 位点、Checkpoint 失败 0、Savepoint 成功。该版本尚未在文档生成时完成远端 CI 与 main 合入，最终结果以发布记录补记为准。
+2026-12-21 v0.7.24 本地回归：完整后端 **2,121 项通过、1 项跳过，分支覆盖率 81.44%**（703.56 秒）；Flink Java **56 项通过**并成功打包；前端 **20 文件 / 105 项通过**、662 模块构建；固定端口 Chrome E2E 1 项通过。默认 feature-service 已挂载正式 `HotStateRuntime`（`HOT_STATE_ENABLED=true`）并通过真实 Redis 触发验证 `decisions=1/outbox=1`（状态日 2026-05-01、规则版本 `rules-7aaaeab82c7ce2a5`、重复触发幂等）；多日连续链路 3 日 9 条特征/3 决策/3 Outbox、18/18 位点、Checkpoint 失败 0、Savepoint 成功。提交 `820a806` 的 PR CI 运行 `50804938526` 五项成功，PR #1 已合入 `main`（合并提交 `8a219e9`），`main` 推送 CI 运行 `50806785115` 五项均 `completed/success`。
 
 默认 Compose 在当前版本的新隔离项目上重新执行 `docker compose -p ml-compose-0723 up -d --build --wait`：首次构建因 `proxy.golang.org` 访问被拒在 MinIO Go 依赖步骤失败（未创建业务容器，日志保留）；使用 `GOPROXY=https://goproxy.cn,direct` 重试后退出码 0，MySQL、ClickHouse、Redis、Kafka、MinIO、data-service、feature-service、alert-service、backend、frontend 全部 healthy，bootstrap 正常退出（exit 0）；真实全量导入 1,046 文件、0 跳过、0 失败、耗时 766.8 秒；在线增量发布发布 1,046 个来源、核对 1,046 个对象、1,556,492 条记录，市场特征 20,040、状态日 3,340、预警视图 1,102；Nginx 前端 `5173`、Nginx readiness 和后端 readiness 均返回 200。该复验使用全新项目与全新卷，没有删除旧卷；复验后已用普通 `down` 停止栈并保留卷。详细记录见 `docs/clean-compose-v0723-2026-12-21.md`。
 
@@ -232,7 +232,7 @@ v0.6.29 准确发布提交的五项远端 CI 已成功；`v0.6.30` 标签指向 
 | 必须交付 | 当前状态 | 最终提交前动作 |
 | --- | --- | --- |
 | 产品与技术方案 PDF | 2026-12-21 已按 v0.7.23 口径更新并生成候选稿，含产品/技术架构、数据流程、ER、存储分层、选型、性能与热链路边界，11 个章节 | 填写团队信息；冻结准确提交后复核页数、数字、日期并人工通读 |
-| Git 仓库与部署文件 | v0.7.23 已本地提交并推送功能分支，PR #1 远端 CI 五项成功；`main` 仍为 v0.7.22，未合入 | 经团队验收后合入 main 并核对 main CI；默认 Compose 本轮全新项目复验见下方记录 |
+| Git 仓库与部署文件 | v0.7.24 已提交、推送并合入 `main`（`8a219e9`）；PR CI 与 main CI 五项均成功；默认 Compose 全新项目一键启动及全量导入复验已通过 | 按最终提交冻结版本号/标签并复核本地 main 引用同步；默认 Compose 热服务端到端仍见专项边界 |
 | 演示视频 | 现有 1920×1080、235.67 秒 MP4 仍为 v0.6.13 内容 | 终稿前按当前版本重新录制，保持 ≤5 分钟并更新版本、测试数字和性能边界；本环境未生成新视频 |
 | 团队与分工 | 本稿没有团队成员、学号或参赛编号的真实信息 | 由团队填写，不能由工具编造 |
 | 模型效果 | 有稳定性、覆盖和 episode 算法，无真实标注效果结论 | 团队确认协议、标注与独立复核；补不上则明确写不可评估 |

@@ -4,9 +4,9 @@
 
 | 项目 | 状态 |
 | --- | --- |
-| 已提交基线 | `5ee002c`（branch `claude/feature-visible-v0723`，tag `v0.7.23`），已推送远端；`main` 仍为 `b140f0e` / v0.7.22 |
-| 远端 CI | PR [#1](https://github.com/youzy139/fintech_skd_lpz/pull/1)（base `codex/handoff-2026-12-21`，不直接改 main）触发运行 [50783768500](https://github.com/youzy139/fintech_skd_lpz/actions/runs/50783768500)：backend、frontend、browser-e2e、flink、containers **五项均 completed/success** |
-| 热链路扩展 | 热特征→状态触发→确定性预警→异步 SQLite/Outbox 已扩展到连续 3 日（同一 Flink 作业/主题，9 条特征、3 决策、3 Outbox、18/18 位点、Checkpoint 失败 0、Savepoint 成功）；正式 feature-service 已挂载 `HotStateRuntime` 和 `GET /api/hot-state/decisions`，默认栈真实 Redis 触发验证 `decisions=1/outbox=1` 且重复触发幂等；工作区尚未升版/合入（本次提交后更新） |
+| 已提交基线 | `820a806`（branch `claude/feature-visible-v0723`，tag `v0.7.24`），已推送；PR #1 已合并到 `main`，合并提交 `8a219e99494706e6927c2b1962d3caa7b6a0fb48`；本地 `main` 引用因 GitHub Git HTTPS 连接重置暂未同步 |
+| 远端 CI | 分支提交 `820a806` 的 PR 运行 [50804938526](https://github.com/youzy139/fintech_skd_lpz/actions/runs/50804938526) 五项成功；`main` 合并提交 `8a219e9` 的推送运行 [50806785115](https://github.com/youzy139/fintech_skd_lpz/actions/runs/50806785115) 中 backend、frontend、browser-e2e、flink、containers 五项均 `completed/success` |
+| 热链路扩展 | 已发布为 v0.7.24 并合入 main：连续 3 日（同一 Flink 作业/主题，9 条特征、3 决策、3 Outbox、18/18 位点、Checkpoint 失败 0、Savepoint 成功）；正式 feature-service 已挂载 `HotStateRuntime` 和 `GET /api/hot-state/decisions`，默认栈真实 Redis 触发验证 `decisions=1/outbox=1` 且重复触发幂等 |
 | 说明 | v0.7.23 不含模型、预警或持久化；新热链路扩展是独立合成基准，不切换正式历史回放、默认 API 或 P4 严格路径 |
 
 ## 2. 本轮完成的专项
@@ -30,7 +30,17 @@
 | 团队信息与真实模型效果 | 团队信息为占位符；真实金融事件标注、独立复核与效果报告仍未完成 | 团队填写真实信息；完成 P5 标注与复核，或如实写“不可评估”；不得编造准确率或效果 |
 | 外部合规与正式部署确认 | P6 外部确认、正式版完整故障矩阵/升级回退、长期容量等未全部关闭 | 按 `docs/release-readiness.md` 与候选清单继续关闭；不得把本文件当作 v1.0.0 验收 |
 
-## 4. 下一步建议顺序
+## 4. 真实标注/效果与正式故障、容量复验状态
+
+| 项目 | 本批实际状态 | 原因/下一步 |
+| --- | --- | --- |
+| 真实金融事件标注（P5-01～P5-03、P5-05～P5-07） | **未完成** | 需要团队真实领域人员给出公开时间/时区、来源、独立复核与争议处理；仓库只有评估协议草案与 `alert-episode-v1` 算法（P5-04），本批未编造标签或指标 |
+| 模型金融效果报告 | **不可评估** | 没有经过独立复核的真实事件集；ARI、confidence、确定性预警条数不能替代准确率/召回率/收益结论 |
+| 正式故障矩阵（Kafka/Flink/Redis/业务服务/升级回退） | **本批未重跑** | 现有历史 P2/P3 记录绑定旧候选；本批仅完成新热链路的校验拒绝、重复触发幂等、多日 seed 逆序拒绝和失败注入样例；需在新的隔离项目/卷上按 `docs/v0.9.0-candidate-acceptance-checklist.md` 重新执行 |
+| 正式容量/多节点/长时稳态 | **本批未重跑** | FEATURE_VISIBLE 104,003.8 条/s、延迟 6.92 ms 及 API 101 用户结果均为本机单机隔离记录；未证明赛方服务器或长时/多节点容量；API p95 <50 ms 仍不达标 |
+| 本地 main 引用与文档提交 | `c5b3bb9`（纯文档补记）仅本地，GitHub Git HTTPS 在合并后连接重置 | 远端代码合并 `8a219e9` 与 main CI 已成功；待网络恢复执行 `git fetch/checkout main/pull --ff-only` 并同步本地 main 引用/推送文档提交（不升版） |
+
+## 5. 下一步建议顺序
 
 1. 团队审阅本地热链路扩展与 `docs/hot-state-chain.md`，确认后再整理为新版本提交（当前未擅自提交）。
 2. 将热链路扩展与 v0.7.23 按项目验收规则合入发布分支并触发 main CI；更新 `web`/`server`/`flink`/Compose 版本声明与标签。
