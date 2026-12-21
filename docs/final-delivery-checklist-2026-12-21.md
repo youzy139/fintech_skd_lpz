@@ -4,8 +4,8 @@
 
 | 项目 | 状态 |
 | --- | --- |
-| 已提交基线 | `820a806`（branch `claude/feature-visible-v0723`，tag `v0.7.24`），已推送；PR #1 已合并到 `main`，合并提交 `8a219e99494706e6927c2b1962d3caa7b6a0fb48`；本地 `main` 引用因 GitHub Git HTTPS 连接重置暂未同步 |
-| 远端 CI | 分支提交 `820a806` 的 PR 运行 [50804938526](https://github.com/youzy139/fintech_skd_lpz/actions/runs/50804938526) 五项成功；`main` 合并提交 `8a219e9` 的推送运行 [50806785115](https://github.com/youzy139/fintech_skd_lpz/actions/runs/50806785115) 中 backend、frontend、browser-e2e、flink、containers 五项均 `completed/success` |
+| 已提交基线 | `main` 当前合并提交 `1deb8f634eb4de4c5ddd5a0a28ffc666ecd54429`（v0.7.25，身份库 WAL 优化）；v0.7.24 合并提交 `8a219e9`；文档提交 `0f4476c` 已推送并触发 main CI 运行 `50831537047` 五项成功；本地 main 已同步到 `1deb8f6` |
+| 远端 CI | v0.7.25 PR [#2](https://github.com/youzy139/fintech_skd_lpz/pull/2) 运行 [50832441183](https://github.com/youzy139/fintech_skd_lpz/actions/runs/50832441183) 五项成功；`main` 合并提交 `1deb8f6` 的推送运行 [50834891345](https://github.com/youzy139/fintech_skd_lpz/actions/runs/50834891345) 首次 flink 因 Maven Central HTTP 429 失败，重跑失败任务后第二次五项均 `completed/success`；失败记录保留 |
 | 热链路扩展 | 已发布为 v0.7.24 并合入 main：连续 3 日（同一 Flink 作业/主题，9 条特征、3 决策、3 Outbox、18/18 位点、Checkpoint 失败 0、Savepoint 成功）；正式 feature-service 已挂载 `HotStateRuntime` 和 `GET /api/hot-state/decisions`，默认栈真实 Redis 触发验证 `decisions=1/outbox=1` 且重复触发幂等 |
 | 说明 | v0.7.23 不含模型、预警或持久化；新热链路扩展是独立合成基准，不切换正式历史回放、默认 API 或 P4 严格路径 |
 
@@ -16,7 +16,7 @@
 | FEATURE_VISIBLE 热特征 | 8 路合成 39 资产、20 秒运行：吞吐轮稳态 104,003.8 条/s（积压 493→487）；延迟轮 40,000 条/s 下稳态 p95 6.92 ms；100k 计划 A/B 稳态 37,018.9 → 99,998.4 条/s（2.70×）；四轮共 6,880,000 条全部逐键回读一致 | `docs/feature-visible.md`、`docs/releases/v0.7.23.md`、`server/data/feature-visible/<run>/report.json` |
 | 热链路状态/预警/持久化 | 3 条报价 + 2 个触发（去重）：触发→状态就绪 50.30/58.21/51.95 ms，触发→决策可见 53.50/61.52/55.31 ms；每轮 3 条确定性预警、decisions=1、outbox=1、Checkpoint 失败 0、Savepoint 成功 | `docs/hot-state-chain.md`、`server/data/feature-visible/state-chain-<run>/report.json` |
 | 默认 Compose 全新项目一键启动 | 全新项目 `ml-compose-0723`、全新卷，`up -d --build --wait` 退出码 0；1,046 文件、0 跳过、0 失败、766.8 秒；1,556,492 条记录、1,046 对象核对；Nginx/后端 readiness 200；首次构建 MinIO Go 代理失败日志保留；复验后普通 `down` 保留卷 | `docs/clean-compose-v0723-2026-12-21.md`、`server/data/tmp/default-compose-v0723*.log` |
-| 101 独立用户 API 并发 | 1,010 请求全部 200；新连接 p95 413.56 ms、长连接 p95 188.44 ms（p50 81.99 ms、773.7 请求/s）；**API p95 <50 ms 仍未通过** | `docs/api-concurrency-2026-12-21.md`、`server/data/benchmarks/independent-users-v0723.json` |
+| 101 独立用户 API 并发 | v0.7.25 身份库启用 SQLite WAL：阶段诊断新连接 p95 863.75→167.86 ms、workspace_put p95 1716.99→186.43 ms；标准只读混合基准复测新连接 561.64 ms、长连接 252.51 ms（此前 413.56/188.44 ms），1,010 请求全部 200；**API p95 <50 ms 仍未通过** | `docs/api-concurrency-2026-12-21.md`、`server/data/benchmarks/independent-users-wal.json` |
 | v0.7.23 本地回归 | 后端 2,115 通过、1 跳过，分支覆盖率 82.01%；Java 54 项；前端 20 文件/105 项、662 模块构建；固定端口 Chrome E2E 1 项；版本八处一致；三套 Compose 配置；v0.7.23 Flink/后端镜像构建及 1 路冒烟 | `docs/releases/v0.7.23.md`、`server/data/tmp/*v0723*.log` |
 | 热链路扩展定向验证 | Flink Java 全量 **55 项通过**（含状态触发 5 项）；当前工作树后端完整回归 **2,119 项通过、1 项跳过，分支覆盖率 82.01%**（741.73 秒）；真实隔离栈三轮通过 | `docs/hot-state-chain.md`、`server/data/tmp/java-chain-full.log`、`server/data/tmp/pytest-chain.log` |
 
@@ -38,7 +38,7 @@
 | 模型金融效果报告 | **不可评估** | 没有经过独立复核的真实事件集；ARI、confidence、确定性预警条数不能替代准确率/召回率/收益结论 |
 | 正式故障矩阵（Kafka/Flink/Redis/业务服务/升级回退） | **本批未重跑** | 现有历史 P2/P3 记录绑定旧候选；本批仅完成新热链路的校验拒绝、重复触发幂等、多日 seed 逆序拒绝和失败注入样例；需在新的隔离项目/卷上按 `docs/v0.9.0-candidate-acceptance-checklist.md` 重新执行 |
 | 正式容量/多节点/长时稳态 | **本批未重跑** | FEATURE_VISIBLE 104,003.8 条/s、延迟 6.92 ms 及 API 101 用户结果均为本机单机隔离记录；未证明赛方服务器或长时/多节点容量；API p95 <50 ms 仍不达标 |
-| 本地 main 引用与文档提交 | `c5b3bb9`（纯文档补记）仅本地，GitHub Git HTTPS 在合并后连接重置 | 远端代码合并 `8a219e9` 与 main CI 已成功；待网络恢复执行 `git fetch/checkout main/pull --ff-only` 并同步本地 main 引用/推送文档提交（不升版） |
+| 本地 main 引用与文档提交 | 本地 main 已同步到 `1deb8f6`，文档提交 `0f4476c` 已推送并完成 main CI；v0.7.25 合并与 CI 已记录 | 无 Git 同步阻塞 |
 
 ## 5. 下一步建议顺序
 
