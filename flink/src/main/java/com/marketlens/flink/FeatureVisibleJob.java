@@ -95,7 +95,7 @@ public final class FeatureVisibleJob {
                 day = snapshots.next();
                 if (snapshots.hasNext()) throw new IllegalStateException("Duplicate feature cursor");
             } else {
-                day = new BenchmarkIncrementalJob.Day(run, false);
+                day = new BenchmarkIncrementalJob.Day(run, false, true);
             }
         }
 
@@ -107,8 +107,26 @@ public final class FeatureVisibleJob {
 
         @Override
         public void flatMap(String raw, Collector<String> out) throws Exception {
+            day = prepareSeed(day, raw, run);
             String result = day.accept(raw, true);
             if (result != null) out.collect(result);
         }
+    }
+
+    /** Decide once per seed whether this is the same day or a new, strictly later day. */
+    static BenchmarkIncrementalJob.Day prepareSeed(BenchmarkIncrementalJob.Day day, String raw, String run) throws java.io.IOException {
+        if (day == null) day = new BenchmarkIncrementalJob.Day(run, false, true);
+        if (!raw.contains("\"kind\":\"seed\"")) return day;
+        com.fasterxml.jackson.databind.JsonNode header = BenchmarkIncrementalJob.JSON.readTree(raw);
+        String incoming = header.path("day").textValue();
+        if (incoming == null) throw new IllegalArgumentException("Missing seed day");
+        String current = day.currentDay();
+        if (current != null && !incoming.equals(current)) {
+            if (incoming.compareTo(current) <= 0) {
+                throw new IllegalArgumentException("Seed days must advance");
+            }
+            return new BenchmarkIncrementalJob.Day(run, false, true);
+        }
+        return day;
     }
 }

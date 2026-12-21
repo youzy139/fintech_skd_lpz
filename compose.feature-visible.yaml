@@ -74,6 +74,17 @@ services:
       - ./server/benchmarks:/app/server/benchmarks:ro
       - ./server/data/feature-visible:/results
     entrypoint: ["python", "-m", "benchmarks.feature_visible"]
+  chain-driver:
+    image: ${FV_DRIVER_IMAGE:?Set FV_DRIVER_IMAGE to the isolated Python driver image}
+    profiles: [benchmark]
+    environment:
+      RT_FLINK_IMAGE: ${RT_FLINK_IMAGE}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    volumes:
+      - ./server/benchmarks:/app/server/benchmarks:ro
+      - ./server/data/feature-visible:/results
+    entrypoint: ["python", "-m", "benchmarks.hot_state_chain"]
 
 volumes:
   broker:

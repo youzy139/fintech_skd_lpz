@@ -1,5 +1,7 @@
 # 总体架构设计
 
+[v0.7.24 热链路多日与默认服务集成](releases/v0.7.24.md)在默认 `feature-service` 生命周期挂载 `HotStateRuntime`，复用 `MarketService` 的真实特征/状态历史，消费 Redis `state-triggers` 并发布决策与异步 `decisions/outbox`，提供 `GET /api/hot-state/decisions`；`FeatureVisibleJob` 支持严格递增的新日 seed 切换有界游标。详见 [热链路专项](hot-state-chain.md)。
+
 [v0.7.23 的 FEATURE_VISIBLE 热特征基准](feature-visible.md)将实时特征链路与严格业务交付分开。`FeatureVisibleJob` 每运行独立读取 Kafka，复用 `BenchmarkIncrementalJob.Day` / `IncrementalClose` 维护当前算法游标，再经有界流水线 Sink 先 `SETEX` 后 `PUBLISH` 到按运行隔离的 Redis 键。驱动按路独立进程从 Kafka 发送到 Redis 通知计时并逐键回读。口径只覆盖标准化输入到特征可读，不含模型、预警、SQLite/Outbox、独立审计或 FINAL；默认回放和严格 COMMITTED/FINAL 路径不变。数据、顺序与边界见专项文档。
 
 [冷启动与来源并行复验](p4-post-ack.md)给出每路第 i−128 条有序释放对发送迟滞的约束。独立实验仍需来源、模型和快速副本全部通过才能写入 FULL。

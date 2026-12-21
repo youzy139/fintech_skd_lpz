@@ -106,6 +106,21 @@ def create_app(service: Any | None = None, initialize: bool = True, replay_store
             store = replay_store or (ReplayStore(":memory:") if not initialize else None)
             app.state.replays = ReplayManager(app.state.service, config, store, app.state.replay_leases)
             app.state.service.replay_manager = app.state.replays
+        hot_state_runtime = None
+        if (os.getenv("HOT_STATE_ENABLED", "false").lower() in {"1", "true"}
+                and service_name in {"marketlens-feature", "marketlens-api"}
+                and getattr(app.state.service, "features", None) is not None
+                and getattr(app.state.service, "state_session", None) is not None):
+            from app.services.hot_state import HotStateRuntime
+
+            try:
+                hot_state_runtime = HotStateRuntime(app.state.service, config)
+                app.state.service.hot_state = hot_state_runtime
+                hot_state_runtime.start()
+            except Exception as error:
+                logging.getLogger("marketlens.hot_state").warning(
+                    "hot_state_start_failed error_type=%s", type(error).__name__)
+                hot_state_runtime = None
         retention_worker = None
         if service_name == "marketlens-api" and auth_enabled() and config.minio.get("enabled", False):
             from app.services.audit_archive import audit_archive
@@ -123,6 +138,10 @@ def create_app(service: Any | None = None, initialize: bool = True, replay_store
         try:
             yield
         finally:
+            if hot_state_runtime is not None:
+                if getattr(app.state.service, "hot_state", None) is hot_state_runtime:
+                    app.state.service.hot_state = None
+                hot_state_runtime.close()
             if retention_worker is not None:
                 retention_worker.cancel()
                 await asyncio.gather(retention_worker, return_exceptions=True)

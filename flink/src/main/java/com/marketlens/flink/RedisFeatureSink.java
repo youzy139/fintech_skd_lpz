@@ -39,6 +39,14 @@ final class RedisFeatureSink implements Sink<String> {
         return prefix(run) + ":events";
     }
 
+    static String triggerChannel(String run) {
+        return prefix(run) + ":state-triggers";
+    }
+
+    static String channelFor(String run, String payload) {
+        return payload.contains("\"kind\":\"state_trigger\"") ? triggerChannel(run) : channel(run);
+    }
+
     static String key(String run, String payload) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(payload.getBytes(StandardCharsets.UTF_8));
@@ -114,7 +122,7 @@ final class RedisFeatureSink implements Sink<String> {
                         // Unique content keys make a recovered sink retry idempotent.
                         pipeline.setex(key(run, payload), 300, payload);
                         // Redis executes SET before PUBLISH on this same connection.
-                        pipeline.publish(channel(run), payload);
+                        pipeline.publish(channelFor(run, payload), payload);
                     }
                     pipeline.sync();
                     written.addAndGet(batch.size());

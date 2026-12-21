@@ -37,7 +37,7 @@ import java.util.Set;
 
 /** Isolated single-day preview. Neither output represents a finalized daily window. */
 public final class BenchmarkIncrementalJob {
-    private static final ObjectMapper JSON = new ObjectMapper()
+    static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final String GROUP = "marketlens-flink-";
@@ -136,6 +136,7 @@ public final class BenchmarkIncrementalJob {
     static final class Day implements Serializable {
         private final String run;
         private final boolean retainHistory;
+        private final boolean allowTrigger;
         private final ArrayList<Quote> seen = new ArrayList<>();
         private final Map<String, Integer> codes = new HashMap<>();
         private long[] revisions;
@@ -144,14 +145,19 @@ public final class BenchmarkIncrementalJob {
         private long sequence;
         private long accepted;
 
-        Day(String run) { this(run, true); }
+        Day(String run) { this(run, true, false); }
 
-        Day(String run, boolean retainHistory) {
+        Day(String run, boolean retainHistory) { this(run, retainHistory, false); }
+
+        Day(String run, boolean retainHistory, boolean allowTrigger) {
             this.run = run;
             this.retainHistory = retainHistory;
+            this.allowTrigger = allowTrigger;
         }
 
         int accepted() { return seed == null ? 0 : (int) accepted; }
+
+        String currentDay() { return seed == null ? null : seed.path("day").textValue(); }
 
         String accept(String raw, boolean emit) throws IOException {
             return accept(raw, emit, null);
@@ -164,8 +170,20 @@ public final class BenchmarkIncrementalJob {
                     || !run.equals(input.path("run_id").textValue())) {
                 throw new IllegalArgumentException("Wrong schema or run");
             }
-            long seq = integer(input, "seq");
             String kind = input.path("kind").textValue();
+            if ("state_trigger".equals(kind)) {
+                if (!allowTrigger || seed == null || sequence < 1 || input.size() != 6
+                        || !seed.get("day").equals(input.path("day"))
+                        || integer(input, "state_version") < 1
+                        || integer(input, "feature_seq") != sequence) {
+                    throw new IllegalArgumentException("Invalid state trigger");
+                }
+                if (!emit) return null;
+                ObjectNode output = ((ObjectNode) input).deepCopy();
+                output.set("features", cache.features());
+                return JSON.writeValueAsString(output);
+            }
+            long seq = integer(input, "seq");
             if ("seed".equals(kind)) {
                 if (seq != 0 || input.size() != 7) throw new IllegalArgumentException("Invalid seed");
                 if (seed == null) initialize(input);

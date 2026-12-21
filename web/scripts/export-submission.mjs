@@ -60,6 +60,6 @@ try {
   const page = await browser.newPage()
   await page.goto(pathToFileURL(htmlPath).href)
   await page.evaluate(() => document.fonts.ready)
-await page.pdf({ path: pdfPath, format: 'A4', printBackground: true, displayHeaderFooter: true, headerTemplate: '<div></div>', footerTemplate: '<div style="font-size:8px;width:100%;padding:0 17mm;color:#73817b;display:flex;justify-content:space-between"><span>MarketLens · 2026-12-15 · 竞赛提交候选稿 / 非正式发布</span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>', preferCSSPageSize: true })
+await page.pdf({ path: pdfPath, format: 'A4', printBackground: true, displayHeaderFooter: true, headerTemplate: '<div></div>', footerTemplate: '<div style="font-size:8px;width:100%;padding:0 17mm;color:#73817b;display:flex;justify-content:space-between"><span>MarketLens · 2026-12-21 · 竞赛提交候选稿 / 非正式发布</span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>', preferCSSPageSize: true })
   console.log(JSON.stringify({ pdf: pdfPath, sections: markdown.split(/\r?\n---\r?\n/).length, status: 'draft' }))
 } finally { await browser.close() }

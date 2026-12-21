@@ -129,6 +129,17 @@ def latest_features(request: Request):
     return current_service(request).latest_features()
 
 
+@router.get("/api/hot-state/decisions")
+def hot_state_decisions(request: Request, limit: int = QueryParam(100, ge=1, le=1000)):
+    principal = getattr(request.state, "principal", None)
+    if auth_enabled() and not has_full_scope(principal, "asset"):
+        raise HTTPException(403, "实时状态决策仅面向全资产范围账号")
+    runtime = getattr(current_service(request), "hot_state", None)
+    if runtime is None:
+        return {"enabled": False, "decisions": []}
+    return {"enabled": True, "decisions": runtime.decisions(limit), "status": runtime.status()}
+
+
 @router.get("/api/alerts")
 async def alerts(request: Request, limit: int = QueryParam(100, ge=1, le=1000)):
     return list(reversed(current_service(request).alerts[-limit:]))
