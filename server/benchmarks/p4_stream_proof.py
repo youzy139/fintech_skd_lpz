@@ -258,6 +258,10 @@ class DeliveryProof:
                     raise ValueError("stale or sealed WAL snapshot")
                 receipts = db.execute("SELECT seq,event_id,epoch,partition_id,source_offset,receipt "
                                       "FROM decision_outbox ORDER BY seq")
+                groups = None
+                if getattr(service, "receipts", None) is not None:
+                    from .p4_receipt_pipeline import transaction_ids
+                    groups = transaction_ids(db, self.run, self.contract)
                 for seq, ((last, raw, chain), receipt) in enumerate(zip(rows, receipts, strict=True), 1):
                     if cancelled is not None and cancelled.is_set():
                         raise InterruptedError("WAL verification cancelled")
@@ -275,12 +279,19 @@ class DeliveryProof:
                     item = dict(kind="COMMITTED", run_id=self.run, contract=self.contract, seq=seq,
                                 source_seq=seq, payload=last, event_id=receipt[1], commit_epoch=epoch,
                                 receipt=receipt[5].hex())
+                    if groups is not None:
+                        number, term, txid = next(groups)
+                        if (number, term) != (seq, epoch):
+                            raise ValueError("WAL receipt transaction mismatch")
+                        item["transaction_id"] = txid
                     if sha256(_encode(item)).digest() != spool.decisions[seq - 1]:
                         raise ValueError("WAL outbox differs from COMMITTED WebSocket")
                     wal.advance(last, raw, item["receipt"])
                     if seq > 1:
                         business.update(b"\n")
                     business.update(_encode({k: last[k] for k in ("day", "seq", "code", "features", "state", "alerts")}))
+                if groups is not None and next(groups, None) is not None:
+                    raise ValueError("unexpected FULL transaction tail")
             if wal.cursor != self.end or wal.digest.hexdigest() != self.info["digest"]:
                 raise ValueError("WAL digest differs from delivery and scalar audit")
             manifest, prefixes = sha256(), sha256()

@@ -145,6 +145,10 @@ public final class BenchmarkIncrementalJob {
         int accepted() { return seed == null ? 0 : 1 + seen.size(); }
 
         String accept(String raw, boolean emit) throws IOException {
+            return accept(raw, emit, null);
+        }
+
+        String accept(String raw, boolean emit, PreviewTrace.Completion trace) throws IOException {
             if (raw.length() > 900_000) throw new IllegalArgumentException("Oversized input");
             JsonNode input = JSON.readTree(raw);
             if (!input.isObject() || integer(input, "schema_version") != 1
@@ -177,7 +181,9 @@ public final class BenchmarkIncrementalJob {
             revisions[asset] = quote.revision;
             if (!emit) return null;
             ObjectNode features = cache.features();
-            long elapsed = System.nanoTime() - start;
+            long completed = System.nanoTime();
+            long elapsed = completed - start;
+            if (trace != null) trace.mark(completed);
             ObjectNode output = ((ObjectNode) input).deepCopy();
             output.remove("kind");
             output.set("features", features);

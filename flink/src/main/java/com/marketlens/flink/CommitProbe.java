@@ -28,8 +28,8 @@ public final class CommitProbe extends KafkaSourceFetcherManager {
 
     public CommitProbe(FutureCompletingBlockingQueue<RecordsWithSplitIds<ConsumerRecord<byte[], byte[]>>> queue,
                        Properties props, SourceReaderContext context, KafkaSourceReaderMetrics metrics,
-                       String run, boolean wake) {
-        super(queue, () -> new Reader(props, context, metrics), ignored -> {});
+                       String run, boolean wake, SourceTrace.Reader<?> trace) {
+        super(queue, () -> new Reader(props, context, metrics, trace), ignored -> {});
         this.reader = run + "/" + context.getIndexOfSubtask();
         this.wake = wake;
     }
@@ -119,9 +119,12 @@ public final class CommitProbe extends KafkaSourceFetcherManager {
 
     private static final class Reader extends KafkaPartitionSplitReader {
         final Gate gate = new Gate(this::wakeUp);
+        private final SourceTrace.Reader<?> trace;
 
-        Reader(Properties props, SourceReaderContext context, KafkaSourceReaderMetrics metrics) {
-            super(props, context, metrics);
+        Reader(Properties props, SourceReaderContext context, KafkaSourceReaderMetrics metrics,
+               SourceTrace.Reader<?> trace) {
+            super(trace == null ? props : SourceTrace.intercepted(props), context, metrics);
+            this.trace = trace;
         }
 
         @Override
@@ -129,9 +132,11 @@ public final class CommitProbe extends KafkaSourceFetcherManager {
             gate.entering();
             try {
                 // The connector handles Kafka's WakeupException and retains records that won the race.
-                return super.fetch();
+                var batch = super.fetch();
+                return trace == null ? batch : trace.fetched(batch);
             } finally {
                 gate.returned();
+                if (trace != null) SourceTrace.clearPoll();
             }
         }
 

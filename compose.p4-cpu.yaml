@@ -1,0 +1,12 @@
+# Isolated P4 experiment only. Apply last after compose.p4.yaml.
+services:
+  kafka:
+    cpuset: "0-3"
+  jobmanager:
+    cpuset: "0-3"
+  taskmanager:
+    cpuset: "0-3"
+  gateway:
+    cpuset: "0-3"
+  driver:
+    cpuset: "4-23"

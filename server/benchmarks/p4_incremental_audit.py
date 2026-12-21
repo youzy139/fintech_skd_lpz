@@ -8,7 +8,9 @@ import os
 from threading import Condition, Event
 from time import perf_counter as clock
 
+from .p4_audit_metrics import PageTiming, request_timing, timings
 from .p4_audit_process import PAGE, ScalarAudit
+from .p4_cpu import audit_reader
 from .p4_gateway import check_item, page, page_session
 from .preview_model_process import _settled
 from .preview_result_service import final_digest
@@ -92,7 +94,9 @@ class IncrementalAudit:
             self.cancelled.set()
             self.changed.notify_all()
 
-    def _next_page(self, after, stop, process, resources=None):
+    def _next_page(self, after, stop, process, resources=None, timing=None):
+        if timing:
+            waiting = timing.now()
         with self.changed:
             self.waiting_for = release_at(after, self.end, self.stride, self.lane, self.runs)
             while self.visible < self.waiting_for and not self.cancelled.is_set():
@@ -103,6 +107,23 @@ class IncrementalAudit:
             if self.cancelled.is_set():
                 raise InterruptedError("online audit cancelled")
             visible = self.visible
+        if timing:
+            timing.elapsed("wait_visible", waiting)
+            started = timing.now()
+            with request_timing(self.run, after, timing):
+                result = self._request(after, visible, resources)
+            timing.elapsed("http", started)
+        else:
+            result = self._request(after, visible, resources)
+        # done is relative to this live snapshot. It may change before the
+        # next page. The entire cursor sequence is rechecked after the barrier.
+        if (len(result["items"]) != stop - after or type(result["next_cursor"]) is not int
+                or result["next_cursor"] != stop or type(result["done"]) is not bool
+                or stop == self.end and not result["done"] or stop < visible and result["done"]):
+            raise ValueError("invalid incremental audit page")
+        return result["items"]
+
+    def _request(self, after, visible, resources):
         before = clock()
         if self.seal_pipeline and visible == self.end and resources is not None:
             # Only reuse the connection during contiguous drain. Online
@@ -113,25 +134,29 @@ class IncrementalAudit:
         else:
             result = page(self.base, self.run, "PREVIEW", after)
         self.info["online_http_ms"] += (clock() - before) * 1000
-        # done is relative to this live snapshot. It may change before the
-        # next page. The entire cursor sequence is rechecked after the barrier.
-        if (len(result["items"]) != stop - after or type(result["next_cursor"]) is not int
-                or result["next_cursor"] != stop or type(result["done"]) is not bool
-                or stop == self.end and not result["done"] or stop < visible and result["done"]):
-            raise ValueError("invalid incremental audit page")
-        return result["items"]
+        return result
 
+    @audit_reader
     def _work(self, loop, ready):
         digest = sha256()
         self._session = None
+        metrics = None
+        if os.environ.get("MARKETLENS_P4_AUDIT_METRICS") == "1":
+            metrics = self.path.parent, self.run, self.stage["epoch"]
         with ExitStack() as resources, self.path.open("xb") as trace, ScalarAudit(
                 self.reference, self.seed, self.end, self.cancelled,
+                **({"metrics": metrics} if metrics else {}),
                 **({"cached": True} if self.audit_cache else {}),
                 **({"incremental": True} if self.delta else {})) as worker:
+            record = resources.enter_context(timings(metrics, "reader"))
             loop.call_soon_threadsafe(ready.set)
             for after in range(0, self.end, PAGE):
                 stop = min(after + PAGE, self.end)
-                for index, item in enumerate(self._next_page(after, stop, worker.process, resources), after):
+                timing = PageTiming() if record else None
+                items = self._next_page(after, stop, worker.process, resources, timing)
+                if timing:
+                    before = timing.now()
+                for index, item in enumerate(items, after):
                     check_item(item, self.run, self.contract, index + 1, "PREVIEW", index + 1)
                     fact = item["payload"]
                     if index:
@@ -139,17 +164,27 @@ class IncrementalAudit:
                     digest.update(_encode(fact))
                     worker.submit(self.quotes[index], fact)
                 hexdigest = digest.hexdigest()
+                if timing:
+                    timing.elapsed("prepare", before)
+                    before = timing.now()
                 if worker.confirm_page(hexdigest) != stop:
                     raise ValueError("incorrect incremental audit acknowledgement")
+                if timing:
+                    timing.elapsed("receipt_wait", before)
                 with self.changed:
                     self.checked = stop
                     visible = self.visible
                 self.info.update(rows=stop, pages=self.info["pages"] + 1, digest=hexdigest)
                 # Evidence only. A partial trace is never a recovery credential.
+                if timing:
+                    before = timing.now()
                 trace.write(_encode(dict(run=self.run, contract=self.contract, epoch=self.stage["epoch"],
                                          pid=worker.process.pid, rows=stop, visible=visible,
                                          digest=hexdigest, checked_at=clock())) + b"\n")
                 trace.flush()
+                if timing:
+                    timing.elapsed("receipt_write", before)
+                    record(timing, stop, stop - after)
             proof = worker.finish(digest.hexdigest())
             os.fsync(trace.fileno())
         self.info["finished_at"] = clock()

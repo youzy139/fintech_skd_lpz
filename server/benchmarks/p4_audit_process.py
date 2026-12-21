@@ -8,6 +8,7 @@ import os
 from time import perf_counter as clock, process_time
 
 from .model_ipc import BatchChannel, make_slot
+from .p4_audit_metrics import PageTiming, timings
 from .preview_commit import _append, _verify_prefix
 from .preview_model_process import _memory, _pack_bootstrap, _unpack_bootstrap
 from .preview_stream import _encode
@@ -37,9 +38,11 @@ def _verify_delta(reference, seed, pairs):
             raise ValueError("persisted decision differs from incremental scalar replay")
 
 
-def _worker(pipe, slot, bootstrap, cached=False, incremental=False, method="scalar"):
+def _worker(pipe, slot, bootstrap, cached=False, incremental=False, metrics=None, method="scalar"):
     """Only a historical engine and checked pairs cross this private channel."""
-    with pipe:
+    from .p4_cpu import pin_auditor
+    pin_auditor()
+    with pipe, timings(metrics, "worker") as record:
         reference, seed, expected = _unpack_bootstrap(bootstrap)
         channel = BatchChannel(pipe, slot)
         if cached:
@@ -54,17 +57,30 @@ def _worker(pipe, slot, bootstrap, cached=False, incremental=False, method="scal
             while (page := channel.recv()) is not None:
                 if not isinstance(page, list) or len(page) != min(PAGE, expected - count) or not page:
                     raise ValueError("bad scalar audit page")
+                if record:
+                    timing = PageTiming()
+                    started = timing.now()
                 for quote, fact in page:
                     if (type(quote["seq"]) is not int or quote["seq"] != count + 1
                             or quote["run_id"] != seed["run_id"] or quote["day"] != seed["day"]):
                         raise ValueError("bad scalar audit cursor")
                     yield quote, fact
                     # Both verifiers advance only after checking the prior pair.
+                    if record:
+                        before = timing.now()
                     if count:
                         digest.update(b"\n")
                     digest.update(_encode(fact))
+                    if record:
+                        timing.elapsed("digest", before)
                     count += 1
+                if record:
+                    timing.elapsed("recompute", started, exclude="digest")
+                    before = timing.now()
                 channel.send(("checked", count, digest.hexdigest()))
+                if record:
+                    timing.elapsed("receipt_send", before)
+                    record(timing, count, len(page))
             if count != expected:
                 raise ValueError("incomplete scalar audit")
 
@@ -92,7 +108,7 @@ class ScalarAudit:
     """
 
     def __init__(self, reference, seed, expected_count: int, cancelled=None, *,
-                 cached: bool = False, incremental: bool = False):
+                 cached: bool = False, incremental: bool = False, metrics=None):
         if type(cached) is not bool or type(incremental) is not bool or incremental and not cached:
             raise ValueError("invalid scalar audit cache policy")
         self.cached = cached
@@ -100,6 +116,7 @@ class ScalarAudit:
         self.method = os.environ.get("MARKETLENS_P4_AUDIT_MATH", "scalar")
         if self.method not in ("scalar", "prefix") or self.method == "prefix" and not incremental:
             raise ValueError("invalid audit math policy (prefix requires --audit-delta)")
+        self.metrics = metrics
         if type(expected_count) is not int or expected_count <= 0 or seed["day"] != reference.day.isoformat():
             raise ValueError("invalid scalar audit count or day")
         if any(row["date"] >= seed["day"] for row in seed.get("history", ())):
@@ -150,7 +167,8 @@ class ScalarAudit:
             self.bootstrap = _pack_bootstrap(ctx, reference, seed, self.expected)
             self.bootstrap_bytes = len(self.bootstrap[0])
             self.process = ctx.Process(target=_worker,
-                                       args=(self.child, slot, self.bootstrap, self.cached, self.incremental, self.method),
+                                       args=(self.child, slot, self.bootstrap, self.cached, self.incremental,
+                                             self.metrics, self.method),
                                        daemon=True, name=f"audit-{self.run[:8]}")
             self.process.start()
             self.child.close()
@@ -237,7 +255,8 @@ class ScalarAudit:
         self.finished = True
         return dict(pid=self.process.pid, exitcode=self.process.exitcode, rows=rows, digest=digest,
                     cached=self.cached, incremental=self.incremental, cached_rows=hits, fallback_rows=fallback,
-                    math=self.method, cpu_s=cpu, peak_rss_kib=peak, startup_ms=self.startup_ms,
+                    math=self.method,
+                    cpu_s=cpu, peak_rss_kib=peak, startup_ms=self.startup_ms,
                     elapsed_ms=(clock() - self.started) * 1000, pages=self.pages, bootstrap_bytes=self.bootstrap_bytes)
 
     def _close(self):

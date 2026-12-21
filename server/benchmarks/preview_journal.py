@@ -90,11 +90,16 @@ class Journal:
     def _transaction(self, *, write=False):
         with self._lock, self._db as db:
             if write and self.measure_writes:
-                before = perf_counter()
+                self.begin_requested = perf_counter()
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             if write and self.measure_writes:
-                self.begin_ms = (perf_counter() - before) * 1000
+                self.begin_returned = perf_counter()
+                self.begin_ms = (self.begin_returned - self.begin_requested) * 1000
             yield db
+            if write and self.measure_writes:
+                self.commit_requested = perf_counter()
+        if write and self.measure_writes:
+            self.commit_returned = perf_counter()
 
     def _managed(self, db=None):
         db = self._db if db is None else db
@@ -118,6 +123,11 @@ class Journal:
     def _scan(self, db, *, takeover=False, indexed=False):
         """Stream canonical rows, bytes and chain digests inside one transaction."""
         end = self._progress(takeover, db=db)
+        yield from self.scan_snapshot(db, self._run, self._binding, end, indexed=indexed)
+
+    @staticmethod
+    def scan_snapshot(db, run, binding, end, *, indexed=True):
+        """Caller has pinned and checked the progress row in this transaction."""
         # Scan the UNIQUE(day, code, revision) covering index. Increasing seq
         # in revision order is equivalent to increasing revision in seq order,
         # without retaining a map of every asset ever observed.
@@ -129,13 +139,13 @@ class Journal:
                 raise ValueError("damaged preview sequence")
             previous = day, code, revision, index
 
-        seq, offset, digest = 0, -1, self._binding
+        seq, offset, digest = 0, -1, binding
         query = ("SELECT p.seq,p.day,p.code,p.revision,p.payload,c.digest FROM previews p "
                  "LEFT JOIN service_checks c ON p.seq=c.seq ORDER BY p.seq" if indexed else
                  "SELECT seq,day,code,revision,payload,NULL FROM previews ORDER BY seq")
         for index, day, code, revision, raw, checksum in db.execute(query):
             item = json.loads(raw)
-            if (_encode(item, self._run) != raw or index != seq + 1
+            if (_encode(item, run) != raw or index != seq + 1
                     or (index, day, code, revision) != (item["seq"], item["day"], item["code"], item["revision"])
                     or item["input_offset"] <= offset):
                 raise ValueError("damaged preview sequence")
@@ -192,12 +202,20 @@ class Journal:
 
     def _append(self, rows: list[dict], *, indexed=False, on_insert=None) -> int:
         """Called within the same write transaction as the lease/phase check."""
+        return self._append_encoded(self._encoded(rows), indexed=indexed, on_insert=on_insert)
+
+    def _encoded(self, rows):
+        """Freeze validated scalar keys with the exact canonical bytes. Never passed via IPC."""
+        for item in rows:
+            raw = _encode(item, self._run)
+            yield item["seq"], item["input_offset"], item["day"], item["code"], item["revision"], raw
+
+    def _append_encoded(self, rows, *, indexed=False, on_insert=None):
+        """Only consume _encoded() within the original fenced write transaction."""
         db = self._db
         seq, offset, digest = self._progress()
         previous, added = None, 0
-        for item in rows:
-            raw = _encode(item, self._run)
-            index = item["seq"]
+        for index, input_offset, day, code, revision, raw in rows:
             if previous is not None and index != previous + 1:
                 raise ValueError("noncontiguous batch")
             previous = index
@@ -206,15 +224,14 @@ class Journal:
                 if stored != (raw,):
                     raise ValueError("conflicting replay")
                 continue
-            if index != seq + 1 or item["input_offset"] <= offset:
+            if index != seq + 1 or input_offset <= offset:
                 raise ValueError("out of order preview or offset")
-            asset = item["day"], item["code"]
-            revision = item["revision"]
+            asset = day, code
             prior = db.execute("SELECT MAX(revision) FROM previews WHERE day=? AND code=?", asset).fetchone()[0]
             if prior is not None and revision <= prior:
                 raise ValueError("non-increasing asset revision")
             db.execute("INSERT INTO previews VALUES(?,?,?,?,?)", (index, *asset, revision, raw))
-            seq, offset, digest = index, item["input_offset"], sha256(digest + raw).digest()
+            seq, offset, digest = index, input_offset, sha256(digest + raw).digest()
             if indexed:
                 db.execute("INSERT INTO service_checks VALUES(?,?)", (seq, digest))
             if on_insert is not None:

@@ -6,6 +6,7 @@ receive bytes from network clients. The caller owns polling and shutdown.
 from __future__ import annotations
 
 import pickle
+from time import perf_counter
 from struct import Struct
 from zlib import crc32
 
@@ -37,6 +38,7 @@ class BatchChannel:
             raise ValueError("expected a writable 512 KiB model slot")
         self._seq = 0
         self._turn = None
+        self.tracing = False
 
     def _begin(self, action: str) -> None:
         if self._turn is not None and self._turn != action:
@@ -46,6 +48,8 @@ class BatchChannel:
 
     def send(self, obj: object) -> int:
         raw = pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
+        if self.tracing:
+            self.encoded = perf_counter()
         size = len(raw)
         if size > MAX_BATCH_BYTES:
             raise ValueError("model payload exceeds 512 KiB")
@@ -63,6 +67,8 @@ class BatchChannel:
         self._begin("recv")
         limit = _HEADER.size + (MAX_BATCH_BYTES if self._slot is None else 0)
         frame = self._pipe.recv_bytes(maxlength=limit)
+        if self.tracing:
+            self.received = perf_counter()
         if len(frame) < _HEADER.size:
             raise ValueError("truncated model notification")
         seq, size, checksum = _HEADER.unpack_from(frame)
@@ -72,5 +78,7 @@ class BatchChannel:
         if len(raw) != size or crc32(raw) != checksum:
             raise ValueError("damaged model payload")
         result = pickle.loads(raw)
+        if self.tracing:
+            self.decoded = perf_counter()
         self._turn = "send"
         return result

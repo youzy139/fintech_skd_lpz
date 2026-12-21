@@ -7,7 +7,7 @@ import gc
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
-from time import perf_counter as clock
+from time import perf_counter as clock, time_ns
 import urllib.request
 
 from fastapi import WebSocket
@@ -15,6 +15,7 @@ import uvicorn
 import websockets
 
 from .adaptive_batch import adaptive_group
+from .p4_audit_metrics import pending
 from .p4_decision import check_delivery
 from .p4_kafka_batch import send_batch, send_pipeline
 from .p4_merge import merged
@@ -62,6 +63,16 @@ def page_session(base):
 
 
 def page(base, run, kind, after=0, *, fast=False, session=None):
+    def decode(response):
+        timing = pending(run, after) if kind == "PREVIEW" else None
+        if timing is None:
+            return json.load(response)
+        raw = response.read()
+        before = timing.now()
+        data = json.loads(raw)
+        timing.elapsed("client_decode", before)
+        return data
+
     lane = _lane(base)
     url = f"{base}/results/{run}?kind={kind}&after={after}&limit=100"
     if fast:
@@ -72,10 +83,10 @@ def page(base, run, kind, after=0, *, fast=False, session=None):
             require_entry(response.headers, lane)
             if response.status != 200:
                 raise RuntimeError(f"result page returned HTTP {response.status}")
-            return json.load(response)
+            return decode(response)
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=10) as response:
         require_entry(response.headers, lane)
-        return json.load(response)
+        return decode(response)
 
 
 @asynccontextmanager
@@ -98,6 +109,11 @@ async def gateway(services, streams, *, port=8001):
                 await stream.ingest(socket)
             await socket.send_json({"acknowledged": stream.end})
             await socket.close()
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            # The exchange cancelled its own producer. Never ACK that stream.
+            await socket.close(1011)
         except Exception as exc:
             stream.failure = exc
             stream.ingress_failed.set()
@@ -134,6 +150,48 @@ def check_item(item, run, contract, seq, kind, source):
         raise ValueError("unmatched WebSocket result")
 
 
+class ReadyPrefix:
+    """One preview partition per run. Never take a suffix across a missing revision."""
+
+    def __init__(self, start: int, capacity: int = 128):
+        self.cursor = start
+        self.capacity = capacity
+        self.slots: dict[int, asyncio.Future[bytes]] = {}
+
+    def slot(self, index: int) -> asyncio.Future[bytes]:
+        if not self.cursor <= index < self.cursor + self.capacity:
+            raise ValueError("preview outside admission window")
+        if index not in self.slots:
+            self.slots[index] = asyncio.get_running_loop().create_future()
+        return self.slots[index]
+
+    def arrive(self, index: int, value: bytes) -> None:
+        future = self.slot(index)
+        if future.done():
+            raise ValueError("duplicate preview")
+        future.set_result(value)
+
+    async def take(self, first: int, limit: int, timeout: float = 30) -> list[bytes]:
+        if first != self.cursor or not 1 <= limit <= self.capacity:
+            raise ValueError("noncontiguous preview request")
+        head = self.slot(first)
+        if not head.done():
+            # The live getmany pump keeps fetching. A gap never authorizes a re-send.
+            try:
+                async with asyncio.timeout(timeout):
+                    await head
+            except TimeoutError as exc:
+                raise TimeoutError(f"missing Flink preview at seq {first + 1}") from exc
+        rows = []
+        while len(rows) < limit:
+            current = self.slots.get(self.cursor)
+            if current is None or not current.done():
+                break
+            rows.append(self.slots.pop(self.cursor).result())
+            self.cursor += 1
+        return rows
+
+
 class Stream:
     """One phase. Bounded admission, ordered per-run inference and mandatory Flink join."""
     def __init__(self, client, service, lease, policy, quotes, samples, start, end, prefix, model, config,
@@ -146,6 +204,9 @@ class Stream:
         self.config = config
         self.spool = spool
         self.offset_ms = config.interval_ms * lane / config.runs if config.stagger else 0
+        self.clock_rows = 2048 if getattr(config, "source_clock", False) else 0
+        if self.clock_rows:
+            client.source_samples = samples
         self.source_groups = self.source_peak = 0
         self.sends = self.commits = self.merged_commits = self.max_commit = 0
         self.peak_inflight = 1
@@ -153,6 +214,9 @@ class Stream:
         self.timeout = config.seconds + 90
         self.pipeline = getattr(config, "source_pipeline", False)
         self.pending = ModelInbox() if self.pipeline else asyncio.Queue(32)
+        if getattr(config, "model_return", None) == "direct":
+            from .p4_model_return import Dispatch
+            self.pending = Dispatch()
         self.predictions = asyncio.Queue(4)
         self.acknowledged = asyncio.Queue(64)
         self.admission = asyncio.BoundedSemaphore(128)
@@ -171,6 +235,20 @@ class Stream:
         self.raw = []
         self.visible = [] if spool is None else spool.visible
         self.verified = asyncio.Queue(4)
+        self.trace_join = getattr(config, "trace_join", False)
+        self.prefix = ReadyPrefix(start) if getattr(config, "ready_prefix", False) else None
+        self.overlap = None
+        self._ingress_task = None
+        self._ingress_closed = False
+        self.previous_ack = None
+        self.track_ingress = self.business and getattr(config, "kafka_inflight", 1) == 1
+        self.receive_buffer = getattr(config, "receive_buffer", None)
+        if self.receive_buffer is not None and (type(self.receive_buffer) is not bool or not self.track_ingress
+                                                or config.kafka_batch <= 1 or getattr(config, "ack_overlap", False)):
+            raise ValueError("receive experiment requires a single Kafka batch without speculation")
+        if getattr(config, "ack_overlap", False):
+            from .p4_ack_overlap import PendingInputs
+            self.overlap = PendingInputs(self.run, service.contract, start, self.digest)
 
     async def batches(self, socket):
         cursor = self.start
@@ -181,6 +259,17 @@ class Stream:
             batch = []
             for i in range(cursor, stop):
                 raw = await socket.receive_bytes()
+                if self.track_ingress:
+                    received = clock()
+                    row = self.samples[i]
+                    sent = row["sent"]
+                    row.update(ingress_ms=(received - sent) * 1000,
+                               prior_ack_overlap_ms=max(0., (self.previous_ack or sent) - sent) * 1000)
+                    if self.receive_buffer is not None:
+                        row["frame_bytes"] = len(raw)
+                if i < self.clock_rows:
+                    # Upper bound on Nginx ingress. The proxy tunnels WS frames.
+                    self.samples[i]["ingress_wall_ns"] = time_ns()
                 quote = self.quotes[i]
                 if raw != _encode(quote):
                     raise ValueError("input differs from the planned run")
@@ -191,23 +280,60 @@ class Stream:
     async def acknowledge(self, cursor, stop):
         self.sends += 1
         now = clock()
+        self.previous_ack = now
+        if self.overlap is not None:
+            self.overlap.confirm(cursor, stop, self.client.positions)
         for i in range(cursor, stop):
             self.samples[i]["ack_ms"] = (now - self.samples[i]["sent"]) * 1000
             await self.acknowledged.put(i)
+        return now
 
     async def ingest(self, socket):
+        if self.overlap is None and self.receive_buffer is None:
+            return await self._ingest(socket)
+        if self._ingress_closed or self._ingress_task is not None or self.overlap is not None and self.overlap.failed:
+            raise RuntimeError("ingress is closed")
+        # Uvicorn owns the WebSocket handler, outside exchange's TaskGroup.
+        # Keep only the work touching our producer and spool cancellable here.
+        self._ingress_task = asyncio.create_task(self._ingest(socket))
+        try:
+            await self._ingress_task
+        except BaseException:
+            if self.overlap is not None:
+                self.overlap.abort()
+            raise
+
+    async def _stop_ingress(self):
+        self._ingress_closed = True
+        task = self._ingress_task
+        if task is not None and not task.done():
+            if self.overlap is not None:
+                self.overlap.abort()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _ingest(self, socket):
+        if self.receive_buffer is not None:
+            from .p4_receive_buffer import receive_batches
+            return await receive_batches(self.client, self.batches(socket), self.acknowledge, self.samples,
+                                         buffered=self.receive_buffer)
         if self.config.kafka_inflight > 1:
             self.peak_inflight = await send_pipeline(
                 self.client, self.batches(socket), self.acknowledge, self.config.kafka_inflight)
             return
         cursor = self.start
         async for batch in self.batches(socket):
-            if self.config.kafka_batch == 1:
+            if self.overlap is not None:
+                await send_batch(self.client, batch, speculate=self.speculate)
+            elif self.config.kafka_batch == 1:
                 await self.client.offer(batch[0])
             else:
                 await send_batch(self.client, batch)
             await self.acknowledge(cursor, cursor + len(batch))
             cursor += len(batch)
+
+    async def speculate(self, records):
+        await self.overlap.offer(records, self.pending, self.samples)
 
     async def send(self, socket, barrier):
         if self.config.stagger and self.config.isolation == "process":
@@ -227,6 +353,8 @@ class Stream:
             waiting = clock()
             await self.admission.acquire()
             now = clock()
+            if i < self.clock_rows:
+                self.samples[i]["sent_wall_ns"] = time_ns()
             self.samples[i].update(sent=now, admission_ms=(now - waiting) * 1000,
                                    schedule_lag_ms=0 if self.config.restore else (now - due) * 1000)
             self.sent += 1
@@ -236,7 +364,8 @@ class Stream:
             raise ValueError("incomplete ingress")
 
     async def source(self):
-        # Validate the exact Kafka bytes and the source position before any Journal append.
+        # Usually gates model entry. In overlap mode this is a mandatory
+        # asynchronous proof, drained before the phase can be sealed.
         limit = getattr(self.config, "source_batch", 1)
         if limit > 1:
             await self._source_batches(limit)
@@ -272,22 +401,27 @@ class Stream:
             self.source_peak = max(self.source_peak, stop - first)
             batch = []
             pipeline = getattr(self, "pipeline", False)
+            overlap = getattr(self, "overlap", None)
             for i, (q, (p, offset, raw)) in enumerate(zip(quotes, records, strict=True), first):
                 self.digest = sha256(self.digest + raw).digest()
                 now = clock()
                 row = self.samples[i]
                 row.update(source_ms=(now - row["sent"]) * 1000, partition=p, offset=offset,
-                           depth=self.pending.qsize(), source_rows=stop - first,
+                           source_rows=stop - first,
                            source_take_ms=(taken - row["sent"]) * 1000,
                            source_verify_ms=(verified - taken) * 1000,
                            source_fetch_ms=getattr(self.client, "last_fetch_wait_ms", 0.0))
+                if overlap is not None:
+                    overlap.prove(i + 1, (p, offset), raw, self.digest)
+                    continue
+                row["depth"] = self.pending.qsize()
                 item = ((q, self.digest.hex()), now)
                 if pipeline:
                     batch.append(item)
                 else:
                     await self.pending.put(item)
                     row["source_put_ms"] = (clock() - now) * 1000
-            if pipeline:
+            if pipeline and overlap is None:
                 await self.pending.put_group(batch)
                 entered = clock()
                 for i, (_, ready) in enumerate(batch, first):
@@ -301,6 +435,10 @@ class Stream:
         raise RuntimeError("ingress failed") from self.failure
 
     async def infer(self):
+        if getattr(self.config, "model_return", None):
+            from .p4_model_return import measure
+            await measure(self)
+            return
         i = self.start
         while i < self.end:
             group, waited, strategy = await adaptive_group(self.pending, None, i, self.end, self.policy)
@@ -314,6 +452,8 @@ class Stream:
             if not dispatched <= begin <= end <= returned:
                 raise ValueError("invalid model worker clock")
             for row, (_, _, ready) in zip(self.samples[i:i + len(group)], inputs, strict=True):
+                if self.trace_join:
+                    row.update(model_end_at=end, model_return_at=returned)
                 row.update(batch=len(group), strategy=strategy, batch_wait_ms=waited, queue_ms=(begin - ready) * 1000,
                            dispatch_ms=(begin - dispatched) * 1000, response_ms=(returned - end) * 1000,
                            model_overhead_ms=((returned - end) + (begin - dispatched)) * 1000,
@@ -324,10 +464,16 @@ class Stream:
 
     async def capture(self, preview):
         part = self.client.outputs[0 if preview else 1]
+        tracing = preview and getattr(self, "trace_join", False)
         values = [] if self.spool is None else (self.spool.preview if preview else self.spool.committed)
         for i in range(self.start, self.end):
             record = await self.client.next_record(part)
             now = clock()
+            if tracing:
+                record, polled = record
+                wall = time_ns()
+                if record.partition != part.partition or record.topic != part.topic:
+                    raise ValueError("unexpected preview partition")
             if not preview and getattr(self, "pipeline", False):
                 # Preserve the original receive clock without bringing a checkpoint's
                 # cold rows back through the event loop's live sample cache.
@@ -336,35 +482,95 @@ class Stream:
                 row = self.samples[i]
                 row["preview_ms" if preview else "transaction_ms"] = (now - row["sent"]) * 1000
             if preview:
-                await self.windows.put(record.value)
+                if getattr(self, "prefix", None) is not None:
+                    self.prefix.arrive(i, record.value)
+                else:
+                    await self.windows.put(record.value)
+                if tracing:
+                    row.update(preview_ready_at=clock(), preview_poll_at=polled,
+                               preview_received_at=now, preview_wall_ns=wall,
+                               preview_partition=record.partition, preview_offset=record.offset)
             values.append(record.value)
         return values
 
     async def check_batches(self):
+        writer_group = getattr(self, "business", False) and getattr(self.service, "writer_group", None)
+        if writer_group and (not self.config.merge_rows or self.config.merge_ms != 0
+                             or getattr(self.config, "trace_join", False) or getattr(self.config, "ready_prefix", False)):
+            raise ValueError("writer experiment requires independent zero-wait grouping")
         while (chunk := await self.predictions.get()) is not None:
             first, facts, computed = chunk
-            for i, fact in enumerate(facts, first):
-                pos = self.client.positions[i + 1]
-                window = verify_quote(await self.windows.get(), self.quotes[i], pos)
-                verify_features(window["features"], fact["features"])
-                fact.update(features=window["features"], kafka_partition=pos[0], kafka_offset=pos[1])
-                self.samples[i]["feature_compute_ms"] = window["compute_ns"] / 1e6
-            checked = clock()
-            for row in self.samples[first:first + len(facts)]:
-                row["checked"] = checked
-            if self.provisional:
-                self.service.provisional(facts)
-            if self.config.merge_rows:
-                await self.verified.put(chunk)
-            else:
-                await self.write_group([chunk])
+            if not facts:
+                raise ValueError("empty prediction batch")
+            overlap = getattr(self, "overlap", None)
+            if overlap is not None:
+                await overlap.join(first, facts)
+            consumed = 0
+            while consumed < len(facts):
+                start = first + consumed
+                windows = (await self.prefix.take(start, len(facts) - consumed)
+                           if self.prefix is not None else None)
+                group = facts if windows is None else facts[consumed:consumed + len(windows)]
+                for i, fact in enumerate(group, start):
+                    pos = self.client.positions[i + 1]
+                    raw = await self.windows.get() if windows is None else windows[i - start]
+                    window = verify_quote(raw, self.quotes[i], pos)
+                    verify_features(window["features"], fact["features"])
+                    fact.update(features=window["features"], kafka_partition=pos[0], kafka_offset=pos[1])
+                    if self.trace_join:
+                        self.samples[i].update(matched_at=clock(), ready_rows=len(group), asset=window["code"])
+                    self.samples[i]["feature_compute_ms"] = window["compute_ns"] / 1e6
+                if overlap is not None:
+                    overlap.matched(start, start + len(group))
+                checked = clock()
+                for row in self.samples[start:start + len(group)]:
+                    row["checked"] = checked
+                if self.provisional:
+                    self.service.provisional(group)
+                ready = (start, group, computed)
+                if self.config.merge_rows:
+                    await self.verified.put(ready)
+                    if writer_group:
+                        queued = clock()
+                        for row in self.samples[start:start + len(group)]:
+                            row["writer_queued"] = queued
+                else:
+                    await self.write_group([ready])
+                consumed += len(group)
+        if self.prefix is not None and (self.prefix.cursor != self.end or self.prefix.slots):
+            raise ValueError("incomplete preview prefix")
         if self.config.merge_rows:
             await self.verified.put(None)
 
     async def commit(self):
+        receipts = getattr(self.service, "receipts", None)
+        pending = None
         async for group in merged(self.verified, self.config.merge_rows, self.config.merge_ms, self.samples,
                                   batch_limit=self.config.limit):
-            await self.write_group(group)
+            try:
+                timing = await self.write_group(group)
+            except BaseException as exc:
+                if pending is not None and pending[1].done() and not pending[1].cancelled():
+                    try:
+                        self._save_receipt(*pending)
+                    except Exception as error:
+                        exc.add_note(f"previous receipt trace unavailable: {error!r}")
+                raise
+            if receipts is not None:
+                # The next successful COMMIT implies the previous credit was returned.
+                # Only this event loop may mutate the sample store, even during eviction.
+                if pending is not None:
+                    self._save_receipt(*pending)
+                pending = group[0][0], receipts.pending, timing
+        if pending is not None:
+            await self.service.lane.call(receipts.drain)
+            self._save_receipt(*pending)
+
+    def _save_receipt(self, index, future, timing):
+        trace = future.result()
+        if trace["first"] != index + 1:
+            raise ValueError("wrong receipt trace")
+        self.samples[index]["receipt_transaction"] = dict(trace, taken=timing[0], resumed=timing[1])
 
     async def write_group(self, group):
         facts = [fact for _, batch, _ in group for fact in batch]
@@ -390,6 +596,9 @@ class Stream:
                            commit_rows=added, verified_wait_ms=(begin - row["checked"]) * 1000,
                            journal_queue_ms=(started - begin) * 1000, journal_resume_ms=(resumed - durable) * 1000,
                            durable_ms=(durable - row["sent"]) * 1000)
+        if getattr(self.service, "writer_group", None):
+            self.samples[group[0][0]]["writer_transaction"] = self.service.last_group
+        return begin, resumed
 
     async def receive(self, socket):
         proof = self.delivery_proof
@@ -556,6 +765,8 @@ class Stream:
             async with (asyncio.timeout(self.timeout), connect(base, f"/ingest/{self.run}") as writer,
                         connect(base, f"/ws/{self.run}?after={self.start}") as reader,
                         AsyncExitStack() as sockets, asyncio.TaskGroup() as group):
+                if self.overlap is not None or self.receive_buffer is not None:
+                    sockets.push_async_callback(self._stop_ingress)
                 if self.business:
                     decisions = await sockets.enter_async_context(
                         connect(base, f"/ws/{self.run}?kind=COMMITTED&after={self.start}"))
@@ -567,10 +778,16 @@ class Stream:
                     early = await sockets.enter_async_context(
                         connect(base, f"/ws/{self.run}?kind=PROVISIONAL&after={self.start}"))
                     early_delivery = group.create_task(self.receive_provisional(early))
+                if "readiness_at" in stage:
+                    stage["readiness_at"]["websockets"] = clock()
+                if getattr(self.config, "source_ready", False):
+                    stage["admission"]["sockets_at"] = clock()
                 group.create_task(self.observe(done, trace))
                 if self.business and not self.config.restore:
                     group.create_task(self.observe_group(done, stage))
                 watchdog = group.create_task(self.watch_ingress())
+                if self.overlap is not None:
+                    group.create_task(self.overlap.watchdog(self.end))
                 group.create_task(self.monitor_loop(done, stage))
                 for work in (self.source(), self.infer(), self.check_batches(), self.send(writer, barrier)):
                     group.create_task(work)
@@ -590,6 +807,10 @@ class Stream:
                     raise ValueError("transactional Kafka output differs from preview")
                 self.finish_samples()
             self.raw = preview.result()
+            if self.overlap is not None:
+                stage["ack_overlap"] = self.overlap.seal(self.end, self.digest)
+            if self.receive_buffer is not None:
+                stage["receive_buffer"] = self.receive_buffer
             self.record_startup(stage)
             if self.source_groups:
                 stage.update(source_groups=self.source_groups, source_peak=self.source_peak,
@@ -600,6 +821,10 @@ class Stream:
                          largest_commit=self.max_commit, offset_ms=self.offset_ms,
                          backlog_final=self.sent - self.received, oldest_observed_ms=self.max_oldest_ms)
         except BaseException as exc:
+            if self.overlap is not None:
+                self.overlap.abort()
+            if self.overlap is not None or self.receive_buffer is not None:
+                await self._stop_ingress()
             if self.failure:
                 raise self.failure from exc
             raise

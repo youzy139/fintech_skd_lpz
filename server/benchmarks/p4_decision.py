@@ -141,12 +141,17 @@ class _SnapshotGuard:
 
 
 class DecisionLedger(PreviewResultService):
-    def __init__(self, journal, contract, seed, plan, *, create, duplicate_at=None, seal_pipeline=False):
+    def __init__(self, journal, contract, seed, plan, *, create, duplicate_at=None, seal_pipeline=False,
+                 writer_group=None, receipt_fence=None):
+        if writer_group not in (None, "trace", "prepare") or writer_group and seal_pipeline:
+            raise ValueError("invalid independent writer experiment")
+        self.writer_group = writer_group
+        self.receipt_fence = receipt_fence
         self.seed, self.plan, self.duplicate_at = seed, plan, duplicate_at
         self.manifest = _Manifest() if seal_pipeline else None
         self._snapshot = self.snapshot_root = None
         self.seal_mode = "unsealed"
-        journal.measure_writes = seal_pipeline
+        journal.measure_writes = seal_pipeline or writer_group is not None or receipt_fence is not None
         if create:
             with journal._transaction(write=True) as db:
                 if journal._progress()[0] or journal._managed(db):
@@ -155,14 +160,25 @@ class DecisionLedger(PreviewResultService):
                     seq INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL,
                     partition_id INTEGER NOT NULL, source_offset INTEGER NOT NULL, receipt BLOB NOT NULL,
                     UNIQUE(partition_id,source_offset))""")
+                if receipt_fence is not None:
+                    db.execute("""CREATE TABLE decision_commits(
+                        first_seq INTEGER PRIMARY KEY, last_seq INTEGER NOT NULL UNIQUE,
+                        epoch INTEGER NOT NULL, txid TEXT NOT NULL UNIQUE)""")
         elif not journal._managed():
             raise ValueError("missing decision service")
+        elif bool(journal._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                      "AND name='decision_commits'").fetchone()) != (receipt_fence is not None):
+            raise ValueError("recovery requires matching receipt protocol")
         super().__init__(journal, seed["run_id"], contract, lease_ttl_ms=15000)
 
     def _audit(self, db, **kwargs):
         cursor = Cursor(self.seed, self.plan, self.duplicate_at)
         restoring = self.manifest is not None and not hasattr(self.manifest, "changes")
         receipts = db.execute("SELECT * FROM decision_outbox ORDER BY seq")
+        groups = None
+        if self.receipt_fence is not None:
+            from .p4_receipt_pipeline import transaction_ids
+            groups = transaction_ids(db, self.run, self.contract)
         last_term, current = 0, self._state(db)[1]
         for raw in super()._audit(db, **kwargs):
             fact = json.loads(raw)
@@ -172,10 +188,12 @@ class DecisionLedger(PreviewResultService):
                     or receipt != _receipt(self.run, self.contract, fact, receipt[2])):
                 raise ValueError("invalid decision outbox prefix")
             last_term = receipt[2]
+            if groups is not None and next(groups, ())[:2] != (cursor.seq, last_term):
+                raise ValueError("missing FULL transaction boundary")
             if restoring:
                 self.manifest.insert(raw, None)
             yield raw
-        if next(receipts, None) is not None:
+        if next(receipts, None) is not None or groups is not None and next(groups, None) is not None:
             raise ValueError("unexpected decision outbox tail")
         self.cursor = cursor
         if restoring:
@@ -199,6 +217,29 @@ class DecisionLedger(PreviewResultService):
     def append_preview(self, *args, **kwargs):
         raise RuntimeError("business writes require a verified window")
 
+    def _prepare(self, cursor, previous, epoch, facts, windows, profile):
+        """Mutate only a private candidate cursor. Never rely on a pre-lock database read."""
+        if profile is not None:
+            profile["verify_start"] = clock()
+        receipts, replays = [], []
+        for fact, raw in zip(facts, windows, strict=True):
+            seq = fact["seq"]
+            if type(seq) is not int or not 1 <= seq <= len(self.plan) or raw is None:
+                raise ValueError("invalid decision identity or window")
+            if seq <= previous:
+                verify_window(raw, self.plan[seq - 1], fact)
+                replays.append(fact)
+            else:
+                cursor.advance(fact, raw)
+                receipts.append(_receipt(self.run, self.contract, fact, epoch))
+        self._validate_day(facts, self.seed["day"])
+        encoded = self.journal._encoded(facts)
+        if profile is not None:
+            profile["encode_start"] = clock()
+            encoded = tuple(encoded)
+            profile["prepared"] = clock()
+        return receipts, replays, encoded
+
     def decide(self, lease, facts, windows):
         if not 1 <= len(facts) <= 64 or len(windows) != len(facts):
             raise ValueError("invalid decision batch")
@@ -206,33 +247,46 @@ class DecisionLedger(PreviewResultService):
         cursor = copy(self.cursor)
         cursor.positions = self.cursor.positions.copy()
         pending = self.manifest.pending() if self.manifest is not None else None
+        previous = cursor.seq
+        profile = (dict(mode=self.writer_group, first=previous + 1, epoch=lease.epoch)
+                   if self.writer_group else None)
+        prepared = None
+        if self.writer_group == "prepare":
+            prepared = self._prepare(cursor, previous, lease.epoch, facts, windows, profile)
         with self._writer(lease.owner, lease.epoch, None) as (db, _, sealed, _):
-            if sealed or self.journal._progress()[0] != cursor.seq:
+            if sealed or self.journal._progress()[0] != previous or self.cursor.seq != previous:
                 raise ValueError("sealed or stale decision cursor")
-            receipts = []
-            for fact, raw in zip(facts, windows, strict=True):
-                seq = fact["seq"]
-                if type(seq) is not int or not 1 <= seq <= len(self.plan) or raw is None:
-                    raise ValueError("invalid decision identity or window")
-                if seq <= self.cursor.seq:
-                    verify_window(raw, self.plan[seq - 1], fact)
-                    receipt = db.execute("SELECT * FROM decision_outbox WHERE seq=?", (seq,)).fetchone()
-                    if not receipt or receipt != _receipt(self.run, self.contract, fact, receipt[2]):
-                        raise ValueError("conflicting decision replay")
-                else:
-                    cursor.advance(fact, raw)
-                    receipts.append(_receipt(self.run, self.contract, fact, lease.epoch))
-            self._validate_day(facts, self.seed["day"])
-            if pending is not None:
+            if prepared is None:
+                prepared = self._prepare(cursor, previous, lease.epoch, facts, windows, profile)
+            receipts, replays, encoded = prepared
+            for fact in replays:
+                receipt = db.execute("SELECT * FROM decision_outbox WHERE seq=?", (fact["seq"],)).fetchone()
+                if not receipt or receipt != _receipt(self.run, self.contract, fact, receipt[2]):
+                    raise ValueError("conflicting decision replay")
+            if pending is not None or profile is not None:
                 writing = clock()
-            added = self.journal._append(facts, indexed=True, on_insert=pending.insert if pending else None)
+            added = self.journal._append_encoded(encoded, indexed=True, on_insert=pending.insert if pending else None)
             if added != len(receipts):
                 raise ValueError("business receipt count mismatch")
-            if pending is not None:
+            if pending is not None or profile is not None:
                 outbox = clock()
             db.executemany("INSERT INTO decision_outbox VALUES(?,?,?,?,?,?)", receipts)
-            if pending is not None:
+            if self.receipt_fence is not None:
+                from .p4_receipt_pipeline import record
+                if replays:
+                    raise ValueError("receipt pipeline requires new continuous input")
+                candidate = record(self, db, lease.epoch, previous + 1, receipts)
+                gate_start = clock()
+                self.receipt_fence.wait()
+                gate_end = clock()
+            if pending is not None or profile is not None:
                 committing = clock()
+        if profile is not None:
+            profile.update(rows=added, begin_requested=self.journal.begin_requested,
+                           begin_returned=self.journal.begin_returned, journal_start=writing, outbox_start=outbox,
+                           outbox_end=committing, commit_requested=self.journal.commit_requested,
+                           commit_returned=self.journal.commit_returned)
+            self.last_group = profile
         if pending is not None:
             finished = clock()
             self.last_profile = (self.journal.begin_ms, (finished - writing) * 1000,
@@ -243,6 +297,12 @@ class DecisionLedger(PreviewResultService):
             pending.changes += 3 * added + int(added > 0)
             self.manifest = pending
         self.cursor = cursor
+        if self.receipt_fence is not None:
+            self.receipt_fence.pending = candidate.txid
+            self.last_commit = candidate, dict(
+                begin_requested=self.journal.begin_requested, begin_returned=self.journal.begin_returned,
+                gate_start=gate_start, gate_end=gate_end, commit_requested=self.journal.commit_requested,
+                commit_returned=self.journal.commit_returned, fixed=clock())
         return added
 
     def _snapshot_binding(self, db, epoch, digest, count):
@@ -268,7 +328,7 @@ class DecisionLedger(PreviewResultService):
 
     def open_snapshot(self, owner, epoch, digest, count, *, now_ms=None):
         """Pin this connection before the trusted driver opens its authoritative WAL read."""
-        if (self.manifest is not None or self._snapshot is not None
+        if (self.manifest is not None or self.writer_group or self._snapshot is not None
                 or type(count) is not int or count != len(self.plan) or count < 1 or not _hex(digest)):
             raise ValueError("invalid snapshot boundary")
         with self._writer(owner, epoch, now_ms) as (db, _, sealed, _):
@@ -373,4 +433,11 @@ class DecisionReader(PreviewResultService):
                 items.append(dict(kind=kind, run_id=self.run, contract=self.contract, source_seq=row["seq"],
                                   seq=row["seq"], payload=row, event_id=proof[1], commit_epoch=proof[2],
                                   receipt=proof[-1].hex()))
+            if getattr(self, "receipts", None) is not None:
+                from .p4_receipt_pipeline import transaction_ids
+                groups = transaction_ids(db, self.run, self.contract, after, after + size)
+                for item, (seq, term, txid) in zip(items, groups, strict=True):
+                    if (item["seq"], item["commit_epoch"]) != (seq, term):
+                        raise ValueError("invalid recovered transaction")
+                    item["transaction_id"] = txid
             return ResultPage(items, after + size, after + size == total), bool(sealed)

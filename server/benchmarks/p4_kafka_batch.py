@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from math import isfinite
+from time import perf_counter as clock, time_ns
 
 from .asset_ticks import partition_for
 from .preview_stream import _encode
@@ -32,9 +33,21 @@ def _prepare(client, quotes, first, targets):
     return records
 
 
-async def _enqueue(client, records, pending):
-    for _, p, _, key, raw in records:
+async def _enqueue(client, records, pending, trace=None):
+    samples = getattr(client, "source_samples", None)
+    for seq, p, _, key, raw in records:
+        row = samples[seq - 1] if samples is not None and seq <= 2048 else None
+        if row is not None:
+            row["producer_wall_ns"] = time_ns()
+        if trace is not None:
+            started = clock()
         pending.append(await client.producer.send(client.topics["in"], raw, key=key, partition=p))
+        if trace is not None:
+            trace.track(started, pending[-1])
+        if row is not None:
+            row["enqueued_wall_ns"] = time_ns()
+            # Keep per-record completion separate from publishing the whole ACK group.
+            pending[-1].add_done_callback(lambda _, row=row: row.update(ack_wall_ns=time_ns()))
 
 
 def _publish(client, records, receipts):
@@ -67,7 +80,7 @@ def _claim(client, timeout_s):
     client._batch_state = "in progress"
 
 
-async def send_batch(client, quotes: list[dict], *, timeout_s: float = 30.0) -> None:
+async def send_batch(client, quotes: list[dict], *, timeout_s: float = 30.0, speculate=None) -> None:
     """Publish metadata only after all received quotes have valid broker ACKs.
 
     The caller owns ingress exclusively. This is not a Kafka transaction: an
@@ -77,22 +90,37 @@ async def send_batch(client, quotes: list[dict], *, timeout_s: float = 30.0) -> 
     if not isinstance(quotes, list) or not 1 <= len(quotes) <= MAX_BATCH:
         raise ValueError("expected 1..32 received quotes")
     _claim(client, timeout_s)
-    pending = []
     try:
         records = _prepare(client, quotes, len(client.positions) + 1, client.targets)
+        await _deliver(client, records, timeout_s, speculate=speculate)
+    except BaseException:
+        client._batch_state = "failed"
+        raise
+    client._batch_state = None
+
+
+async def _deliver(client, records, timeout_s, *, speculate=None, trace=None):
+    """One claimed producer. Only publish after the entire prepared group has ACKed."""
+    pending = []
+    try:
         async with asyncio.timeout(timeout_s):
+            if speculate is not None:
+                # The model receives the very same immutable Kafka buffers.
+                # Bounded model admission can backpressure the next produce.
+                await speculate(tuple(records))
             # Await admission in source order, not delivery. The existing
             # idempotent producer keeps its acks=all and per-partition FIFO.
-            await _enqueue(client, records, pending)
+            await _enqueue(client, records, pending, trace)
             receipts = await asyncio.gather(*pending)
+            if trace is not None:
+                # gather can return eagerly for already completed futures.
+                await trace.complete.wait()
         _publish(client, records, receipts)
     except BaseException as exc:
-        client._batch_state = "failed"
         _discard(pending)
         if isinstance(exc, asyncio.CancelledError) and not asyncio.current_task().cancelling():
             raise RuntimeError("broker receipt cancelled") from exc
         raise
-    client._batch_state = None
 
 
 async def send_pipeline(client, batches, acknowledge, depth: int, *, timeout_s: float = 30.0) -> int:

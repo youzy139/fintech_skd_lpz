@@ -1,6 +1,7 @@
 package org.apache.flink.connector.kafka.source;
 
 import com.marketlens.flink.CommitProbe;
+import com.marketlens.flink.SourceTrace;
 import org.apache.flink.api.common.serialization.DeserializationSchema;
 import org.apache.flink.api.connector.source.SourceReader;
 import org.apache.flink.api.connector.source.SourceReaderContext;
@@ -52,9 +53,18 @@ public final class MarketLensCommitSource<T> extends KafkaSource<T> {
         });
         var metrics = new KafkaSourceReaderMetrics(context.metricGroup());
         var queue = new FutureCompletingBlockingQueue<RecordsWithSplitIds<ConsumerRecord<byte[], byte[]>>>();
-        var manager = new CommitProbe(queue, properties(this), context, metrics, run, wake);
-        return new KafkaSourceReader<T>(queue, manager, new KafkaRecordEmitter<>(decoder),
+        var trace = SourceTrace.enabled()
+                ? new SourceTrace.Reader<>(decoder, run, context.getIndexOfSubtask()) : null;
+        var manager = new CommitProbe(queue, properties(this), context, metrics, run, wake, trace);
+        return new KafkaSourceReader<T>(queue, manager, trace == null ? new KafkaRecordEmitter<>(decoder) : trace,
                 getConfiguration(), context, metrics) {
+            @Override
+            public void close() throws Exception {
+                try (trace) {
+                    super.close();
+                }
+            }
+
             @Override
             public void notifyCheckpointComplete(long checkpoint) throws Exception {
                 manager.checkpoint(checkpoint);

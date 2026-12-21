@@ -108,6 +108,9 @@ public final class PartitionedIncrementalJob {
                 .setProperty("isolation.level", "read_committed")
                 .build();
         String mode = params.get("sourceCommit", "stock");
+        if (SourceTrace.enabled() && mode.equals("stock")) {
+            throw new IllegalArgumentException("Source trace requires the isolated trace or wake reader");
+        }
         if (!mode.equals("stock")) {
             source = new MarketLensCommitSource<>(source, decoder, run, mode.equals("wake"));
         }
@@ -115,17 +118,22 @@ public final class PartitionedIncrementalJob {
                 .withTimestampAssigner((item, timestamp) -> item.timestamp)
                 .withIdleness(Duration.ofSeconds(30));
         // Each Kafka split gets its own time progression. Idle splits never stand in for explicit seals.
+        boolean trace = "1".equals(System.getenv("MARKETLENS_PREVIEW_TRACE"));
         var results = env.fromSource(source, watermarks, "Partitioned incremental source")
                 .setParallelism(params.getInt("parallelism", 1)).uid("inc-partitioned-source-v1")
-                .global().flatMap(new Cursor(run, count)).setParallelism(1)
+                .global().flatMap(new Cursor(run, count, trace)).setParallelism(1)
                 .name("partitioned-incremental-aggregate").uid("inc-partitioned-v1");
-        results.sinkTo(KafkaSink.<String>builder()
+        var preview = KafkaSink.<String>builder()
                 .setBootstrapServers(brokers)
                 .setRecordSerializer(DailyWindowJob.daySerializer(params.getRequired("previewTopic")))
                 .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
                 .setProperty("enable.idempotence", "true")
-                .setProperty("acks", "all")
-                .build()).uid("inc-partitioned-preview-v1");
+                .setProperty("acks", "all");
+        if (trace) {
+            preview.setProperty("interceptor.classes", PreviewTrace.class.getName())
+                    .setProperty(PreviewTrace.RUN_CONFIG, run);
+        }
+        results.sinkTo(preview.build()).uid("inc-partitioned-preview-v1");
         results.sinkTo(KafkaSink.<String>builder()
                 .setBootstrapServers(brokers)
                 .setRecordSerializer(DailyWindowJob.daySerializer(params.getRequired("outputTopic")))
@@ -227,10 +235,12 @@ public final class PartitionedIncrementalJob {
         private transient ListState<Input> ledger;
         private transient PartitionedDay day;
         private transient Counter late, duplicates;
+        private final boolean trace;
 
-        Cursor(String run, int count) {
+        Cursor(String run, int count, boolean trace) {
             this.run = run;
             this.count = count;
+            this.trace = trace;
         }
 
         @Override
@@ -244,11 +254,27 @@ public final class PartitionedIncrementalJob {
         }
 
         @Override
-        public void open(OpenContext context) {
+        public void open(OpenContext context) throws IOException {
+            // Restoring the input ledger above must never issue a second live timing.
+            if (trace) day.trace = new PreviewTrace.Ready(PreviewTrace.DIRECTORY, run);
+            if (SourceTrace.enabled()) day.sourceTrace = new SourceTrace.Operator(SourceTrace.DIRECTORY, run);
+            if ("1".equals(System.getenv("MARKETLENS_SOURCE_READY"))) {
+                // Fresh runs only. Every partition must have delivered its unique validated seed.
+                getRuntimeContext().getMetricGroup().gauge("partitionedSeedsReady", () -> day.liveSeeds);
+            }
             late = getRuntimeContext().getMetricGroup().counter("partitionedLate");
             duplicates = getRuntimeContext().getMetricGroup().counter("partitionedDuplicates");
             late.inc(day.late);
             duplicates.inc(day.duplicates);
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (day != null) {
+                try (var preview = day.trace; var source = day.sourceTrace) {
+                    // Close both diagnostics, even if flushing one fails.
+                }
+            }
         }
 
         @Override
@@ -292,6 +318,9 @@ public final class PartitionedIncrementalJob {
         private String date;
         private JsonNode latest;
         private long bytes, records, next = 1;
+        PreviewTrace.Ready trace;
+        SourceTrace.Operator sourceTrace;
+        volatile int liveSeeds;
         private int sealed;
         long duplicates, late;
 
@@ -303,6 +332,7 @@ public final class PartitionedIncrementalJob {
         }
 
         void accept(Input item, Collector<String> out) throws IOException {
+            long entered = sourceTrace != null && next <= SourceTrace.LIMIT ? PreviewTrace.wallNs() : 0;
             bytes += item.raw.length;
             if (++records > 1_000_000 || bytes > 256L * 1024 * 1024) {
                 throw new IllegalArgumentException("Single-day ledger limit");
@@ -328,17 +358,18 @@ public final class PartitionedIncrementalJob {
                     }
                     day.accept(event.toString(), false);
                 } else if (!Arrays.equals(seed, item.raw)) throw new IllegalArgumentException("Changed seed");
+                if (out != null) liveSeeds++;
                 return;
             }
             if (!date.equals(event.path("day").textValue())) throw new IllegalArgumentException("Changed day");
             switch (event.path("kind").asText("")) {
-                case "quote" -> quote(item, p, event, out);
+                case "quote" -> quote(item, p, event, out, entered);
                 case "seal" -> seal(item, p, event, out);
                 default -> throw new IllegalArgumentException("Invalid kind after seed");
             }
         }
 
-        private void quote(Input item, Partition p, ObjectNode event, Collector<String> out) throws IOException {
+        private void quote(Input item, Partition p, ObjectNode event, Collector<String> out, long entered) throws IOException {
             long seq = integer(event, "seq");
             if (seq <= 0 || seq > 1_000_000) throw new IllegalArgumentException("Invalid sequence");
             byte[] previous = seen.get(seq);
@@ -353,6 +384,9 @@ public final class PartitionedIncrementalJob {
                 return;
             }
             if (seq - next > 8192) throw new IllegalArgumentException("Reorder limit exceeded");
+            if (sourceTrace != null && seq <= SourceTrace.LIMIT) {
+                sourceTrace.arrival(seq, item.partition, item.offset, entered, next);
+            }
             seen.put(seq, item.raw);
             p.digest.update(item.raw);
             p.lastAccepted = item.offset;
@@ -368,9 +402,14 @@ public final class PartitionedIncrementalJob {
 
         private void emitOrdered(ObjectNode event, Input item, Collector<String> out) throws IOException {
             // Reuse the single-partition cache/validation, including history cutoff and revision checks.
+            var source = next <= SourceTrace.LIMIT ? sourceTrace : null;
+            if (source != null) source.ordered(next);
+            PreviewTrace.Completion clock = trace != null ? trace : source;
             JsonNode time = event.remove("event_time");
-            ObjectNode result = (ObjectNode) JSON.readTree(day.accept(event.toString(), true));
+            ObjectNode result = (ObjectNode) JSON.readTree(day.accept(event.toString(), true, clock));
+            if (source != null) source.completed(next, clock.wall);
             latest = result.get("features");
+            if (trace != null && out != null) trace.write(next, item.partition, item.offset);
             next++;
             if (out != null) {
                 result.set("event_time", time);
