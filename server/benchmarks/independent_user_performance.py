@@ -238,6 +238,10 @@ def main() -> None:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+            store.close()
+            from app.core.auth import store_for
+
+            store_for.cache_clear()
 
     groups = [measurement["new_connection_per_request"], measurement["keep_alive_per_user"]]
     successful = all(group["successful"] == group["requests"] for group in groups)
