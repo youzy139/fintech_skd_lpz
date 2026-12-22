@@ -1,7 +1,7 @@
 {
   "name": "market-regime-web",
   "private": true,
-  "version": "0.7.28",
+  "version": "0.8.0",
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev-preview.mjs",
