@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import http.client
+import select
+import socket
 import threading
 import weakref
+from time import monotonic
 from urllib.parse import urlsplit
 
 
@@ -30,15 +33,38 @@ class HeaderMap:
 class PooledHttpClient:
     """Thread-local persistent HTTP/1.1 connections with bounded timeouts."""
 
-    def __init__(self):
+    def __init__(self, max_idle_seconds: float = 2.0):
         self._local = threading.local()
+        self.max_idle_seconds = max_idle_seconds
+
+    @staticmethod
+    def _usable(connection) -> bool:
+        sock = getattr(connection, "sock", None)
+        if sock is None:
+            return False
+        try:
+            readable, _, _ = select.select([sock], [], [], 0)
+            if readable:
+                return False
+        except (OSError, ValueError):
+            return False
+        return True
 
     def _connection(self, parsed, timeout):
         key = (parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
         connections = getattr(self._local, "connections", None)
         if connections is None:
             connections = self._local.connections = {}
+        last_used = getattr(self._local, "last_used", None)
+        if last_used is None:
+            last_used = self._local.last_used = {}
         connection = connections.get(key)
+        if connection is not None:
+            stale = monotonic() - last_used.get(key, 0.0) > self.max_idle_seconds
+            if stale or not self._usable(connection):
+                connection.close()
+                connections.pop(key, None)
+                connection = None
         if connection is None:
             if parsed.scheme == "https":
                 connection = http.client.HTTPSConnection(key[1], key[2], timeout=timeout)
@@ -65,11 +91,21 @@ class PooledHttpClient:
                 if response.will_close:
                     connection.close()
                     connections.pop(key, None)
+                else:
+                    last_used = getattr(self._local, "last_used", None)
+                    if last_used is not None:
+                        last_used[key] = monotonic()
                 return result
             except (OSError, http.client.HTTPException):
                 connection.close()
                 connections.pop(key, None)
+                last_used = getattr(self._local, "last_used", None)
+                if last_used is not None:
+                    last_used.pop(key, None)
                 if attempt == 0 and method in {"GET", "HEAD"}:
+                    last_used = getattr(self._local, "last_used", None)
+                    if last_used is not None:
+                        last_used.pop(key, None)
                     _, connections, connection = self._connection(parsed, timeout)
                     continue
                 raise

@@ -1,6 +1,52 @@
 import asyncio
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from app.services.http_pool import AsyncPooledHttpClient
+from app.services.http_pool import AsyncPooledHttpClient, PooledHttpClient
+
+
+def test_pooled_http_client_replaces_closed_keepalive_before_mutation():
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        connections = 0
+
+        def do_PUT(self):
+            Handler.connections += 1
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            body = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/workspace"
+        client = PooledHttpClient(max_idle_seconds=30)
+        for attempt in range(2):
+            if attempt:
+                time.sleep(0.05)
+            status, headers, payload = client.request(
+                "PUT", url, headers={"Content-Type": "application/json"},
+                body=b'{"search":"probe"}', timeout=2)
+            assert status == 200
+            assert headers.get("Content-Type") == "application/json"
+            assert payload == b'{"ok":true}'
+        assert Handler.connections == 2
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_async_pooled_http_client_reuses_connection():
