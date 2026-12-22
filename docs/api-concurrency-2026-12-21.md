@@ -54,6 +54,14 @@
   - 客户端端到端：keep-alive p50 135.7→141.1/149.0 ms、p95 208.9→240.4/251.1 ms；两轮波动明显，未达标，仍保留为缺口。
 - 另测试了短期签名“主体断言”替代下游重复 SQLite 鉴权：两轮正式路径 keep-alive p95 约 274.7/293.9 ms，无稳定收益，已撤销该实验，不进入代码。原始逐跳/实验报告：`server/data/benchmarks/formal-api-hop*.json`。
 
+## v0.7.28 入口计时、Nginx keepalive、纯 ASGI 与多 worker（2026-12-22）
+
+- 逐跳确认主缺口为 Nginx 到 backend ASGI 入口之间及后端并发排队；Nginx→backend connect p50/p95 约 0/0–1 ms，Nginx 收到后端响应头到客户端约 1–5 ms。
+- `web/nginx.conf` 增加 `upstream marketlens_backend` keepalive 64 与 `Connection ""`；`X-Nginx-Timing` 增加 `now=$msec`，配合 ASGI 入口/响应头墙钟与 `asgi_to_middleware_ms`、`asgi_to_headers_ms` 分解客户端、Nginx、Uvicorn 入口、应用处理与回传耗时。
+- 生产服务请求中间件由 `BaseHTTPMiddleware` 改为纯 ASGI，减少每请求封装开销；新增 `httpx.AsyncClient` 异步代理可选路径，但同配置 A/B 中同步线程本地连接池在长连接 p95/吞吐上更好（约 44 ms/3,000 请求/s 对 88 ms/1,609 请求/s），默认保留 `sync`，异步实现保留 `PROXY_TRANSPORT=async`。
+- Compose 默认 backend/feature/alert worker 为 8/4/4、data 为 1，可分别通过 `BACKEND_WORKERS`、`FEATURE_WORKERS`、`ALERT_WORKERS`、`DATA_WORKERS` 覆盖；feature-service 多 worker 通过 Redis 领导锁只让一个 worker 消费热状态触发。
+- 最终默认配置两轮 101 用户正式路径（1,010 请求全部 200）：run1 新连接 p50/p95 30.7/69.5 ms、长连接 24.2/42.1 ms（3,158 请求/s）；run2 新连接 32.6/61.0 ms、长连接 23.7/112.6 ms（2,197 请求/s）。**长连接 p95 未稳定低于 50 ms，新连接 p95 两轮均高于 50 ms，目标仍未通过**。最优观测配置（backend 12/feature 4/alert 4/sync）长连接 p95 37.0 ms、新连接 61.1 ms，同样只部分达标。详见 `docs/releases/v0.7.28.md` 与 `server/data/benchmarks/formal-api-v0728*.json`。
+
 ## 结论与缺口
 
 - 并发用户数 >100 且无错误请求已验证；**API p95 <50ms 仍未达成**，不能把服务端局部路由 p95 或历史缓存命中结果替代客户端并发结论。

@@ -15,8 +15,9 @@ import multiprocessing as mp
 import os
 from pathlib import Path
 import secrets
+import socket
 import sys
-from time import perf_counter
+from time import perf_counter, time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -39,28 +40,41 @@ def _init_worker(barrier):
 def _worker(base_url, paths, tokens, rounds, timeout):
     barrier = _WORKER_BARRIER
     parsed = urlsplit(base_url)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    resolved = socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)[0][4][0]
+    ip_host = f"[{resolved}]" if ":" in resolved else resolved
+    ip_netloc = f"{ip_host}:{port}"
+    ip_base_url = parsed._replace(netloc=ip_netloc).geturl()
+    host_header = parsed.netloc
     assignments = [(tokens[index % len(tokens)], paths[(index % len(tokens) + index // len(tokens)) % len(paths)])
                    for index in range(len(tokens) * rounds)]
 
     def new_request(item):
         token, path = item
-        request = Request(base_url + path, headers={"Accept": "application/json", "Authorization": "Bearer " + token})
         started = perf_counter()
+        started_wall_ms = time() * 1000
+        headers_wall_ms = None
+        connect_ms = None
         timing = nginx = None
+        status = 0
+        connection = http.client.HTTPConnection(resolved, port, timeout=timeout)
         try:
-            with build_opener(ProxyHandler({})).open(request, timeout=timeout) as response:
-                status = response.status
-                timing = response.headers.get("X-MarketLens-Timing")
-                nginx = response.headers.get("X-Nginx-Timing")
-                response.read()
-        except HTTPError as error:
-            status = error.code
-            timing = error.headers.get("X-MarketLens-Timing")
-            nginx = error.headers.get("X-Nginx-Timing")
-            error.read()
-        except OSError:
+            connection.connect()
+            connect_ms = (perf_counter() - started) * 1000
+            connection.request("GET", path, headers={
+                "Accept": "application/json", "Host": host_header, "Authorization": "Bearer " + token})
+            response = connection.getresponse()
+            headers_wall_ms = time() * 1000
+            status = response.status
+            timing = response.getheader("X-MarketLens-Timing")
+            nginx = response.getheader("X-Nginx-Timing")
+            response.read()
+        except (OSError, http.client.HTTPException):
             status = 0
-        return (perf_counter() - started) * 1000, status, path, timing, nginx
+        finally:
+            connection.close()
+        return ((perf_counter() - started) * 1000, status, path, timing, nginx,
+                started_wall_ms, headers_wall_ms, connect_ms)
 
     barrier.wait(timeout=60)
     new_started = perf_counter()
@@ -71,17 +85,21 @@ def _worker(base_url, paths, tokens, rounds, timeout):
     keep_started = perf_counter()
 
     def per_user(user_index):
-        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
+        connection = http.client.HTTPConnection(resolved, port, timeout=timeout)
         rows = []
         try:
             for round_index in range(rounds):
                 path = paths[(user_index + round_index) % len(paths)]
                 begin = perf_counter()
+                started_wall_ms = time() * 1000
+                headers_wall_ms = None
                 timing = nginx = None
                 try:
                     connection.request("GET", path, headers={
-                        "Accept": "application/json", "Authorization": "Bearer " + tokens[user_index]})
+                        "Accept": "application/json", "Host": host_header,
+                        "Authorization": "Bearer " + tokens[user_index]})
                     response = connection.getresponse()
+                    headers_wall_ms = time() * 1000
                     timing = response.getheader("X-MarketLens-Timing")
                     nginx = response.getheader("X-Nginx-Timing")
                     response.read()
@@ -89,8 +107,8 @@ def _worker(base_url, paths, tokens, rounds, timeout):
                 except (OSError, http.client.HTTPException):
                     status = 0
                     connection.close()
-                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
-                rows.append(((perf_counter() - begin) * 1000, status, path, timing, nginx))
+                    connection = http.client.HTTPConnection(resolved, port, timeout=timeout)
+                rows.append(((perf_counter() - begin) * 1000, status, path, timing, nginx, started_wall_ms, headers_wall_ms))
         finally:
             connection.close()
         return rows
@@ -109,13 +127,18 @@ def _rows_summary(rows, elapsed):
     for path in sorted({row[2] for row in rows}):
         selected = [row for row in rows if row[2] == path]
         result["scenarios"][path] = summarize([row[0] for row in selected], [row[1] for row in selected])
+        result["scenarios"][path]["hop_timing"] = _hop_summary(selected)
     return result
 
 
 def _hop_summary(rows):
     spans: dict[str, dict[str, list[float]]] = {}
     nginx: dict[str, list[float]] = {}
+    derived: dict[str, list[float]] = {}
     for row in rows:
+        own_asgi_ms = None
+        own_entry_epoch_ms = None
+        own_headers_epoch_ms = None
         if len(row) > 3 and row[3]:
             try:
                 parsed = json.loads(row[3])
@@ -125,10 +148,21 @@ def _hop_summary(rows):
                 if not isinstance(span, dict):
                     continue
                 service = str(span.get("service", "unknown"))
-                for field in ("total_ms", "auth_ms", "governance_ms", "handler_ms"):
+                for field in ("total_ms", "auth_ms", "governance_ms", "handler_ms", "proxy_ms",
+                              "asgi_to_middleware_ms", "asgi_to_headers_ms", "asgi_output_overhead_ms",
+                              "asgi_entered_unix_ms", "asgi_headers_unix_ms"):
                     value = span.get(field)
                     if isinstance(value, (int, float)):
-                        spans.setdefault(service, {}).setdefault(field, []).append(float(value))
+                        if field not in ("asgi_entered_unix_ms", "asgi_headers_unix_ms"):
+                            spans.setdefault(service, {}).setdefault(field, []).append(float(value))
+                        if span.get("service") == "marketlens-api":
+                            if field == "asgi_to_headers_ms":
+                                own_asgi_ms = float(value)
+                            elif field == "asgi_entered_unix_ms":
+                                own_entry_epoch_ms = float(value)
+                            elif field == "asgi_headers_unix_ms":
+                                own_headers_epoch_ms = float(value)
+        nginx_values: dict[str, float] = {}
         if len(row) > 4 and row[4]:
             for part in row[4].split(";"):
                 if "=" not in part:
@@ -136,7 +170,44 @@ def _hop_summary(rows):
                 key, value = part.split("=", 1)
                 values = [float(item) * 1000 for item in value.split(",") if item not in {"", "-"}]
                 if values:
-                    nginx.setdefault(key, []).append(values[-1])
+                    if key != "now":
+                        nginx.setdefault(key, []).append(values[-1])
+                    nginx_values[key] = values[-1]
+        client_ms = float(row[0])
+        started_wall_ms = float(row[5]) if len(row) > 5 and row[5] is not None else None
+        headers_wall_ms = float(row[6]) if len(row) > 6 and row[6] is not None else None
+        if len(row) > 7 and row[6] is not None and row[7] is not None:
+            derived.setdefault("client_connect_ms", []).append(float(row[7]))
+        if own_asgi_ms is not None:
+            derived.setdefault("client_minus_asgi_headers_ms", []).append(client_ms - own_asgi_ms)
+        if own_entry_epoch_ms is not None and started_wall_ms is not None:
+            derived.setdefault("client_request_to_backend_asgi_entry_ms", []).append(
+                own_entry_epoch_ms - started_wall_ms)
+        if own_headers_epoch_ms is not None and headers_wall_ms is not None:
+            derived.setdefault("backend_asgi_headers_to_client_headers_ms", []).append(
+                headers_wall_ms - own_headers_epoch_ms)
+        if nginx_values:
+            if "request" in nginx_values:
+                derived.setdefault("client_minus_nginx_request_ms", []).append(client_ms - nginx_values["request"])
+            if "request" in nginx_values and "upstream" in nginx_values:
+                derived.setdefault("nginx_request_minus_upstream_ms", []).append(
+                    nginx_values["request"] - nginx_values["upstream"])
+            if "header" in nginx_values and "connect" in nginx_values:
+                derived.setdefault("upstream_header_minus_connect_ms", []).append(
+                    nginx_values["header"] - nginx_values["connect"])
+            if own_asgi_ms is not None and "header" in nginx_values:
+                derived.setdefault("nginx_header_minus_asgi_headers_ms", []).append(
+                    nginx_values["header"] - own_asgi_ms)
+            if "now" in nginx_values and own_headers_epoch_ms is not None:
+                derived.setdefault("backend_asgi_headers_to_nginx_now_ms", []).append(
+                    nginx_values["now"] - own_headers_epoch_ms)
+            if "now" in nginx_values and headers_wall_ms is not None:
+                derived.setdefault("nginx_now_to_client_headers_ms", []).append(
+                    headers_wall_ms - nginx_values["now"])
+            if "now" in nginx_values and "request" in nginx_values:
+                derived.setdefault("client_headers_to_nginx_request_start_ms", []).append(
+                    headers_wall_ms - (nginx_values["now"] - nginx_values["request"])
+                    if headers_wall_ms is not None else 0.0)
 
     def summarize_values(values):
         if not values:
@@ -149,6 +220,7 @@ def _hop_summary(rows):
         "services": {service: {field: summarize_values(values) for field, values in fields.items()}
                      for service, fields in spans.items()},
         "nginx": {key: summarize_values(values) for key, values in nginx.items()},
+        "derived": {key: summarize_values(values) for key, values in derived.items()},
     }
 
 
@@ -213,7 +285,8 @@ def main() -> None:
         parser.error("provide --auth-database or --tokens-file")
     paths = list(SCENARIOS.values())
     if args.warmup:
-        execute_mixed(args.base_url, paths, tokens, 1, args.timeout)
+        execute_mixed(args.base_url, paths, tokens, args.warmup, args.timeout)
+        execute_persistent(args.base_url, paths, tokens, args.warmup, args.timeout)
     if args.client_processes > 1:
         new_connections, persistent = run_multiprocess(
             args.base_url, paths, tokens, args.rounds, args.timeout, args.client_processes)

@@ -12,7 +12,7 @@ from app.api.data import router as data_router
 from app.core.config import configure_thread_pool_from_env, load_config, prewarm_worker_threads
 from app.core.auth import install_auth
 from app.core.governance import install_governance
-from app.core.observability import RequestMetrics, build_request_middleware, install_error_handlers
+from app.core.observability import RequestMetrics, install_asgi_timing, install_error_handlers, install_request_middleware
 from app.services.data_catalog import DataCatalogService
 
 
@@ -35,7 +35,8 @@ def create_data_app(service: DataCatalogService | None = None) -> FastAPI:
     install_auth(app, config.cors_origins)
     app.state.metrics = RequestMetrics()
     requests: dict[str, deque[float]] = defaultdict(deque)
-    app.middleware("http")(build_request_middleware(app.state.metrics, requests, service_name="marketlens-data"))
+    install_request_middleware(app, app.state.metrics, requests, service_name="marketlens-data")
+    install_asgi_timing(app, "marketlens-data")
     install_error_handlers(app)
     app.include_router(data_router)
 

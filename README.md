@@ -2,6 +2,8 @@
 
 **新成员接手请先读 [2026-12-21 项目交接快照](docs/handoff-2026-12-21.md)**，其中列出当前 Git 基线、未提交实验、启动入口、性能缺口、证据包和任务顺序。本文其余较早段落中的“当前”按各自日期理解。
 
+[v0.7.28 正式链路入口计时与多 worker 优化](docs/releases/v0.7.28.md)补齐 ASGI 入口/响应头墙钟、Nginx upstream keepalive 与 timing 分解，改用纯 ASGI 请求中间件，并复测 backend/feature/alert 多 worker 与异步/同步代理；默认配置 101 用户长连接 p95 一轮 42.1 ms、另一轮 112.6 ms，新连接 p95 61–70 ms，**API p95 <50 ms 仍未稳定达标**；完整数字、口径变化与未保留实验见发布记录和 [API 并发专项](docs/api-concurrency-2026-12-21.md)。
+
 [v0.7.24 热链路多日与默认服务集成](docs/releases/v0.7.24.md)将热特征、状态触发、walk-forward 状态、确定性预警与异步 SQLite/Outbox 接入 feature-service 默认服务，并支持连续多日 seed 切换；新增 `GET /api/hot-state/decisions`。默认栈真实 Redis 触发验证通过，三轮多日链路结果与限制见 [热链路专项](docs/hot-state-chain.md)；API p95 <50 ms 仍是未关闭缺口。
 
 [v0.7.23 FEATURE_VISIBLE 热特征测试基线](docs/releases/v0.7.23.md)新增隔离的 [Flink 增量特征到 Redis 可读基准](docs/feature-visible.md)：8 路合成 39 资产实测稳态峰值 **104,003.8 条/s**（20 秒窗口，积压 493→487），低负载延迟轮 40,000 条/s 稳态 p95 **6.92 ms**；同口径 A/B 相对单条 Redis 写入稳态提升 **170.1%（2.70×）**。吞吐与延迟按赛方答复分开测试，未证明在 104,000 条/s 下同时满足 p95 <100 ms；该口径不含模型、预警与业务持久化，正式回放和 P4 严格链路不变。

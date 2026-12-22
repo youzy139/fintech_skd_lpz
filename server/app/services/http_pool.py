@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import http.client
 import threading
+import weakref
 from urllib.parse import urlsplit
 
 
@@ -72,3 +74,56 @@ class PooledHttpClient:
                     continue
                 raise
         raise OSError("pooled HTTP request failed")
+
+
+class AsyncPooledHttpClient:
+    """Event-loop local async HTTP/1.1 connection pool; no thread-pool hop per proxy call."""
+
+    def __init__(self, max_connections: int = 256, max_keepalive_connections: int = 128,
+                 keepalive_expiry: float = 30.0):
+        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, object]" = weakref.WeakKeyDictionary()
+        self._lock = threading.Lock()
+        self._limits = (max_connections, max_keepalive_connections, keepalive_expiry)
+
+    def _client(self):
+        import httpx
+
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            client = self._clients.get(loop)
+            if client is None:
+                max_connections, max_keepalive, expiry = self._limits
+                client = httpx.AsyncClient(
+                    limits=httpx.Limits(
+                        max_connections=max_connections,
+                        max_keepalive_connections=max_keepalive,
+                        keepalive_expiry=expiry,
+                    ),
+                    timeout=None,
+                    trust_env=False,
+                    follow_redirects=False,
+                    http2=False,
+                )
+                self._clients[loop] = client
+            return client
+
+    async def request(self, method: str, url: str, headers: dict[str, str] | None = None,
+                      body: bytes | None = None, timeout: float = 10.0):
+        import httpx
+
+        client = self._client()
+        try:
+            response = await client.request(
+                method, url, headers=headers or {}, content=body, timeout=timeout)
+        except httpx.TimeoutException as error:
+            raise TimeoutError("async HTTP request timed out") from error
+        except (httpx.HTTPError, OSError) as error:
+            raise OSError("async HTTP request failed") from error
+        return response.status_code, HeaderMap(response.headers.items()), response.content
+
+    async def aclose(self) -> None:
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            client = self._clients.pop(loop, None)
+        if client is not None:
+            await client.aclose()
