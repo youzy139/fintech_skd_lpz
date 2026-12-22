@@ -50,7 +50,7 @@ x-application: &application
     dockerfile: server/Dockerfile
     args:
       PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
-  image: marketlens-backend:0.7.26
+  image: marketlens-backend:0.8.0
   environment: *app-environment
   volumes:
     - ./deploy/config/container.json:/run/marketlens/config.json:ro
@@ -167,7 +167,7 @@ services:
 
   data-service:
     <<: *application
-    command: ["python", "-m", "uvicorn", "app.data_service:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["python", "-m", "uvicorn", "app.data_service:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${DATA_WORKERS:-1}"]
     depends_on:
       bootstrap: {condition: service_completed_successfully}
       clickhouse: {condition: service_healthy}
@@ -182,13 +182,14 @@ services:
 
   feature-service:
     <<: *application
-    command: ["python", "-m", "uvicorn", "app.feature_service:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["python", "-m", "uvicorn", "app.feature_service:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${FEATURE_WORKERS:-4}"]
     environment:
       <<: *app-environment
       AUTH_SERVICE_NAME: feature
       DATA_SERVICE_URL: http://data-service:8000
       DATA_SERVICE_TIMEOUT_SECONDS: "5"
       HOT_STATE_ENABLED: "true"
+      HOT_STATE_LEADER_ELECTION: "true"
       HOT_STATE_TRIGGER_PATTERN: "marketlens:feature-visible:*:state-triggers"
     depends_on:
       bootstrap: {condition: service_completed_successfully}
@@ -204,7 +205,7 @@ services:
 
   alert-service:
     <<: *application
-    command: ["python", "-m", "uvicorn", "app.alert_service:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["python", "-m", "uvicorn", "app.alert_service:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${ALERT_WORKERS:-4}"]
     environment:
       <<: *app-environment
       AUTH_SERVICE_NAME: alert
@@ -224,6 +225,7 @@ services:
 
   backend:
     <<: *application
+    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${BACKEND_WORKERS:-8}"]
     environment:
       <<: *app-environment
       AUTH_SERVICE_NAME: backend
@@ -233,6 +235,7 @@ services:
       FEATURE_SERVICE_TIMEOUT_SECONDS: "10"
       ALERT_SERVICE_URL: http://alert-service:8000
       ALERT_SERVICE_TIMEOUT_SECONDS: "5"
+      PROXY_TRANSPORT: ${PROXY_TRANSPORT:-sync}
     ports:
       - "8000:8000"
     depends_on:
@@ -256,7 +259,7 @@ services:
     build:
       context: .
       dockerfile: web/Dockerfile
-    image: marketlens-frontend:0.7.26
+    image: marketlens-frontend:0.8.0
     ports:
       - "5173:8080"
     depends_on:

@@ -12,7 +12,7 @@ from app.api.contracts import RuleRequest
 from app.core.config import configure_thread_pool_from_env, load_config, prewarm_worker_threads
 from app.core.auth import auth_enabled, auth_store, has_full_scope, install_auth
 from app.core.governance import install_governance
-from app.core.observability import RequestMetrics, build_request_middleware, error_response, install_error_handlers
+from app.core.observability import RequestMetrics, error_response, install_asgi_timing, install_error_handlers, install_request_middleware
 from app.services.alert import AlertService
 from app.services.remote_feature import FeatureServiceError
 
@@ -48,7 +48,8 @@ def create_alert_app(service: AlertService | None = None, initialize: bool = Tru
     install_auth(app, config.cors_origins)
     app.state.metrics = RequestMetrics()
     requests: dict[str, deque[float]] = defaultdict(deque)
-    app.middleware("http")(build_request_middleware(app.state.metrics, requests, service_name="marketlens-alert"))
+    install_request_middleware(app, app.state.metrics, requests, service_name="marketlens-alert")
+    install_asgi_timing(app, "marketlens-alert")
     install_error_handlers(app)
 
     @app.exception_handler(FeatureServiceError)

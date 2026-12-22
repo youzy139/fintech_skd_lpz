@@ -2,6 +2,10 @@
 
 **项目交接先读 [2026-12-21 当前交接快照](docs/handoff-2026-12-21.md)。**该快照区分已发布基线、脏工作区、独立实验和最新证据；本文其余较早段落中的“当前”按各自日期理解。
 
+[v0.8.0 测试版基线](docs/releases/v0.8.0.md)将 v0.7.27 正式路径逐跳/连接池与 v0.7.28 入口计时、Nginx keepalive、纯 ASGI 中间件、多 worker、热状态 Redis 领导锁、连接新鲜度修复及 `parse5` 安全覆盖合并为测试版基线；相对 v0.7.26 默认长连接 p95 42.1/112.6 ms（最优 37.0 ms）、吞吐 3,158/2,197 请求/s（最优 3,600），新连接 p95 61–70 ms（客户端口径已变更，旧报告不直接混比）。API p95 <50 ms 双模式仍未稳定通过，不得宣称 v1.0.0 或正式提交完成。
+
+[v0.7.28 正式链路逐跳与多 worker 基线](docs/releases/v0.7.28.md)在正式 Nginx 多服务路径增加 ASGI 入口/响应头计时、Nginx upstream keepalive 与纯 ASGI 请求中间件，并评估 backend/feature/alert 多 worker、热状态 Redis 领导锁及同步/异步代理；默认 101 用户基准长连接 p95 不稳定（42.1/112.6 ms）、新连接 61–70 ms，**API p95 <50 ms 仍未通过**，不得将单轮达标外推为稳定达标。旧版新连接报告使用不同客户端脚本口径，不与 v0.7.28 混比。
+
 [v0.7.24 测试基线](docs/releases/v0.7.24.md)将热特征、状态触发、walk-forward 状态、确定性预警与异步 SQLite/Outbox 接入 feature-service 默认服务，并支持连续多日 seed 切换；`GET /api/hot-state/decisions` 提供只读决策，默认 feature-service 通过 `HOT_STATE_ENABLED=true` 启动消费者。多日合成 3 日结果与默认栈真实 Redis 触发持久化验证见 [热链路专项](docs/hot-state-chain.md)。API p95 <50 ms、真实标注、正式故障/容量复验仍未关闭，不据此关闭 P4 或 v1.0.0。
 
 [v0.7.23 测试基线](docs/releases/v0.7.23.md)新增隔离的 [FEATURE_VISIBLE 热特征链路与容量基准](docs/feature-visible.md)，只在 `compose.feature-visible.yaml` 和无宿主端口的全新项目/新卷运行。稳定口径以 Kafka 进入至 Redis 可读为准，不含模型、预警、持久化、审计和 FINAL；不得与 COMMITTED/FINAL 混用或据此关闭 P4。2026-12-21 最终四轮：100k 计划单条对照稳态 37,018.9 条/s、批次 256 稳态 99,998.4 条/s（2.70×）；104k 计划轮稳态 104,003.8 条/s、积压 493→487；40k 延迟轮稳态 p95 6.92 ms；100k 计划轮稳态 p95 97.26 ms（整轮 116.34 ms），但未证明 104k 下同时 <100 ms。隔离栈 TaskManager 配置 16 槽、2 GiB 进程内存、512 MiB Metaspace；16 路首轮 Metaspace OOM 已留档，正式回放和默认链路不变。

@@ -26,7 +26,7 @@ from app.api.system import router as system_router
 from app.core.config import configure_thread_pool_from_env, load_config, prewarm_worker_threads
 from app.core.auth import auth_enabled, has_full_scope, install_auth, require_domain
 from app.core.governance import install_governance
-from app.core.observability import RequestMetrics, build_request_middleware, current_request_id, error_response, install_error_handlers
+from app.core.observability import RequestMetrics, current_request_id, error_response, install_asgi_timing, install_error_handlers, install_request_middleware
 from app.core.serialization import json_compatible
 from app.services.alert_proxy import forward_alert_request
 from app.services.feature_proxy import forward_feature_request, forward_feature_websocket
@@ -147,6 +147,15 @@ def create_app(service: Any | None = None, initialize: bool = True, replay_store
                 await asyncio.gather(retention_worker, return_exceptions=True)
             if app.state.replays is not None:
                 await app.state.replays.close()
+            if remote_mode:
+                from app.services.alert_proxy import close_alert_proxy
+                from app.services.feature_proxy import close_feature_proxy
+
+                try:
+                    await close_feature_proxy()
+                    await close_alert_proxy()
+                except RuntimeError:
+                    pass
             if service is None:
                 app.state.service.close()
                 if app.state.alert_service is not None:
@@ -158,7 +167,8 @@ def create_app(service: Any | None = None, initialize: bool = True, replay_store
     app.add_middleware(CORSMiddleware, allow_origins=config.cors_origins, allow_methods=["*"], allow_headers=["*"])
     app.state.metrics = RequestMetrics()
     requests: dict[str, deque[float]] = defaultdict(deque)
-    app.middleware("http")(build_request_middleware(app.state.metrics, requests, service_name=service_name))
+    install_request_middleware(app, app.state.metrics, requests, service_name=service_name)
+    install_asgi_timing(app, service_name)
     install_error_handlers(app)
 
     @app.exception_handler(ReplayCapacityError)

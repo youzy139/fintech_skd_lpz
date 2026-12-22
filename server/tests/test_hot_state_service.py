@@ -54,6 +54,53 @@ def test_hot_state_engine_uses_formal_history_and_deduplicates():
     assert len(engine.features) == length + 1
 
 
+def test_hot_state_leader_lock_allows_one_worker_and_releases_token(tmp_path):
+    class FakeLeaderRedis:
+        def __init__(self):
+            self.values = {}
+            self.published = []
+
+        def publish(self, channel, raw):
+            self.published.append((channel, raw))
+
+        def set(self, key, value, nx=False, px=None):
+            if nx and key in self.values:
+                return False
+            self.values[key] = value
+            return True
+
+        def eval(self, script, numkeys, key, token, *args):
+            if "pexpire" in script:
+                return int(self.values.get(key) == token)
+            if "del" in script:
+                if self.values.get(key) == token:
+                    del self.values[key]
+                    return 1
+                return 0
+            return 0
+
+        def close(self):
+            pass
+
+    fake = FakeLeaderRedis()
+    first_engine, _ = _engine_and_trigger()
+    second_engine, _ = _engine_and_trigger()
+    first = HotStateRuntime(None, engine=first_engine, store=DecisionStore(tmp_path / "a.sqlite"), redis_client=fake)
+    second = HotStateRuntime(None, engine=second_engine, store=DecisionStore(tmp_path / "b.sqlite"), redis_client=fake)
+    try:
+        first.leader_election = second.leader_election = True
+        assert first._acquire_leadership() is True
+        assert second._acquire_leadership() is False
+        assert first._renew_leadership() is True
+        first._release_leadership()
+        assert second._acquire_leadership() is True
+    finally:
+        first.leader_election = False
+        second.leader_election = False
+        first.close()
+        second.close()
+
+
 def test_hot_state_runtime_publishes_and_persists_only_one_outbox(tmp_path):
     class FakeRedis:
         def __init__(self):

@@ -1,7 +1,7 @@
 {
   "name": "market-regime-web",
   "private": true,
-  "version": "0.7.26",
+  "version": "0.8.0",
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev-preview.mjs",
@@ -28,5 +28,8 @@
     "typescript": "5.7.3",
     "vite": "6.4.6",
     "vitest": "4.1.12"
+  },
+  "overrides": {
+    "parse5": "8.1.1"
   }
 }

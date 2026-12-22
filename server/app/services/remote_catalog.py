@@ -8,6 +8,7 @@ from urllib.request import Request, urlopen
 
 from app.core.observability import current_request_id
 from app.core.auth import outgoing_auth_headers
+from app.services.http_pool import PooledHttpClient
 
 
 class DataServiceError(RuntimeError):
@@ -15,7 +16,7 @@ class DataServiceError(RuntimeError):
 
 
 class RemoteCatalogClient:
-    def __init__(self, base_url: str, timeout_seconds: float = 5, opener: Callable[..., Any] = urlopen):
+    def __init__(self, base_url: str, timeout_seconds: float = 5, opener: Callable[..., Any] | None = None):
         parsed = urlsplit(base_url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("DATA_SERVICE_URL 必须是有效的 HTTP 地址")
@@ -24,11 +25,31 @@ class RemoteCatalogClient:
         if self.timeout_seconds <= 0:
             raise ValueError("数据服务超时必须大于 0 秒")
         self.opener = opener
+        self._pool = PooledHttpClient() if opener is None else None
 
     def _get(self, path: str, parameters: dict[str, Any] | None = None, *, allow_not_found: bool = False) -> Any:
         query = urlencode([(key, value) for key, values in (parameters or {}).items() for value in (values if isinstance(values, list) else [values]) if value is not None], doseq=True)
         url = f"{self.base_url}{path}" + (f"?{query}" if query else "")
-        request = Request(url, headers={"Accept": "application/json", "X-Request-ID": current_request_id(), **outgoing_auth_headers()})
+        headers = {"Accept": "application/json", "X-Request-ID": current_request_id(), **outgoing_auth_headers()}
+        if self._pool is not None:
+            try:
+                status, response_headers, payload = self._pool.request("GET", url, headers=headers, timeout=self.timeout_seconds)
+                if status == 404 and allow_not_found:
+                    return None
+                if status >= 400:
+                    raise DataServiceError("数据服务暂时不可用")
+                result = json.loads(payload.decode("utf-8"))
+                from app.core.observability import record_upstream_timing
+
+                timing = response_headers.get("X-MarketLens-Timing")
+                if timing:
+                    record_upstream_timing(current_request_id(), timing)
+                return result
+            except DataServiceError:
+                raise
+            except (TimeoutError, json.JSONDecodeError, UnicodeDecodeError, OSError, ValueError) as error:
+                raise DataServiceError("数据服务暂时不可用") from error
+        request = Request(url, headers=headers)
         try:
             with self.opener(request, timeout=self.timeout_seconds) as response:
                 return json.loads(response.read().decode("utf-8"))

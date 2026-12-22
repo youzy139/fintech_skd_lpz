@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import queue
+import secrets
 import sqlite3
 import threading
 from time import monotonic
@@ -265,6 +266,28 @@ class HotStateRuntime:
         self._pubsub = None
         self._count = 0
         self._error: str | None = None
+        self.leader_election = os.getenv("HOT_STATE_LEADER_ELECTION", "false").lower() in {"1", "true"}
+        self.leader_key = os.getenv("HOT_STATE_LEADER_KEY", "marketlens:hot-state:leader")
+        self._leader_token = secrets.token_hex(16)
+        self._leader = not self.leader_election
+        self._leader_renewed = 0.0
+        self._leader_retry = 0.0
+
+    def _acquire_leadership(self) -> bool:
+        return bool(self.redis.set(self.leader_key, self._leader_token, nx=True, px=5000))
+
+    def _renew_leadership(self) -> bool:
+        script = ("if redis.call('get',KEYS[1])==ARGV[1] then "
+                  "return redis.call('pexpire',KEYS[1],ARGV[2]) else return 0 end")
+        return bool(self.redis.eval(script, 1, self.leader_key, self._leader_token, 5000))
+
+    def _release_leadership(self) -> None:
+        script = ("if redis.call('get',KEYS[1])==ARGV[1] then "
+                  "return redis.call('del',KEYS[1]) else return 0 end")
+        try:
+            self.redis.eval(script, 1, self.leader_key, self._leader_token)
+        except Exception:
+            pass
 
     def handle_trigger(self, raw: bytes | str) -> dict:
         if isinstance(raw, bytes):
@@ -286,10 +309,34 @@ class HotStateRuntime:
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
+                if self.leader_election and not self._leader:
+                    now = monotonic()
+                    if now < self._leader_retry:
+                        self._stop.wait(min(0.25, self._leader_retry - now))
+                        continue
+                    if self._acquire_leadership():
+                        self._leader = True
+                        self._leader_renewed = now
+                    else:
+                        self._leader_retry = now + 0.5
+                        self._stop.wait(0.5)
+                        continue
+                if self.leader_election and monotonic() - self._leader_renewed >= 1.0:
+                    if not self._renew_leadership():
+                        self._leader = False
+                        self._leader_retry = monotonic() + 0.2
+                        if self._pubsub is not None:
+                            try:
+                                self._pubsub.close()
+                            except Exception:
+                                pass
+                            self._pubsub = None
+                        continue
+                    self._leader_renewed = monotonic()
                 if self._pubsub is None:
                     self._pubsub = self.redis.pubsub(ignore_subscribe_messages=True)
                     self._pubsub.psubscribe(self.pattern)
-                message = self._pubsub.get_message(timeout=0.5)
+                message = self._pubsub.get_message(timeout=0.2 if self.leader_election else 0.5)
                 if message and message.get("type") == "pmessage":
                     self.handle_trigger(message["data"])
             except Exception as exc:
@@ -318,6 +365,8 @@ class HotStateRuntime:
                 self._pubsub.close()
             except Exception:
                 pass
+        if self.leader_election and self._leader:
+            self._release_leadership()
         try:
             self.redis.close()
         except Exception:
@@ -330,4 +379,5 @@ class HotStateRuntime:
 
     def status(self) -> dict:
         return {"enabled": True, "pattern": self.pattern, "handled": self._count,
-                "error": self._error}
+                "error": self._error, "leader": self._leader,
+                "leader_election": self.leader_election}
