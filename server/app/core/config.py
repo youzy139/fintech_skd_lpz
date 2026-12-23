@@ -55,6 +55,7 @@ class AppConfig:
     data_service: dict[str, Any]
     feature_service: dict[str, Any]
     alert_service: dict[str, Any]
+    replay_service: dict[str, Any]
     storage_mode: str
     cors_origins: list[str]
 
@@ -124,6 +125,8 @@ def load_config(path: Path | None = None) -> AppConfig:
     override("DATA_SERVICE", data_service, "url", "timeout_seconds")
     feature_service = raw.get("feature_service", {"url": "", "timeout_seconds": 10})
     override("FEATURE_SERVICE", feature_service, "url", "timeout_seconds")
+    replay_service = raw.get("replay_service", {"url": "", "timeout_seconds": 10})
+    override("REPLAY_SERVICE", replay_service, "url", "timeout_seconds")
     alert_service = raw.get("alert_service", {"url": "", "timeout_seconds": 5})
     override("ALERT_SERVICE", alert_service, "url", "timeout_seconds")
     storage_mode = os.getenv("STORAGE_MODE", raw.get("storage_mode", "local"))
@@ -149,6 +152,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         data_service=data_service,
         feature_service=feature_service,
         alert_service=alert_service,
+        replay_service=replay_service,
         storage_mode=storage_mode,
         cors_origins=[origin.strip() for origin in cors_origins if origin.strip()],
     )

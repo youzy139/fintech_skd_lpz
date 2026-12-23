@@ -2,7 +2,7 @@ x-flink-image: &flink-image
   build:
     context: .
     dockerfile: flink/Dockerfile
-  image: marketlens-flink:0.8.0
+  image: marketlens-flink:0.8.1
   networks: [marketlens]
 
 services:
@@ -16,7 +16,7 @@ services:
     depends_on:
       flink-submit: {condition: service_completed_successfully}
 
-  feature-service:
+  replay-service:
     environment:
       FLINK_ENABLED: "true"
       FLINK_REPLAY_SHADOW: ${FLINK_REPLAY_SHADOW:-false}

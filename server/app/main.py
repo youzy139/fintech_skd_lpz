@@ -81,7 +81,7 @@ class SafeSchema(strawberry.Schema):
 schema = SafeSchema(query=Query)
 
 
-def create_app(service: Any | None = None, initialize: bool = True, replay_store: ReplayStore | None = None, title: str = "金融市场状态监控平台", service_name: str = "marketlens-api") -> FastAPI:
+def create_app(service: Any | None = None, initialize: bool = True, replay_store: ReplayStore | None = None, title: str = "金融市场状态监控平台", service_name: str = "marketlens-api", *, replay_owner: bool = True) -> FastAPI:
     config = load_config()
     remote_mode = service is None and bool(config.feature_service["url"])
 
@@ -100,7 +100,7 @@ def create_app(service: Any | None = None, initialize: bool = True, replay_store
             app.state.service = MarketService(config)
         if initialize and not remote_mode:
             await asyncio.to_thread(app.state.service.initialize)
-        if remote_mode:
+        if remote_mode or not replay_owner:
             app.state.replays = None
         else:
             store = replay_store or (ReplayStore(":memory:") if not initialize else None)
@@ -162,6 +162,7 @@ def create_app(service: Any | None = None, initialize: bool = True, replay_store
                     app.state.alert_service.close()
 
     app = FastAPI(title=title, version=__version__, lifespan=lifespan)
+    app.state.remote_replay = remote_mode and bool(config.replay_service["url"])
     install_governance(app, config, service_name)
     install_auth(app, config.cors_origins)
     app.add_middleware(CORSMiddleware, allow_origins=config.cors_origins, allow_methods=["*"], allow_headers=["*"])
@@ -205,7 +206,11 @@ def create_app(service: Any | None = None, initialize: bool = True, replay_store
 
         @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
         async def feature_proxy(request: Request):
-            return await forward_feature_request(request, config.feature_service["url"], float(config.feature_service["timeout_seconds"]))
+            path = request.url.path
+            upstream = (config.replay_service if app.state.remote_replay and
+                        (path.startswith("/api/replay/") or path in {"/api/kafka/status", "/api/flink/status"})
+                        else config.feature_service)
+            return await forward_feature_request(request, upstream["url"], float(upstream["timeout_seconds"]))
 
         def openapi_schema():
             if app.openapi_schema is None:
@@ -220,7 +225,9 @@ def create_app(service: Any | None = None, initialize: bool = True, replay_store
         async def feature_websocket_proxy(websocket: WebSocket):
             app.state.metrics.websocket_connected()
             try:
-                await forward_feature_websocket(websocket, config.feature_service["url"], float(config.feature_service["timeout_seconds"]))
+                upstream = (config.replay_service if app.state.remote_replay and
+                            websocket.url.path.startswith("/ws/replay/") else config.feature_service)
+                await forward_feature_websocket(websocket, upstream["url"], float(upstream["timeout_seconds"]))
             finally:
                 app.state.metrics.websocket_disconnected()
     else:
@@ -233,7 +240,7 @@ def create_app(service: Any | None = None, initialize: bool = True, replay_store
             try:
                 session = replay_session(websocket, session_id)
             except HTTPException:
-                await websocket.close(code=4404)
+                await websocket.close(code=4404 if replay_owner else 1013)
                 return
             queue = asyncio.Queue(maxsize=100)
             session.subscribers.add(queue)

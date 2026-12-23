@@ -6,9 +6,9 @@ from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import date, timedelta
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 import pandas as pd
@@ -70,7 +70,8 @@ class ReplayDataCatalog:
             self.input_versions[through] = market_input_version(self.series, through)
         return self.input_versions[through]
 
-    def build_engine(self, settings: dict[str, Any], alert_settings: dict[str, Any], start: date) -> HistoricalMarketReplay:
+    def build_engine(self, settings: dict[str, Any], alert_settings: dict[str, Any], start: date,
+                     check_cancelled: Callable[[], None] | None = None) -> HistoricalMarketReplay:
         # Only immutable history before the replay start enters a cached prototype.
         # The pinned session contract still validates the full selected input range.
         payload = {
@@ -86,7 +87,7 @@ class ReplayDataCatalog:
             if prototype is not None:
                 self.prewarm_cache.move_to_end(cache_key)
         if prototype is None:
-            candidate = HistoricalMarketReplay(self.series, settings, alert_settings, start)
+            candidate = HistoricalMarketReplay(self.series, settings, alert_settings, start, check_cancelled)
             with self.prewarm_cache_lock:
                 prototype = self.prewarm_cache.setdefault(cache_key, candidate)
                 self.prewarm_cache.move_to_end(cache_key)
@@ -162,10 +163,13 @@ class ReplaySession:
         self.lease_lost = False
         self.owner_token = None
         self.cleaning_up = False
+        self.preparing_engine = False
+        self.cancel_engine_build = Event()
 
     async def reserve(self) -> None:
         self.compute_lease, self.lease_deadline = await acquire(self.capacity, self.id)
         self.lease_lost = False
+        self.cancel_engine_build.clear()
         try:
             self.owner_token = self.compute_lease.token
             self.store.claim(self.id, self.owner_token)
@@ -354,10 +358,14 @@ class ReplaySession:
 
     @serialized_control
     async def pause(self, idempotency_key: str | None = None) -> dict[str, Any]:
+        cached = self.operation("pause", idempotency_key)
+        if cached:
+            return cached
+        # The preparation phase owns no uncommitted replay day. Interrupt warmup
+        # and let the run drain and release its lease before acknowledging pause.
+        if self.preparing_engine:
+            await self.stop_task()
         async with self.lock:
-            cached = self.operation("pause", idempotency_key)
-            if cached:
-                return cached
             if self.clock.status != "paused":
                 self.clock.pause()
             self.resumed.clear()
@@ -461,7 +469,12 @@ class ReplaySession:
         }
         self.calculation_contract = {**payload, "version": content_version("calculation-", payload)}
 
+    def _check_engine_build(self) -> None:
+        if self.cancel_engine_build.is_set():
+            raise InterruptedError("回放引擎预热已中止")
+
     def _build_engine(self) -> HistoricalMarketReplay:
+        self._check_engine_build()
         if self.calculation_contract:
             contract = self.calculation_contract
             payload = {key: value for key, value in contract.items() if key != "version"}
@@ -476,8 +489,9 @@ class ReplaySession:
         else:
             settings = {**self.config.model, "regime_identity": self.model_identity}
             alerts = self.config.alerts
-        engine = self.catalog.build_engine(settings, alerts, self.clock.dates[0])
+        engine = self.catalog.build_engine(settings, alerts, self.clock.dates[0], self._check_engine_build)
         for event_date in self.clock.dates[:self.clock.position]:
+            self._check_engine_build()
             engine.advance(self.catalog.read(event_date))
         return engine
 
@@ -520,19 +534,23 @@ class ReplaySession:
             async with self.lock:
                 use_flink = self.mode == "flink" and self.config.flink.get("replay_features", False)
                 pipeline_started = monotonic()
-                if use_flink and self.engine is None and not self.clock.position:
-                    await self._prepare_feed(pipeline)
-                    self.require_lease()
-                if self.engine is None:
-                    engine_started = monotonic()
-                    self.engine = await self.compute(self._build_engine)
-                    self.require_lease()
-                    self.engine_start_ms = (monotonic() - engine_started) * 1000
-                    if self.clock.position and self.recovery_pending:
-                        self.rebuild_ms = self.engine_start_ms
-                    self.recovery_pending = False
-                    if self.recovery_state == "rebuilding":
-                        self.recovery_state = "completed"
+                self.preparing_engine = self.engine is None
+                try:
+                    if use_flink and self.engine is None and not self.clock.position:
+                        await self._prepare_feed(pipeline)
+                        self.require_lease()
+                    if self.engine is None:
+                        engine_started = monotonic()
+                        self.engine = await self.compute(self._build_engine)
+                        self.require_lease()
+                        self.engine_start_ms = (monotonic() - engine_started) * 1000
+                        if self.clock.position and self.recovery_pending:
+                            self.rebuild_ms = self.engine_start_ms
+                        self.recovery_pending = False
+                        if self.recovery_state == "rebuilding":
+                            self.recovery_state = "completed"
+                finally:
+                    self.preparing_engine = False
                 if self.mode == "flink" and (self.config.flink.get("replay_shadow")
                                              or self.config.flink.get("replay_features")):
                     if self.feature_shadow is None:
@@ -699,6 +717,7 @@ class ReplaySession:
     async def stop_task(self) -> None:
         if self.task and not self.task.done():
             if not self.cleaning_up:
+                self.cancel_engine_build.set()
                 self.task.cancel()
             with CancelScope(shield=True):
                 await asyncio.gather(self.task, return_exceptions=True)

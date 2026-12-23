@@ -219,3 +219,32 @@ def test_capacity_http_contract(monkeypatch, tmp_path):
         assert response.json()["error"]["code"] == "replay_capacity_exceeded"
         assert response.json()["error"]["request_id"]
         assert http.get(f"/api/replay/sessions/{second}").json()["status"] == "pending"
+
+
+def test_pause_interrupts_engine_warmup_before_releasing_capacity(tmp_path, monkeypatch):
+    async def run():
+        owner = manager(tmp_path, ConnectionLeases(per_user=1, total=1))
+        first, second = create(owner), create(owner)
+        entered = threading.Event()
+        original = first._build_engine
+
+        def warmup():
+            entered.set()
+            if not first.cancel_engine_build.wait(3):
+                raise AssertionError("preparation was not interrupted")
+            return original()
+
+        monkeypatch.setattr(first, "_build_engine", warmup)
+        try:
+            await first.start()
+            assert await asyncio.to_thread(entered.wait, 3)
+            paused = await asyncio.wait_for(first.pause("pause-warmup"), 2)
+            assert paused["status"] == "paused"
+            assert paused["latest_sequence"] == 0
+            assert first.compute_lease is None
+            assert owner.store.load_session(first.id)["stored_status"] == "paused"
+            await second.start()
+        finally:
+            await owner.close()
+
+    asyncio.run(run())

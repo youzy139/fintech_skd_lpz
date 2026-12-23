@@ -9,6 +9,8 @@ services:
     profiles: [full]
     ports:
       - "8002:8000"
+  replay-service:
+    profiles: [full]
   alert-service:
     profiles: [full]
     ports:
