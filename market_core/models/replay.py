@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
@@ -15,7 +15,8 @@ from market_core.models.regime import REGIME_IDENTITY, WalkForwardRegimeModel, W
 
 
 class HistoricalMarketReplay:
-    def __init__(self, series: list[AssetSeries], model_settings: dict[str, Any], alert_settings: dict[str, Any], start: date):
+    def __init__(self, series: list[AssetSeries], model_settings: dict[str, Any], alert_settings: dict[str, Any], start: date,
+                 check_cancelled: Callable[[], None] | None = None):
         self.model_settings = dict(model_settings)
         self.alert_settings = dict(alert_settings)
         self.last_event_date: date | None = None
@@ -25,6 +26,8 @@ class HistoricalMarketReplay:
         ]
         self.by_code = {item.meta.code: item for item in self.history}
         self.features = self._calculate_features()
+        if check_cancelled is not None:
+            check_cancelled()
         model = WalkForwardRegimeModel(
             model_settings["minimum_history"],
             model_settings["training_window"],
@@ -36,6 +39,8 @@ class HistoricalMarketReplay:
         self.model_session = WalkForwardRegimeSession(model)
         self.states: list[dict] = []
         for index in range(model.minimum_history, len(self.features)):
+            if check_cancelled is not None:
+                check_cancelled()
             state = self.model_session.predict_latest(self.features.iloc[:index + 1])
             if state is not None:
                 self.states.append(state)

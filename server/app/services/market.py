@@ -204,7 +204,8 @@ class MarketService:
         return {"status": "ok" if ready else "unavailable", "assets": len(self.series), "states": len(self.states)}
 
     def replay_metrics(self) -> dict[str, int]:
-        sessions = list(getattr(self, "replay_manager").sessions.values())
+        manager = getattr(self, "replay_manager", None)
+        sessions = list(manager.sessions.values()) if manager else []
         return {"replay_sessions": len(sessions), "active_replays": sum(session.clock.status in {"running", "paused"} for session in sessions)}
 
     def data_version(self) -> str:

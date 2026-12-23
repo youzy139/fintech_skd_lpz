@@ -63,6 +63,8 @@ class RemoteFeatureService:
     def __init__(self, config: AppConfig, opener: Callable[..., Any] = urlopen):
         self.storage_mode = config.storage_mode
         self.feature = RemoteFeatureClient(config.feature_service["url"], config.feature_service["timeout_seconds"], opener)
+        self.replay = (RemoteFeatureClient(config.replay_service["url"], config.replay_service["timeout_seconds"], opener)
+                       if config.replay_service["url"] else self.feature)
         self.catalog = create_catalog_reader(config)
 
     def assets(self) -> list[dict[str, Any]]:
@@ -81,8 +83,11 @@ class RemoteFeatureService:
     def market_readiness(self) -> dict[str, Any]:
         return self.feature.get("/api/health/ready")["checks"]["market"]
 
+    def replay_readiness(self) -> dict[str, Any]:
+        return self.replay.get("/api/health/ready")
+
     def replay_metrics(self) -> dict[str, int]:
-        metrics = self.feature.get("/api/system/metrics")
+        metrics = self.replay.get("/api/system/metrics")
         return {"replay_sessions": metrics["replay_sessions"], "active_replays": metrics["active_replays"]}
 
     def data_version(self) -> str:
@@ -114,6 +119,8 @@ class RemoteFeatureService:
 
     def close(self) -> None:
         self.feature.close()
+        if self.replay is not self.feature:
+            self.replay.close()
         close = getattr(self.catalog, "close", None)
         if close:
             close()

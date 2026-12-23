@@ -36,6 +36,11 @@ def ready(request: Request):
         checks["catalog"] = {"status": "ok", "records": summary["total_records"]}
     except Exception:
         checks["catalog"] = {"status": "unavailable"}
+    if getattr(request.app.state, "remote_replay", False):
+        try:
+            checks["replay"] = service.replay_readiness()
+        except Exception:
+            checks["replay"] = {"status": "unavailable"}
     alert_service = getattr(request.app.state, "alert_service", None)
     if alert_service is not None:
         try:

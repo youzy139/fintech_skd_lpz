@@ -234,3 +234,33 @@ def test_websocket_proxy_preserves_upstream_close_code(monkeypatch):
     client = Client()
     asyncio.run(forward_feature_websocket(client, "http://feature-service:8000", 1))
     assert client.close_codes[0] == 4404
+
+
+def test_split_replay_routing_leaves_market_and_legacy_websocket_on_feature(monkeypatch):
+    monkeypatch.setenv("REPLAY_SERVICE_URL", "http://replay-service:8000")
+    requests = []
+
+    def respond(request, timeout):
+        requests.append(request.full_url)
+        return FakeResponse({})
+
+    async def websocket_proxy(websocket, base_url, timeout):
+        requests.append(base_url + websocket.url.path)
+        await websocket.accept()
+        await websocket.close()
+
+    monkeypatch.setattr(main_module, "forward_feature_websocket", websocket_proxy)
+    with remote_client(monkeypatch, respond) as client:
+        for path in ("/api/replay/sessions/one/results", "/api/flink/status", "/api/regimes/latest"):
+            assert client.get(path).status_code == 200
+        for path in ("/ws/replay/one", "/ws/replay"):
+            with client.websocket_connect(path):
+                pass
+
+    assert requests == [
+        "http://replay-service:8000/api/replay/sessions/one/results",
+        "http://replay-service:8000/api/flink/status",
+        "http://feature-service:8000/api/regimes/latest",
+        "http://replay-service:8000/ws/replay/one",
+        "http://feature-service:8000/ws/replay",
+    ]
