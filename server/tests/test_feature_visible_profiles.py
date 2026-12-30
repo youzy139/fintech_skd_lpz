@@ -71,7 +71,7 @@ def test_loader_selects_latest_complete_throughput_and_latency_reports(tmp_path)
     assert latency["workload"]["offered_per_s"] == 40_000
     assert latency["steady"]["feature_visible_per_s"] == 40_003.0
     assert latency["steady"]["p95_ms"] == 6.92
-    assert "不要求同一负载同时达标" in result["note"]
+    assert "面板默认以高吞吐档为主结论、低负载档为辅助对照" in result["note"]
 
 
 def test_loader_keeps_missing_profiles_explicit_and_ignores_bad_reports(tmp_path):
@@ -94,14 +94,17 @@ def test_loader_falls_back_to_tracked_final_reports_when_local_reports_are_missi
     throughput, latency = result["profiles"]
     assert throughput["available"] is True
     assert throughput["source"] == "archive"
-    assert throughput["run_id"] == "9ceb0ab34a1c407faa48775293d96b5a"
-    assert throughput["steady"]["feature_visible_per_s"] == 104003.8
-    assert throughput["steady"]["p95_ms"] == 590.9033359007933
+    assert throughput["run_id"] == "714316f2fa894e3299028b2e8f1e1c81"
+    assert throughput["steady"]["feature_visible_per_s"] == 104054.8
+    assert throughput["steady"]["p95_ms"] == 39.42198900001585
+    assert throughput["git_revision"] == "7352885a1721305fe8b1aafa11c5871f535277d3"
+    assert throughput["driver_sha256"] == "15f297e79f2b009f3bb1d3098aeb9fcb66799469e64084605988ab4c5c572674"
+    assert throughput["reference_targets"] == {"throughput_over_100k": True, "p95_under_100ms": True, "backlog_not_growing": True}
     assert latency["available"] is True
     assert latency["source"] == "archive"
-    assert latency["run_id"] == "c903ffff1bc1460d8b06292783c6e6fd"
-    assert latency["steady"]["feature_visible_per_s"] == 40003.0
-    assert latency["steady"]["p95_ms"] == 6.923858600839593
+    assert latency["run_id"] == "c91bdd58824343388c8bed17f2dc3f5e"
+    assert latency["steady"]["feature_visible_per_s"] == 40000.0
+    assert latency["steady"]["p95_ms"] == 2.2929404499677726
     assert "随仓库交付" in result["note"]
 
 

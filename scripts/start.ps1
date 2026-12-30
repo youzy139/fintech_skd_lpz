@@ -61,6 +61,27 @@ if (-not (Test-Path -LiteralPath $dataRoot -PathType Container)) {
     exit 1
 }
 
+$pythonArgs = @()
+$python = if ($env:MARKETLENS_PYTHON) {
+    $env:MARKETLENS_PYTHON
+} elseif (Get-Command python -ErrorAction SilentlyContinue) {
+    'python'
+} elseif (Get-Command py -ErrorAction SilentlyContinue) {
+    $pythonArgs += '-3'
+    'py'
+} else {
+    $null
+}
+if (-not $python) {
+    Write-Error '需要 Python 3 在宿主机生成研究摘要的短文件名副本（Docker Desktop 无法直接读取超长中文文件名）。可设置 MARKETLENS_PYTHON 指向可用的 Python。'
+    exit 1
+}
+$researchSource = Join-Path $dataRoot '全球资金信息摘要\上科大版本摘要'
+$researchOutput = Join-Path $root 'server\data\container-sources\research'
+& $python @pythonArgs (Join-Path $root 'scripts\prepare_research.py') --source $researchSource --output $researchOutput
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Host '研究摘要短文件名副本已在宿主机准备；原始数据保持只读。'
+
 $compose = @('compose', 'up', '-d')
 if (-not $NoBuild) { $compose += '--build' }
 Write-Host '首次启动会导入官方数据并生成模型快照，可能需要十几分钟；原始数据只读挂载，不进入镜像。'

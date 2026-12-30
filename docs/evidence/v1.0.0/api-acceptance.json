@@ -1,0 +1,330 @@
+{
+  "base_url": "http://127.0.0.1:5173",
+  "checks": {
+    "nginx_root_200": {
+      "passed": true,
+      "detail": 200
+    },
+    "nginx_server_header": {
+      "passed": true,
+      "detail": "nginx/1.27.4"
+    },
+    "health_version_1_0_0": {
+      "passed": true,
+      "detail": "1.0.0"
+    },
+    "readiness_200_ok": {
+      "passed": true,
+      "detail": "ok"
+    },
+    "auth_enabled": {
+      "passed": true,
+      "detail": {
+        "enabled": true,
+        "setup_required": true
+      }
+    },
+    "bootstrap_admin_200": {
+      "passed": true,
+      "detail": 200
+    },
+    "bootstrap_admin_role": {
+      "passed": true,
+      "detail": {
+        "username": "acceptance-admin",
+        "role": "admin"
+      }
+    },
+    "admin_session_me": {
+      "passed": true,
+      "detail": {
+        "username": "acceptance-admin",
+        "role": "admin"
+      }
+    },
+    "setup_completed": {
+      "passed": true,
+      "detail": {
+        "enabled": true,
+        "setup_required": false
+      }
+    },
+    "profiles_require_auth": {
+      "passed": true,
+      "detail": 401
+    },
+    "home_assets_39": {
+      "passed": true,
+      "detail": 39
+    },
+    "home_states_3340": {
+      "passed": true,
+      "detail": 3340
+    },
+    "home_alerts_1102": {
+      "passed": true,
+      "detail": 1102
+    },
+    "files_total_1046": {
+      "passed": true,
+      "detail": 1046
+    },
+    "records_total_1556492": {
+      "passed": true,
+      "detail": 1556492
+    },
+    "profiles_status_200": {
+      "passed": true,
+      "detail": 200
+    },
+    "profiles_both_available": {
+      "passed": true,
+      "detail": [
+        "throughput",
+        "latency"
+      ]
+    },
+    "profiles_both_archive": {
+      "passed": true,
+      "detail": {
+        "throughput": "archive",
+        "latency": "archive"
+      }
+    },
+    "archive_throughput_run": {
+      "passed": true,
+      "detail": "714316f2fa894e3299028b2e8f1e1c81"
+    },
+    "archive_throughput_values": {
+      "passed": true,
+      "detail": {
+        "feature_visible_per_s": 104054.8,
+        "offered_per_s": 104027.2,
+        "p95_ms": 39.42198900001585,
+        "p99_ms": 77.72255334981537,
+        "backlog_at_start": 429,
+        "backlog_at_end": 153,
+        "backlog_change": -276
+      }
+    },
+    "archive_latency_run": {
+      "passed": true,
+      "detail": "c91bdd58824343388c8bed17f2dc3f5e"
+    },
+    "archive_latency_values": {
+      "passed": true,
+      "detail": {
+        "feature_visible_per_s": 40000.0,
+        "offered_per_s": 40000.0,
+        "p95_ms": 2.2929404499677726,
+        "p99_ms": 3.1433947198365795,
+        "backlog_at_start": 0,
+        "backlog_at_end": 0,
+        "backlog_change": 0
+      }
+    },
+    "archive_source_revision": {
+      "passed": true,
+      "detail": {
+        "throughput": "7352885a1721305fe8b1aafa11c5871f535277d3",
+        "latency": "7352885a1721305fe8b1aafa11c5871f535277d3"
+      }
+    }
+  },
+  "root": {
+    "status": 200,
+    "server": "nginx/1.27.4"
+  },
+  "health": {
+    "version": "1.0.0",
+    "ready_status": "ok"
+  },
+  "auth_before": {
+    "enabled": true,
+    "setup_required": true
+  },
+  "auth_after": {
+    "enabled": true,
+    "setup_required": false
+  },
+  "catalog": {
+    "home_summary": {
+      "latest": {
+        "date": "2026-04-30",
+        "cluster": 2,
+        "label": "下跌承压 · C0",
+        "confidence": 0.463265761793443,
+        "model_version": "walk-forward-aligned-v1-20260429",
+        "trained_through": "2026-04-29",
+        "features": {
+          "market_return": 0.003363587027111938,
+          "volatility": 0.28267002895504956,
+          "momentum": 0.1606098354294061,
+          "correlation": 0.14832774896932466,
+          "trend": 0.006213207323936709,
+          "sample_count": 30.0
+        },
+        "contributions": [
+          {
+            "feature": "momentum",
+            "value": 0.1606098354294061,
+            "standardized": 0.8291181192492098
+          },
+          {
+            "feature": "volatility",
+            "value": 0.28267002895504956,
+            "standardized": 0.6851610301274537
+          },
+          {
+            "feature": "correlation",
+            "value": 0.14832774896932466,
+            "standardized": 0.42188656187575324
+          },
+          {
+            "feature": "market_return",
+            "value": 0.003363587027111938,
+            "standardized": 0.19190745924261185
+          }
+        ],
+        "regime_id": 0,
+        "regime_identity": "centroid-alignment-v1"
+      },
+      "alert_count": 1102,
+      "loaded_assets": 39,
+      "total_rows": 314318,
+      "state_count": 3340
+    },
+    "data_summary": {
+      "total_files": 1046,
+      "imported_files": 1046,
+      "total_records": 1556492,
+      "errors": 0,
+      "groups": [
+        {
+          "kind": "asset",
+          "files": 40,
+          "records": 314358
+        },
+        {
+          "kind": "calendar",
+          "files": 1,
+          "records": 185753
+        },
+        {
+          "kind": "commodity",
+          "files": 1,
+          "records": 1924
+        },
+        {
+          "kind": "indicator",
+          "files": 1,
+          "records": 104122
+        },
+        {
+          "kind": "news",
+          "files": 1,
+          "records": 900704
+        },
+        {
+          "kind": "publication",
+          "files": 1,
+          "records": 7218
+        },
+        {
+          "kind": "research",
+          "files": 1000,
+          "records": 1000
+        },
+        {
+          "kind": "social",
+          "files": 1,
+          "records": 41413
+        }
+      ]
+    },
+    "files_total": 1046,
+    "records_total": 1556492
+  },
+  "profiles": {
+    "report_type": "feature_visible_profiles",
+    "report_version": "feature-visible-profiles-v1",
+    "profiles": [
+      {
+        "profile": "throughput",
+        "label": "高吞吐档",
+        "available": true,
+        "source": "archive",
+        "run_id": "714316f2fa894e3299028b2e8f1e1c81",
+        "started_at": "2026-12-30T17:27:35.635435+00:00",
+        "git_revision": "7352885a1721305fe8b1aafa11c5871f535277d3",
+        "driver_sha256": "15f297e79f2b009f3bb1d3098aeb9fcb66799469e64084605988ab4c5c572674",
+        "workload": {
+          "lanes": 8,
+          "seconds": 20,
+          "rate_per_lane": 13000,
+          "assets": 39,
+          "redis_batch": 256,
+          "offered_per_s": 104000
+        },
+        "steady": {
+          "feature_visible_per_s": 104054.8,
+          "offered_per_s": 104027.2,
+          "p95_ms": 39.42198900001585,
+          "p99_ms": 77.72255334981537,
+          "backlog_at_start": 429,
+          "backlog_at_end": 153,
+          "backlog_change": -276
+        },
+        "records": 2080000,
+        "readback_records": 2080000,
+        "reference_targets": {
+          "throughput_over_100k": true,
+          "p95_under_100ms": true,
+          "backlog_not_growing": true
+        }
+      },
+      {
+        "profile": "latency",
+        "label": "低时延档",
+        "available": true,
+        "source": "archive",
+        "run_id": "c91bdd58824343388c8bed17f2dc3f5e",
+        "started_at": "2026-12-30T17:26:19.320466+00:00",
+        "git_revision": "7352885a1721305fe8b1aafa11c5871f535277d3",
+        "driver_sha256": "15f297e79f2b009f3bb1d3098aeb9fcb66799469e64084605988ab4c5c572674",
+        "workload": {
+          "lanes": 8,
+          "seconds": 20,
+          "rate_per_lane": 5000,
+          "assets": 39,
+          "redis_batch": 256,
+          "offered_per_s": 40000
+        },
+        "steady": {
+          "feature_visible_per_s": 40000.0,
+          "offered_per_s": 40000.0,
+          "p95_ms": 2.2929404499677726,
+          "p99_ms": 3.1433947198365795,
+          "backlog_at_start": 0,
+          "backlog_at_end": 0,
+          "backlog_change": 0
+        },
+        "records": 800000,
+        "readback_records": 800000,
+        "reference_targets": {
+          "throughput_over_100k": false,
+          "p95_under_100ms": true,
+          "backlog_not_growing": true
+        }
+      }
+    ],
+    "scope": "Kafka → Flink 增量特征 → Redis 可读；不含模型推理、预警、持久化、审计或正式回放。",
+    "note": "赛方允许吞吐与延迟分别测试，不要求同一负载同时达标。面板优先显示本机最近完整报告，缺失时显示随仓库交付的最终验收归档并标明来源；不启动压测，也不改变默认业务运行模式。",
+    "limitations": [
+      "仅反映 FEATURE_VISIBLE 热特征子链路的隔离合成压测，不代表完整业务系统吞吐或正式容量保证。",
+      "结果依赖主机、资源配额和运行配置；本机报告优先，无本机报告时显示随仓库交付的最终验收归档，均不构成对其他环境的保证。"
+    ]
+  },
+  "passed": true,
+  "failure": null
+}

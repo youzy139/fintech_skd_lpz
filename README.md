@@ -1,12 +1,14 @@
 # 金融市场状态监控平台
 
-**新成员接手请先读 [2026-12-21 项目交接快照](docs/handoff-2026-12-21.md)**，其中列出当前 Git 基线、未提交实验、启动入口、性能缺口、证据包和任务顺序。本文其余较早段落中的“当前”按各自日期理解。
+**[v1.0.0 软件交付正式版](docs/releases/v1.0.0.md)**（2026-12-31）：在当前代码上重跑 `FEATURE_VISIBLE` 两档基准，并在全新 Compose 项目与全新卷中验收 13 个服务、认证管理员登录、真实数据导入和仓库归档回退。该版本是软件交付基线；PDF、视频、团队汇报由团队后续自行制作，真实金融标注与外部合规待办继续如实披露。
 
-**[v0.9.3 性能档位与验收测试基线](docs/releases/v0.9.3.md)**（2026-12-30）：版本声明升为 `0.9.3`，在 `v0.9.2` 基础上为隔离 `FEATURE_VISIBLE` 压测加入 `throughput / latency` 档位，并在系统管理页加入只读“热特征性能档位”面板和随仓库交付的最终验收报告归档。前端可切换查看两档真实结果；面板不启动压测，也不改变默认业务链路。
+**新成员接手可参考 [2026-12-21 历史交接快照](docs/handoff-2026-12-21.md)**；其中较早的版本、暂存实验和未关闭项按各自日期理解，当前软件交付状态以 v1.0.0 发布说明和[最终验收记录](docs/compose-v100-acceptance-2026-12-31.md)为准。
+
+此前 **[v0.9.3 性能档位与验收测试基线](docs/releases/v0.9.3.md)**（2026-12-30）：版本声明升为 `0.9.3`，在 `v0.9.2` 基础上为隔离 `FEATURE_VISIBLE` 压测加入 `throughput / latency` 档位，并在系统管理页加入只读“热特征性能档位”面板和随仓库交付的最终验收报告归档。前端可切换查看两档真实结果；面板不启动压测，也不改变默认业务链路。
 
 此前 **[v0.9.2 分页测试基线](docs/releases/v0.9.2.md)**（2026-12-30）：在 `v0.9.1` 基础上把预警中心和数据中心的列表改为页码分页，支持每页 **10 / 20 / 50 / 100** 条；预警按 episode 浏览，数据中心的文件和记录继续由服务端按页读取。全量真实数据页面、前端测试、生产构建和 Chrome E2E 已复验。
 
-**审核人性能验收入口**：管理员登录后打开 `/#/system`，在“热特征性能档位”面板切换查看高吞吐档 **104,003.8 条/s / p95 590.90 ms**与低时延档 **40,003.0 条/s / p95 6.92 ms**；两档分开测量，不要求同一负载同时达标。复现命令、归档证据和展示口径见 [性能验收快速路径](docs/performance-review-guide.md)。
+**审核人性能验收入口**：管理员登录后打开 `/#/system`，在“热特征性能档位”面板默认查看**高吞吐档主结论：104,054.8 条/s、p95 39.42 ms**。本轮 20 秒隔离运行的稳态窗口三项目标均达到；低负载对照（40,000 条/s 输入、40,000.0 条/s、p95 2.29 ms）仅作辅助，不再作为并列主结论。本轮吞吐档结果不等于长期或完整业务 SLA，整轮尾延迟仍如实保留。复现命令、归档证据和展示口径见 [性能验收快速路径](docs/performance-review-guide.md)。
 
 此前 **[v0.9.1 测试基线](docs/releases/v0.9.1.md)**（2026-12-30）：纳入预警 episode 视图与状态切换提示、聚类接近度说明、空观察列表恢复、Compose 研究摘要预处理和一键启动脚本。真实全量数据本地多服务与 Kafka/Flink 两日回放已验证；Docker daemon 未运行，全新卷 `up --build` 未复验，仍不是 `v1.0.0` 或竞赛正式提交。
 
@@ -311,7 +313,7 @@ MarketLens 要解决的不是“让 AI 猜明天涨还是跌”，而是：
 
 本批重构首页、桌面/移动工作台与统一视觉，加入哈希路由、权限导航、资产筛选、CSV 导出、特征历史图和错误重试；修复非有限行情、缺失资产统计及回放初始化覆盖用户日期的问题。安全修复后锁定 ECharts 6.1.0、Vite 6.4.6、Vitest 4.1.12。后端 162 项、前端 34 项及真实 Chrome 完整流程通过，分支统计模式总体覆盖率 77.31%，生产/容器构建通过，npm 官方审计无已知漏洞。
 
-最新验收与剩余门槛统一见 [正式版准备清单](docs/release-readiness.md)、[数据质量报告](docs/data-quality-report.md)、[ER 与数据流](docs/data-model.md)、[产品技术方案稿](docs/submission/product-technical-design.md) 和 [演示脚本](docs/submission/demo-script.md)。本批按用户授权纳入 v0.3.4 测试版，仍未满足 v1.0.0 全部条件。
+最新验收与剩余门槛统一见 [正式版准备清单](docs/release-readiness.md)、[数据质量报告](docs/data-quality-report.md)、[ER 与数据流](docs/data-model.md) 与 [v1.0.0 最终验收记录](docs/compose-v100-acceptance-2026-12-31.md)。旧的汇报 PDF、视频、PPT、答辩稿及其源稿/导出脚本已按用户授权清理，后续由团队自行制作；本批历史版本仍不等同于竞赛正式提交。
 
 ### 浅色金融终端重构（用户授权本地提交，版本保持 0.3.4）
 
@@ -426,16 +428,17 @@ DATA_SERVICE_URL=http://127.0.0.1:8001 FEATURE_SERVICE_URL=http://127.0.0.1:8002
 bash scripts/start.sh
 ```
 
-`start.cmd` 通过 `powershell.exe -ExecutionPolicy Bypass` 调用同目录脚本，避免 Windows 默认执行策略阻止启动。脚本仅在缺少 `.env` 时从 `.env.example` 生成随机本地强密码，已有 `.env` 不会被覆盖；随后执行 `docker compose up -d --build`。默认页面为 `http://localhost:5173`，后端为 `http://localhost:8000`；首次全量导入和模型初始化约需十几分钟，可用 `docker compose logs -f bootstrap backend frontend` 查看进度。首次访问按页面创建首位管理员。
+`start.cmd` 通过 `powershell.exe -ExecutionPolicy Bypass` 调用同目录脚本，避免 Windows 默认执行策略阻止启动。脚本仅在缺少 `.env` 时从 `.env.example` 生成随机本地强密码，已有 `.env` 不会被覆盖；随后要求可用的 Python 3 在宿主机把官方研究摘要转换为短文件名副本（可用 `MARKETLENS_PYTHON` 指定解释器），再执行 `docker compose up -d --build`。默认页面为 `http://localhost:5173`，后端为 `http://localhost:8000`；首次全量导入和模型初始化约需十几分钟，可用 `docker compose logs -f bootstrap backend frontend` 查看进度。首次访问按页面创建首位管理员。
 
-如需手工控制，已有合规 `.env` 时可直接执行：
+如需手工控制，已有合规 `.env` 时先准备宿主机短文件名副本，再启动 Compose：
 
 ```bash
+python scripts/prepare_research.py
 docker compose config
 docker compose up --build
 ```
 
-Compose 内的 `prepare-research` 一次性服务会把官方研究摘要转换为短文件名副本并写入独立命名卷，不再要求宿主机预先运行 Python 预处理；旧的手工命令 `PYTHONPATH=".;server" PYTHONUTF8=1 python -m app.services.prepare_container_data` 仅作为离线调试入口。主编排文件为赛题要求的 `docker-compose.yaml`，不另维护一份重复的 `compose.yaml`。默认编排共十三个服务（含 `prepare-research` 和 `bootstrap` 两个一次性任务）；内部服务只在 Compose 网络暴露，主后端统一代理数据、特征和预警接口。精简开发、可选 Flink、在线增量发布、故障验收和 SQLite 回退见 [阶段 E 部署与验收](docs/stage-e-deployment.md)。
+官方研究摘要有 2 个 Windows 文件名分别为 273 和 256 个 UTF-8 字节，超过 Linux 单路径分量 255 字节上限；Windows Docker Desktop 在目录列举报 `EIO`，因此不能直接在容器内读取原目录。`scripts/prepare_research.py` 在宿主机把内容原样复制为短文件名，并用 sidecar 保留原始文件名；派生目录位于被 Git 忽略的 `server/data/container-sources/research`，可用 `RESEARCH_PREPARED_ROOT` 覆盖。`prepare-research` 一次性服务只把这份宿主机派生副本同步进独立命名卷，并校验清单与 1,000 个源、2,001 个文件；不再静默跳过缺失摘要。Linux 上若没有宿主机副本，Docker 仍可读取原始目录并回退到容器内生成。主编排文件为赛题要求的 `docker-compose.yaml`，不另维护一份重复的 `compose.yaml`。默认编排共十三个服务（含 `prepare-research` 和 `bootstrap` 两个一次性任务）；内部服务只在 Compose 网络暴露，主后端统一代理数据、特征和预警接口。精简开发、可选 Flink、在线增量发布、故障验收和 SQLite 回退见 [阶段 E 部署与验收](docs/stage-e-deployment.md)。
 
 命名卷在普通 `down` 后保留，没有备份不要执行 `down -v`。关闭恢复使用普通 `down` 后 `up -d --wait`，不要对包含一次性初始化任务的整套编排直接 `restart`，因为它不会重新按 `depends_on` 排序，可能让主题初始化或 JAR 上传早于依赖就绪。
 

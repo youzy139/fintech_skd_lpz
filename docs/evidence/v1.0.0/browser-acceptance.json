@@ -1,0 +1,103 @@
+{
+  "base_url": "http://127.0.0.1:5173",
+  "checks": {
+    "default_throughput_selected": {
+      "passed": true,
+      "detail": true
+    },
+    "throughput_104054_8": {
+      "passed": true,
+      "detail": "热特征性能档位\n\n隔离 FEATURE_VISIBLE 压测；这里只切换已保存报告的查看档位，不启动压测，也不改变默认业务链路\n\n高吞吐档\n仓库归档 714316f2\n主结论：10 万吞吐与 p95 同窗核对\n低负载对照\n仓库归档 c91bdd58\n辅助对照：较低输入负载下的时延\n稳态吞吐\n104,054.8 条/s\n计划输入 104,000 条/s · 排除前 10 秒\n稳态 p95\n39.42 ms\nKafka 输入至 Redis 可读；本轮稳态 p95 低于 100 ms\n回读核对\n2,080,000\n输入 2,080,000 条 · 积压 429 → 153\n\n当前展示：高吞吐档。主结论取本档：本轮稳态完成 104,054.8 条/s、p95 39.42 ms，三项目标均达到。\n\n吞吐 >10万条/s：达到（参考项）\n稳态 p95 <100 ms：达到（参考项）\n积压不增长：达到（"
+    },
+    "throughput_p95_39_42": {
+      "passed": true,
+      "detail": true
+    },
+    "throughput_primary_wording": {
+      "passed": true,
+      "detail": true
+    },
+    "throughput_archive_label": {
+      "passed": true,
+      "detail": true
+    },
+    "throughput_two_million_readback": {
+      "passed": true,
+      "detail": true
+    },
+    "latency_selected": {
+      "passed": true,
+      "detail": true
+    },
+    "latency_40000_0": {
+      "passed": true,
+      "detail": "热特征性能档位\n\n隔离 FEATURE_VISIBLE 压测；这里只切换已保存报告的查看档位，不启动压测，也不改变默认业务链路\n\n高吞吐档\n仓库归档 714316f2\n主结论：10 万吞吐与 p95 同窗核对\n低负载对照\n仓库归档 c91bdd58\n辅助对照：较低输入负载下的时延\n稳态吞吐\n40,000.0 条/s\n计划输入 40,000 条/s · 排除前 10 秒\n稳态 p95\n2.29 ms\nKafka 输入至 Redis 可读；低负载辅助对照\n回读核对\n800,000\n输入 800,000 条 · 积压 0 → 0\n\n当前展示：低负载对照。本档使用较低输入负载，只作为时延对照，不替代高吞吐档的主结论。\n\n吞吐 >10万条/s：未达到（参考项）\n稳态 p95 <100 ms：达到（参考项）\n积压不增长：达到（参考项）\n查看档位来源与测量范围\n\n赛方允许吞吐与延迟分别测试。面板默认以高"
+    },
+    "latency_p95_2_29": {
+      "passed": true,
+      "detail": true
+    },
+    "latency_is_auxiliary": {
+      "passed": true,
+      "detail": true
+    },
+    "latency_archive_label": {
+      "passed": true,
+      "detail": true
+    },
+    "latency_800k_readback": {
+      "passed": true,
+      "detail": true
+    },
+    "source_revision_visible": {
+      "passed": true,
+      "detail": true
+    },
+    "driver_hash_visible": {
+      "passed": true,
+      "detail": true
+    },
+    "footer_v1_0_0": {
+      "passed": true,
+      "detail": "MarketLens · v1.0.0\n历史数据仅供研究，不构成投资建议"
+    },
+    "profile_api_200": {
+      "passed": true,
+      "detail": [
+        {
+          "status": 200,
+          "url": "http://127.0.0.1:5173/api/system/feature-visible-profiles"
+        },
+        {
+          "status": 200,
+          "url": "http://127.0.0.1:5173/api/system/feature-visible-profiles"
+        }
+      ]
+    },
+    "mobile_no_horizontal_overflow": {
+      "passed": true,
+      "detail": {
+        "scrollWidth": 390,
+        "innerWidth": 390
+      }
+    }
+  },
+  "errors": [],
+  "profile_responses": [
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:5173/api/system/feature-visible-profiles"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:5173/api/system/feature-visible-profiles"
+    }
+  ],
+  "footer": "MarketLens · v1.0.0\n历史数据仅供研究，不构成投资建议",
+  "mobile": {
+    "scrollWidth": 390,
+    "innerWidth": 390
+  },
+  "passed": true,
+  "failure": null
+}

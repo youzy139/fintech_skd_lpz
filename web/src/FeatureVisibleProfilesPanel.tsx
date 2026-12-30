@@ -9,6 +9,8 @@ export type FeatureVisibleProfile = {
   source?: 'local' | 'archive'
   run_id?: string
   started_at?: string | null
+  git_revision?: string | null
+  driver_sha256?: string | null
   workload: { lanes: number; seconds: number; rate_per_lane: number; assets: number; redis_batch: number; offered_per_s: number }
   steady?: {
     feature_visible_per_s: number | null
@@ -58,16 +60,16 @@ export function FeatureVisibleProfilesPanel({ report, error }: { report: Feature
         {report.profiles.map(item => <button type="button" key={item.profile} aria-pressed={item.profile === active.profile} onClick={() => setSelected(item.profile)}>
           <span>{item.label}</span>
           <small>{item.available && item.run_id ? `${item.source === 'archive' ? '仓库归档' : '本机最近'} ${item.run_id.slice(0, 8)}` : '尚无完整报告'}</small>
-          <strong>{item.profile === 'throughput' ? '以更高时延换取持续吞吐' : '以较低输入负载换取低时延'}</strong>
+          <strong>{item.profile === 'throughput' ? '主结论：10 万吞吐与 p95 同窗核对' : '辅助对照：较低输入负载下的时延'}</strong>
         </button>)}
       </div>
       {!active.available ? <p className="method-note" role="status">{active.message ?? '本机尚无该档位的完整压测报告。'}</p> : <>
         <div className="metrics three">
           <Metric label="稳态吞吐" value={rate(active.steady?.feature_visible_per_s)} detail={`计划输入 ${count(active.workload.offered_per_s)} 条/s · 排除前 10 秒`} />
-          <Metric label="稳态 p95" value={milliseconds(active.steady?.p95_ms)} detail={active.profile === 'throughput' ? 'Kafka 输入至 Redis 可读；吞吐档接受更高时延' : 'Kafka 输入至 Redis 可读；低负载档目标 <100 ms'} />
+          <Metric label="稳态 p95" value={milliseconds(active.steady?.p95_ms)} detail={active.profile === 'throughput' ? 'Kafka 输入至 Redis 可读；本轮稳态 p95 低于 100 ms' : 'Kafka 输入至 Redis 可读；低负载辅助对照'} />
           <Metric label="回读核对" value={count(active.readback_records)} detail={`输入 ${count(active.records)} 条 · 积压 ${count(active.steady?.backlog_at_start)} → ${count(active.steady?.backlog_at_end)}`} />
         </div>
-        <p className="method-note">当前展示：{active.label}。{active.profile === 'throughput' ? '该档使用更高输入负载，以较高 p95 换取超过 10万条/s 的持续吞吐。' : '该档使用较低输入负载，以换取 p95 <100 ms。'} 两档分别测试，不要求同一负载同时达标。</p>
+        <p className="method-note">当前展示：{active.label}。{active.profile === 'throughput' ? `主结论取本档：本轮稳态完成 ${rate(active.steady?.feature_visible_per_s)}、p95 ${milliseconds(active.steady?.p95_ms)}，${target?.throughput_over_100k && target?.p95_under_100ms && target?.backlog_not_growing ? '三项目标均达到' : '具体以三项目标判定为准'}。` : '本档使用较低输入负载，只作为时延对照，不替代高吞吐档的主结论。'}</p>
         <ul className="profile-targets">
           <li>吞吐 &gt;10万条/s：<strong>{outcome(target?.throughput_over_100k)}</strong>（参考项）</li>
           <li>稳态 p95 &lt;100 ms：<strong>{outcome(target?.p95_under_100ms)}</strong>（参考项）</li>
@@ -75,7 +77,7 @@ export function FeatureVisibleProfilesPanel({ report, error }: { report: Feature
         </ul>
         <details className="evaluation-lineage">
           <summary>查看档位来源与测量范围</summary>
-          <p className="method-note">证据来源：{active.source === 'archive' ? '随仓库交付的最终验收归档（不是本机重跑）' : '本机最近的完整压测报告'}。运行 ID {active.run_id ?? '—'} · {active.started_at ? new Date(active.started_at).toLocaleString('zh-CN') : '时间未记录'} · {active.workload.lanes} 路 × {count(active.workload.rate_per_lane)} 条/s · Redis 批次 {active.workload.redis_batch} · {active.workload.seconds} 秒 · {active.workload.assets} 个资产。</p>
+          <p className="method-note">证据来源：{active.source === 'archive' ? '随仓库交付的最终验收归档（不是本机重跑）' : '本机最近的完整压测报告'}。运行 ID {active.run_id ?? '—'} · {active.started_at ? new Date(active.started_at).toLocaleString('zh-CN') : '时间未记录'} · {active.workload.lanes} 路 × {count(active.workload.rate_per_lane)} 条/s · Redis 批次 {active.workload.redis_batch} · {active.workload.seconds} 秒 · {active.workload.assets} 个资产{active.git_revision ? ` · 压测源码提交 ${active.git_revision.slice(0, 12)}` : ''}{active.driver_sha256 ? ` · 驱动 SHA-256 ${active.driver_sha256.slice(0, 12)}…` : ''}。</p>
           <p className="method-note">复现入口：隔离压测驱动 <code>--profile {active.profile}</code>。这里的档位按钮只切换本页所见报告，不会启动新的基准任务。</p>
         </details>
       </>}

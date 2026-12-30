@@ -6,7 +6,11 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from app.services.prepare_container_data import main as prepare_container_data, prepare_research_sources
+from app.services.prepare_container_data import (
+    main as prepare_container_data,
+    prepare_research_sources,
+    sync_prepared_research_sources,
+)
 from market_core.domain.sources import SourceFile
 from market_core.ingestion.sources import discover_sources, iter_records, source_sheets
 
@@ -100,3 +104,44 @@ def test_optional_container_research_preparation_skips_missing_source(tmp_path: 
     ])
     assert prepare_container_data() == 0
     assert "跳过研究摘要短文件名副本" in capsys.readouterr().out
+
+
+def test_container_syncs_host_prepared_research_without_losing_original_names(tmp_path: Path):
+    raw = tmp_path / "raw"
+    host_prepared = tmp_path / "host-prepared"
+    volume = tmp_path / "volume"
+    raw.mkdir()
+    original_name = "2025-10-05-机构C-" + "很长的每周资金流向标题" * 9 + ".md"
+    assert len(original_name.encode("utf-8")) > 255
+    (raw / original_name).write_text("### 主要观点\n宿主机预处理正文", encoding="utf-8")
+    prepare_research_sources(raw, host_prepared)
+
+    first = sync_prepared_research_sources(host_prepared, volume)
+    assert first == {"sources": 1, "copied": 2, "unchanged": 0, "removed": 0}
+    markdown = list(volume.glob("*.md"))
+    assert len(markdown) == 1 and len(markdown[0].name.encode("utf-8")) < 100
+    assert markdown[0].read_text(encoding="utf-8") == "### 主要观点\n宿主机预处理正文"
+    sidecar = next(volume.glob("*.source-name.json"))
+    assert original_name in sidecar.read_text(encoding="utf-8")
+    item = SourceFile.create(volume, markdown[0], "research")
+    record = list(iter_records(item))[0]
+    assert record.payload["source_original_name"] == original_name
+
+    second = sync_prepared_research_sources(host_prepared, volume)
+    assert second == {"sources": 1, "copied": 0, "unchanged": 2, "removed": 0}
+
+
+def test_container_main_uses_host_prepared_manifest_when_available(tmp_path: Path, monkeypatch):
+    raw = tmp_path / "raw"
+    host_prepared = tmp_path / "host-prepared"
+    output = tmp_path / "output"
+    raw.mkdir()
+    (raw / "2025-10-05-机构C-很长的摘要.md").write_text("### 主要观点\n正文", encoding="utf-8")
+    prepare_research_sources(raw, host_prepared)
+    monkeypatch.setattr(sys, "argv", [
+        "prepare_container_data", "--source", str(tmp_path / "missing"),
+        "--prepared-source", str(host_prepared), "--output", str(output),
+    ])
+    assert prepare_container_data() == 0
+    assert (output / "manifest.json").is_file()
+    assert len(list(output.glob("*.md"))) == 1

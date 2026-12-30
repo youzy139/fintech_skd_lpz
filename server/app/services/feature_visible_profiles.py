@@ -11,7 +11,7 @@ PROFILES = {
     "throughput": {"lanes": 8, "seconds": 20, "rate_per_lane": 13000, "assets": 39, "redis_batch": 256},
     "latency": {"lanes": 8, "seconds": 20, "rate_per_lane": 5000, "assets": 39, "redis_batch": 256},
 }
-PROFILE_LABELS = {"throughput": "高吞吐档", "latency": "低时延档"}
+PROFILE_LABELS = {"throughput": "高吞吐档", "latency": "低负载对照"}
 MAX_REPORT_BYTES = 32 * 1024 * 1024
 ARCHIVE_VERSION = "feature-visible-profiles-archive-v1"
 ARCHIVE_PATH = Path(__file__).resolve().parents[1] / "resources" / "feature_visible_profiles.json"
@@ -43,6 +43,12 @@ def _boolean(value: Any) -> bool | None:
 
 def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _digest(value: Any, length: int) -> str | None:
+    if isinstance(value, str) and len(value) == length and all(character in "0123456789abcdef" for character in value):
+        return value
+    return None
 
 
 def _read_report(path: Path) -> dict[str, Any] | None:
@@ -83,6 +89,8 @@ def _available_entry(name: str, report: dict[str, Any], path: Path, source: str)
         "source": source,
         "run_id": str(report.get("run") or path.parent.name),
         "started_at": started if isinstance(started, str) else None,
+        "git_revision": _digest(report.get("git_revision"), 40),
+        "driver_sha256": _digest(report.get("driver_sha256"), 64),
         "workload": {**workload, "offered_per_s": workload["lanes"] * workload["rate_per_lane"]},
         "steady": {
             "feature_visible_per_s": _number(steady.get("feature_visible_per_s")),
@@ -146,7 +154,7 @@ def load_feature_visible_profiles(database_path: Path, *, archive_path: Path | N
         "report_version": PROFILES_VERSION,
         "profiles": [latest.get(name) or _missing_entry(name) for name in PROFILES],
         "scope": "Kafka → Flink 增量特征 → Redis 可读；不含模型推理、预警、持久化、审计或正式回放。",
-        "note": "赛方允许吞吐与延迟分别测试，不要求同一负载同时达标。面板优先显示本机最近完整报告，缺失时显示随仓库交付的最终验收归档并标明来源；不启动压测，也不改变默认业务运行模式。",
+        "note": "赛方允许吞吐与延迟分别测试。面板默认以高吞吐档为主结论、低负载档为辅助对照；目标是否达到按已保存报告逐项显示。面板优先显示本机最近完整报告，缺失时显示随仓库交付的最终验收归档并标明来源；不启动压测，也不改变默认业务运行模式。",
         "limitations": [
             "仅反映 FEATURE_VISIBLE 热特征子链路的隔离合成压测，不代表完整业务系统吞吐或正式容量保证。",
             "结果依赖主机、资源配额和运行配置；本机报告优先，无本机报告时显示随仓库交付的最终验收归档，均不构成对其他环境的保证。",

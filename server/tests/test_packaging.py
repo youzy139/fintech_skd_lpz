@@ -28,5 +28,15 @@ def test_compose_prepares_research_copy_inside_a_separate_volume():
     assert "prepare-research:" in compose
     assert "research-sources:/app/server/data/container-sources/research" in compose
     assert "research-sources:/data/competition/全球资金信息摘要/上科大版本摘要:ro" in compose
+    assert "RESEARCH_PREPARED_ROOT:-./server/data/container-sources/research" in compose
+    assert '"--prepared-source", "/data/research-prepared"' in compose
+    assert '"--optional"' not in compose
     assert "prepare-research: {condition: service_completed_successfully}" in compose
     assert "CONTAINER_RESEARCH_ROOT" not in compose
+
+
+def test_launch_scripts_prepare_research_on_host_before_compose():
+    for relative in ("scripts/start.ps1", "scripts/start.sh"):
+        script = (ROOT / relative).read_text(encoding="utf-8-sig")
+        assert "prepare_research.py" in script
+        assert "server/data/container-sources/research" in script or "server\\data\\container-sources\\research" in script

@@ -54,7 +54,7 @@ x-application: &application
     dockerfile: server/Dockerfile
     args:
       PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
-  image: marketlens-backend:0.9.3
+  image: marketlens-backend:1.0.0
   environment: *app-environment
   volumes:
     - ./deploy/config/container.json:/run/marketlens/config.json:ro
@@ -66,11 +66,12 @@ x-application: &application
 services:
   prepare-research:
     <<: *application
-    command: ["python", "-m", "app.services.prepare_container_data", "--source", "/data/competition/全球资金信息摘要/上科大版本摘要", "--output", "/app/server/data/container-sources/research", "--optional"]
+    command: ["python", "-m", "app.services.prepare_container_data", "--source", "/data/competition/全球资金信息摘要/上科大版本摘要", "--prepared-source", "/data/research-prepared", "--output", "/app/server/data/container-sources/research"]
     environment:
       PYTHONUTF8: "1"
     volumes:
       - ${COMPETITION_DATA_ROOT:-./上科大数据合集}:/data/competition:ro
+      - ${RESEARCH_PREPARED_ROOT:-./server/data/container-sources/research}:/data/research-prepared:ro
       - research-sources:/app/server/data/container-sources/research
     networks: [marketlens]
 
@@ -296,7 +297,7 @@ services:
     build:
       context: .
       dockerfile: web/Dockerfile
-    image: marketlens-frontend:0.9.3
+    image: marketlens-frontend:1.0.0
     ports:
       - "5173:8080"
     depends_on:

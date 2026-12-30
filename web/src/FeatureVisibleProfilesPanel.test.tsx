@@ -7,20 +7,20 @@ const report: FeatureVisibleProfilesReport = {
   report_type: 'feature_visible_profiles',
   report_version: 'feature-visible-profiles-v1',
   scope: 'Kafka → Flink 增量特征 → Redis 可读；不含模型推理、预警、持久化、审计或正式回放。',
-  note: '赛方允许吞吐与延迟分别测试，不要求同一负载同时达标。本面板只读取本机保存的隔离压测报告，不启动压测，也不改变默认业务运行模式。',
+  note: '赛方允许吞吐与延迟分别测试。面板默认以高吞吐档为主结论、低负载档为辅助对照；目标是否达到按已保存报告逐项显示。本面板只读取本机保存的隔离压测报告，不启动压测，也不改变默认业务运行模式。',
   limitations: ['仅反映热特征子链路'],
   profiles: [
     {
-      profile: 'throughput', label: '高吞吐档', available: true, source: 'local', run_id: '9ceb0ab34a1c407faa48775293d96b5a',
-      started_at: '2026-12-21T09:01:33.818350+00:00', workload,
-      steady: { feature_visible_per_s: 104003.8, offered_per_s: 104000, p95_ms: 590.903, p99_ms: 641.949, backlog_at_start: 493, backlog_at_end: 487, backlog_change: -6 },
+      profile: 'throughput', label: '高吞吐档', available: true, source: 'local', run_id: '714316f2fa894e3299028b2e8f1e1c81',
+      started_at: '2026-12-30T17:27:08.695890+00:00', workload,
+      steady: { feature_visible_per_s: 104054.8, offered_per_s: 104027.2, p95_ms: 39.422, p99_ms: 77.723, backlog_at_start: 429, backlog_at_end: 153, backlog_change: -276 },
       records: 2080000, readback_records: 2080000,
-      reference_targets: { throughput_over_100k: true, p95_under_100ms: false, backlog_not_growing: true },
+      reference_targets: { throughput_over_100k: true, p95_under_100ms: true, backlog_not_growing: true },
     },
     {
-      profile: 'latency', label: '低时延档', available: true, source: 'local', run_id: 'c903ffff1bc1460d8b06292783c6e6fd',
-      started_at: '2026-12-21T09:02:33.818350+00:00', workload: { ...workload, rate_per_lane: 5000, offered_per_s: 40000 },
-      steady: { feature_visible_per_s: 40003.0, offered_per_s: 40000, p95_ms: 6.923, p99_ms: 16.85, backlog_at_start: 102, backlog_at_end: 72, backlog_change: -30 },
+      profile: 'latency', label: '低负载对照', available: true, source: 'local', run_id: 'c91bdd58824343388c8bed17f2dc3f5e',
+      started_at: '2026-12-30T17:25:49.951301+00:00', workload: { ...workload, rate_per_lane: 5000, offered_per_s: 40000 },
+      steady: { feature_visible_per_s: 40000.0, offered_per_s: 40000, p95_ms: 2.293, p99_ms: 3.143, backlog_at_start: 0, backlog_at_end: 0, backlog_change: 0 },
       records: 800000, readback_records: 800000,
       reference_targets: { throughput_over_100k: false, p95_under_100ms: true, backlog_not_growing: true },
     },
@@ -35,22 +35,32 @@ it('switches between saved throughput and latency reports without claiming to la
   expect(screen.getByText(/只切换已保存报告的查看档位/)).toBeInTheDocument()
   const throughput = screen.getByRole('button', { name: /高吞吐档/ })
   expect(throughput).toHaveAttribute('aria-pressed', 'true')
-  expect(screen.getByText('104,003.8 条/s')).toBeInTheDocument()
-  expect(screen.getByText('590.90 ms')).toBeInTheDocument()
+  expect(screen.getByText('104,054.8 条/s')).toBeInTheDocument()
+  expect(screen.getByText('39.42 ms')).toBeInTheDocument()
   expect(screen.getByText(/吞吐 >10万条\/s：/)).toBeInTheDocument()
-  expect(screen.getByText('未达到')).toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: /低时延档/ }))
-  expect(screen.getByRole('button', { name: /低时延档/ })).toHaveAttribute('aria-pressed', 'true')
-  expect(screen.getByText('40,003.0 条/s')).toBeInTheDocument()
-  expect(screen.getByText('6.92 ms')).toBeInTheDocument()
+  expect(screen.getByText('主结论：10 万吞吐与 p95 同窗核对')).toBeInTheDocument()
+  expect(screen.getByText(/主结论取本档：本轮稳态完成 104,054\.8 条\/s、p95 39\.42 ms，三项目标均达到/)).toBeInTheDocument()
+  expect(screen.getAllByText('达到')).toHaveLength(3)
+  fireEvent.click(screen.getByRole('button', { name: /低负载对照/ }))
+  expect(screen.getByRole('button', { name: /低负载对照/ })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByText('40,000.0 条/s')).toBeInTheDocument()
+  expect(screen.getByText('2.29 ms')).toBeInTheDocument()
+  expect(screen.getByText(/只作为时延对照，不替代高吞吐档的主结论/)).toBeInTheDocument()
+  expect(screen.getAllByText('未达到')).toHaveLength(1)
   expect(screen.getAllByText('达到')).toHaveLength(2)
 })
 
 it('labels a packaged archive separately from a local re-run', () => {
-  const archived = { ...report, profiles: report.profiles.map(item => ({ ...item, source: 'archive' as const })) }
+  const archived = { ...report, profiles: report.profiles.map(item => ({
+    ...item, source: 'archive' as const,
+    git_revision: '7352885a1721305fe8b1aafa11c5871f535277d3',
+    driver_sha256: '15f297e79f2b009f3bb1d3098aeb9fcb66799469e64084605988ab4c5c572674',
+  })) }
   render(<FeatureVisibleProfilesPanel report={archived} error="" />)
   expect(screen.getAllByText(/仓库归档/).length).toBeGreaterThan(0)
   expect(screen.getByText(/随仓库交付的最终验收归档（不是本机重跑）/)).toBeInTheDocument()
+  expect(screen.getByText(/压测源码提交 7352885a1721/)).toBeInTheDocument()
+  expect(screen.getByText(/驱动 SHA-256 15f297e79f2b…/)).toBeInTheDocument()
 })
 
 it('shows an explicit missing-report state for a profile without a complete report', () => {
@@ -62,5 +72,5 @@ it('shows an explicit missing-report state for a profile without a complete repo
   }
   render(<FeatureVisibleProfilesPanel report={missing} error="" />)
   expect(screen.getByText('本机尚无该档位的完整压测报告')).toBeInTheDocument()
-  expect(screen.queryByText('104,003.8 条/s')).not.toBeInTheDocument()
+  expect(screen.queryByText('104,054.8 条/s')).not.toBeInTheDocument()
 })

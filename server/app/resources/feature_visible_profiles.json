@@ -1,17 +1,24 @@
 {
   "archive_version": "feature-visible-profiles-archive-v1",
-  "archived_at": "2026-12-30",
-  "description": "FEATURE_VISIBLE 最终验收轮次的脱敏摘要；原始报告保留在 server/data/feature-visible，不进入 Git 或镜像。",
+  "archived_at": "2026-12-31",
+  "measured_git_revision": "7352885a1721305fe8b1aafa11c5871f535277d3",
+  "driver_sha256": "15f297e79f2b009f3bb1d3098aeb9fcb66799469e64084605988ab4c5c572674",
+  "compose_sha256": "be1136f59e5f3fd58d2bcd4d32a8ece335b43d1a263ef2b6ca2a0cd5f755e974",
+  "description": "2026-12-31 在提交 7352885 上以全新隔离 Compose 项目分别重跑 throughput 与 latency 两档的脱敏摘要；原始报告留在 server/data/feature-visible，不进入 Git 或镜像。",
   "profiles": {
     "throughput": {
-      "source_report": "server/data/feature-visible/9ceb0ab34a1c407faa48775293d96b5a/report.json",
-      "source_report_sha256": "1b730ffd853ef72543fa37be463985af31425dc47b1c70289be41d35dfe2e8dd",
+      "source_report": "server/data/feature-visible/714316f2fa894e3299028b2e8f1e1c81/report.json",
+      "source_report_sha256": "6a4bcd675e6fa0137ede55abe5468b982fbd03b46859a4233e4e31a80e90363a",
+      "git_revision": "7352885a1721305fe8b1aafa11c5871f535277d3",
+      "driver_sha256": "15f297e79f2b009f3bb1d3098aeb9fcb66799469e64084605988ab4c5c572674",
       "benchmark": "FEATURE_VISIBLE",
       "complete": true,
-      "run": "9ceb0ab34a1c407faa48775293d96b5a",
-      "started_utc": "2026-12-21T09:01:33.818350+00:00",
+      "run": "714316f2fa894e3299028b2e8f1e1c81",
+      "started_utc": "2026-12-30T17:27:08.695890+00:00",
+      "measurement_start_utc": "2026-12-30T17:27:35.635435+00:00",
       "records": 2080000,
       "workload": {
+        "profile": "throughput",
         "lanes": 8,
         "seconds": 20,
         "rate_per_lane": 13000,
@@ -19,32 +26,36 @@
         "redis_batch": 256
       },
       "steady": {
-        "feature_visible_per_s": 104003.8,
-        "offered_per_s": 104003.2,
-        "p95_ms": 590.9033359007933,
-        "p99_ms": 641.9492090003587,
-        "backlog_at_start": 493,
-        "backlog_at_end": 487,
-        "backlog_change": -6
+        "feature_visible_per_s": 104054.8,
+        "offered_per_s": 104027.2,
+        "p95_ms": 39.42198900001585,
+        "p99_ms": 77.72255334981537,
+        "backlog_at_start": 429,
+        "backlog_at_end": 153,
+        "backlog_change": -276
       },
       "readback": {
         "records": 2080000
       },
       "reference_targets": {
         "throughput_over_100k": true,
-        "p95_under_100ms": false,
+        "p95_under_100ms": true,
         "backlog_not_growing": true
       }
     },
     "latency": {
-      "source_report": "server/data/feature-visible/c903ffff1bc1460d8b06292783c6e6fd/report.json",
-      "source_report_sha256": "0680bc82fc615ca68c8f2d3d588b9e11f6b945b738fc7f9430ee9123010643e3",
+      "source_report": "server/data/feature-visible/c91bdd58824343388c8bed17f2dc3f5e/report.json",
+      "source_report_sha256": "a3a3692fd2ebe289c791d3ba4948f3a2c5ae22592291afddcedc46dd5e644933",
+      "git_revision": "7352885a1721305fe8b1aafa11c5871f535277d3",
+      "driver_sha256": "15f297e79f2b009f3bb1d3098aeb9fcb66799469e64084605988ab4c5c572674",
       "benchmark": "FEATURE_VISIBLE",
       "complete": true,
-      "run": "c903ffff1bc1460d8b06292783c6e6fd",
-      "started_utc": "2026-12-21T09:03:00.617101+00:00",
+      "run": "c91bdd58824343388c8bed17f2dc3f5e",
+      "started_utc": "2026-12-30T17:25:49.951301+00:00",
+      "measurement_start_utc": "2026-12-30T17:26:19.320466+00:00",
       "records": 800000,
       "workload": {
+        "profile": "latency",
         "lanes": 8,
         "seconds": 20,
         "rate_per_lane": 5000,
@@ -52,13 +63,13 @@
         "redis_batch": 256
       },
       "steady": {
-        "feature_visible_per_s": 40003.0,
+        "feature_visible_per_s": 40000.0,
         "offered_per_s": 40000.0,
-        "p95_ms": 6.923858600839593,
-        "p99_ms": 16.853184121064277,
-        "backlog_at_start": 102,
-        "backlog_at_end": 72,
-        "backlog_change": -30
+        "p95_ms": 2.2929404499677726,
+        "p99_ms": 3.1433947198365795,
+        "backlog_at_start": 0,
+        "backlog_at_end": 0,
+        "backlog_change": 0
       },
       "readback": {
         "records": 800000

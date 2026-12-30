@@ -1,0 +1,386 @@
+{
+  "complete": true,
+  "benchmark": "FEATURE_VISIBLE",
+  "run": "c91bdd58824343388c8bed17f2dc3f5e",
+  "workload": {
+    "profile": "latency",
+    "lanes": 8,
+    "seconds": 20,
+    "rate_per_lane": 5000,
+    "assets": 39,
+    "redis_batch": 256
+  },
+  "checkpoint_ms": 5000,
+  "image": "marketlens-flink:feature-visible",
+  "driver_sha256": "15f297e79f2b009f3bb1d3098aeb9fcb66799469e64084605988ab4c5c572674",
+  "started_utc": "2026-12-30T17:25:49.951301+00:00",
+  "excludes": [
+    "model_inference",
+    "alerts",
+    "durable_business_delivery"
+  ],
+  "runs": [
+    "af9e06f724df44ca863c01f9c50f525b",
+    "d0f5b39f1ee145c4a570f0c73dfa1eb9",
+    "736ae41713d84a2795f1edb93cf46fc3",
+    "ccf6a4942b4d4674b9b8a45cbc366a5a",
+    "ff2656e4b83144d99c8611a00e9a104d",
+    "b55031dbe91f4990bae006bd7dfc4271",
+    "5b8c9bbee9354757bf5f68feec214eb9",
+    "3e948effdcd34037a2d9049bb924c8d2"
+  ],
+  "job_ready_ms": [
+    2614.9764109999296,
+    1447.5014809999038,
+    3441.695514999992,
+    4177.448971999979,
+    4698.927601000037,
+    4168.733528999837,
+    2144.3207549998533,
+    3925.4800579999483
+  ],
+  "measurement_start_utc": "2026-12-30T17:26:19.320466+00:00",
+  "worker_cpu_s": [
+    8.684388803000001,
+    8.691024293,
+    8.658460135,
+    8.657245907,
+    8.650250189000001,
+    8.709990340000001,
+    8.611076692,
+    8.620200633
+  ],
+  "records": 800000,
+  "offered_per_s": 40006.82007863874,
+  "feature_visible_per_s": 40002.917808824546,
+  "elapsed_s": 19.99854120200007,
+  "send_s": 19.99659054199992,
+  "drain_s": 0.0,
+  "input_to_feature_visible_ms": {
+    "p50": 1.5918609999516775,
+    "p95": 4.066522999903555,
+    "p99": 23.109420629909895,
+    "max": 91.12062400004106
+  },
+  "kafka_ack_ms": {
+    "p50": 0.5971130000261837,
+    "p95": 1.5173585500178866,
+    "p99": 4.141659130032172,
+    "max": 62.610050000103
+  },
+  "feature_compute_ms": {
+    "p50": 0.001885,
+    "p95": 0.008327,
+    "p99": 0.016738,
+    "max": 18.85214
+  },
+  "schedule_lag_ms": {
+    "p50": 0.6945739999082434,
+    "p95": 1.2091873498661694,
+    "p99": 1.8029944097611446,
+    "max": 60.15078199993695
+  },
+  "max_backlog": 144,
+  "timeline": [
+    {
+      "second": 0,
+      "sent": 0,
+      "visible": 0,
+      "backlog": 0
+    },
+    {
+      "second": 1,
+      "sent": 40064,
+      "visible": 39920,
+      "backlog": 144
+    },
+    {
+      "second": 2,
+      "sent": 80000,
+      "visible": 79942,
+      "backlog": 58
+    },
+    {
+      "second": 3,
+      "sent": 120064,
+      "visible": 119936,
+      "backlog": 128
+    },
+    {
+      "second": 4,
+      "sent": 160000,
+      "visible": 160000,
+      "backlog": 0
+    },
+    {
+      "second": 5,
+      "sent": 200064,
+      "visible": 199940,
+      "backlog": 124
+    },
+    {
+      "second": 6,
+      "sent": 240000,
+      "visible": 240000,
+      "backlog": 0
+    },
+    {
+      "second": 7,
+      "sent": 280064,
+      "visible": 279964,
+      "backlog": 100
+    },
+    {
+      "second": 8,
+      "sent": 320000,
+      "visible": 320000,
+      "backlog": 0
+    },
+    {
+      "second": 9,
+      "sent": 360064,
+      "visible": 359961,
+      "backlog": 103
+    },
+    {
+      "second": 10,
+      "sent": 400000,
+      "visible": 400000,
+      "backlog": 0
+    },
+    {
+      "second": 11,
+      "sent": 440064,
+      "visible": 439937,
+      "backlog": 127
+    },
+    {
+      "second": 12,
+      "sent": 480000,
+      "visible": 480000,
+      "backlog": 0
+    },
+    {
+      "second": 13,
+      "sent": 520064,
+      "visible": 519940,
+      "backlog": 124
+    },
+    {
+      "second": 14,
+      "sent": 560000,
+      "visible": 560000,
+      "backlog": 0
+    },
+    {
+      "second": 15,
+      "sent": 600064,
+      "visible": 599957,
+      "backlog": 107
+    },
+    {
+      "second": 16,
+      "sent": 640000,
+      "visible": 639999,
+      "backlog": 1
+    },
+    {
+      "second": 17,
+      "sent": 680064,
+      "visible": 679950,
+      "backlog": 114
+    },
+    {
+      "second": 18,
+      "sent": 720000,
+      "visible": 720000,
+      "backlog": 0
+    },
+    {
+      "second": 19,
+      "sent": 760064,
+      "visible": 759945,
+      "backlog": 119
+    },
+    {
+      "second": 20,
+      "sent": 800000,
+      "visible": 800000,
+      "backlog": 0
+    }
+  ],
+  "steady": {
+    "excluded_warmup_s": 10,
+    "duration_s": 10,
+    "offered_per_s": 40000.0,
+    "feature_visible_per_s": 40000.0,
+    "input_to_feature_visible_ms": {
+      "p50": 1.503550500046913,
+      "p95": 2.2929404499677726,
+      "p99": 3.1433947198365795,
+      "max": 7.275155999877825
+    },
+    "backlog_at_start": 0,
+    "backlog_at_end": 0,
+    "backlog_change": 0,
+    "remaining_records_after_window": 0
+  },
+  "reference_targets": {
+    "throughput_over_100k": false,
+    "p95_under_100ms": true,
+    "backlog_not_growing": true
+  },
+  "readback": {
+    "records": 800000,
+    "elapsed_ms": 903.6833029999798,
+    "per_lane": [
+      {
+        "records": 100000,
+        "elapsed_ms": 899.5608529999117
+      },
+      {
+        "records": 100000,
+        "elapsed_ms": 895.7113609999396
+      },
+      {
+        "records": 100000,
+        "elapsed_ms": 903.6833029999798
+      },
+      {
+        "records": 100000,
+        "elapsed_ms": 900.6131259998256
+      },
+      {
+        "records": 100000,
+        "elapsed_ms": 902.2552510000423
+      },
+      {
+        "records": 100000,
+        "elapsed_ms": 895.660843999849
+      },
+      {
+        "records": 100000,
+        "elapsed_ms": 900.4957140000442
+      },
+      {
+        "records": 100000,
+        "elapsed_ms": 900.1972399998976
+      }
+    ]
+  },
+  "finalization": [
+    {
+      "final_checkpoint_ms": 270.31142600003477,
+      "input_target": 100001,
+      "input_committed": 100001,
+      "commit_wait_ms": 7801.3058139999885,
+      "checkpoints": {
+        "restored": 0,
+        "total": 13,
+        "in_progress": 0,
+        "completed": 13,
+        "failed": 0
+      },
+      "savepoint": true
+    },
+    {
+      "final_checkpoint_ms": 258.87087899991457,
+      "input_target": 100001,
+      "input_committed": 100001,
+      "commit_wait_ms": 1.1363090000031661,
+      "checkpoints": {
+        "restored": 0,
+        "total": 13,
+        "in_progress": 0,
+        "completed": 13,
+        "failed": 0
+      },
+      "savepoint": true
+    },
+    {
+      "final_checkpoint_ms": 258.10754400004043,
+      "input_target": 100001,
+      "input_committed": 100001,
+      "commit_wait_ms": 0.9518919998754427,
+      "checkpoints": {
+        "restored": 0,
+        "total": 12,
+        "in_progress": 0,
+        "completed": 12,
+        "failed": 0
+      },
+      "savepoint": true
+    },
+    {
+      "final_checkpoint_ms": 256.9292810001116,
+      "input_target": 100001,
+      "input_committed": 100001,
+      "commit_wait_ms": 1.046861000077115,
+      "checkpoints": {
+        "restored": 0,
+        "total": 11,
+        "in_progress": 0,
+        "completed": 11,
+        "failed": 0
+      },
+      "savepoint": true
+    },
+    {
+      "final_checkpoint_ms": 256.96652400006315,
+      "input_target": 100001,
+      "input_committed": 100001,
+      "commit_wait_ms": 1.038823000044431,
+      "checkpoints": {
+        "restored": 0,
+        "total": 11,
+        "in_progress": 0,
+        "completed": 11,
+        "failed": 0
+      },
+      "savepoint": true
+    },
+    {
+      "final_checkpoint_ms": 256.71004500009076,
+      "input_target": 100001,
+      "input_committed": 100001,
+      "commit_wait_ms": 1.028740000037942,
+      "checkpoints": {
+        "restored": 0,
+        "total": 10,
+        "in_progress": 0,
+        "completed": 10,
+        "failed": 0
+      },
+      "savepoint": true
+    },
+    {
+      "final_checkpoint_ms": 257.3381199999858,
+      "input_target": 100001,
+      "input_committed": 100001,
+      "commit_wait_ms": 1.0555420001310267,
+      "checkpoints": {
+        "restored": 0,
+        "total": 9,
+        "in_progress": 0,
+        "completed": 9,
+        "failed": 0
+      },
+      "savepoint": true
+    },
+    {
+      "final_checkpoint_ms": 257.8408879999188,
+      "input_target": 100001,
+      "input_committed": 100001,
+      "commit_wait_ms": 1.1252269998749398,
+      "checkpoints": {
+        "restored": 0,
+        "total": 9,
+        "in_progress": 0,
+        "completed": 9,
+        "failed": 0
+      },
+      "savepoint": true
+    }
+  ],
+  "driver_cpu_s": 0.9578585019999997
+}

@@ -49,6 +49,22 @@ if [[ ! -d "$data_root" ]]; then
     exit 1
 fi
 
+if command -v python3 >/dev/null 2>&1; then
+    python_bin=python3
+elif command -v python >/dev/null 2>&1; then
+    python_bin=python
+else
+    echo "需要 Python 3 在宿主机生成研究摘要的短文件名副本（Docker Desktop 无法直接读取超长中文文件名）。" >&2
+    exit 1
+fi
+research_source="$data_root/全球资金信息摘要/上科大版本摘要"
+research_output="$ROOT/server/data/container-sources/research"
+"$python_bin" "$ROOT/scripts/prepare_research.py" --source "$research_source" --output "$research_output"
+if [[ $? -ne 0 ]]; then
+    exit 1
+fi
+echo "研究摘要短文件名副本已在宿主机准备；原始数据保持只读。"
+
 args=(compose up -d)
 if [[ "${MARKETLENS_NO_BUILD:-0}" != "1" ]]; then
     args+=(--build)

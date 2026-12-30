@@ -1,0 +1,46 @@
+﻿[
+    {
+        "profile":  "latency",
+        "project":  "mlfv-v093-latency-20261231",
+        "run":  "c91bdd58824343388c8bed17f2dc3f5e",
+        "directory":  "server/data/feature-visible/c91bdd58824343388c8bed17f2dc3f5e",
+        "complete":  true,
+        "started_utc":  "2026-12-30T17:25:49.951301+00:00",
+        "measurement_start_utc":  "2026-12-30T17:26:19.320466+00:00",
+        "records":  800000,
+        "steady_throughput":  40000.0,
+        "steady_offered":  40000.0,
+        "steady_p95_ms":  2.2929404499677726,
+        "steady_p99_ms":  3.1433947198365795,
+        "backlog_start":  0,
+        "backlog_end":  0,
+        "reference_targets":  {
+                                  "throughput_over_100k":  false,
+                                  "p95_under_100ms":  true,
+                                  "backlog_not_growing":  true
+                              },
+        "run_exit":  0
+    },
+    {
+        "profile":  "throughput",
+        "project":  "mlfv-v093-throughput-20261231",
+        "run":  "714316f2fa894e3299028b2e8f1e1c81",
+        "directory":  "server/data/feature-visible/714316f2fa894e3299028b2e8f1e1c81",
+        "complete":  true,
+        "started_utc":  "2026-12-30T17:27:08.695890+00:00",
+        "measurement_start_utc":  "2026-12-30T17:27:35.635435+00:00",
+        "records":  2080000,
+        "steady_throughput":  104054.8,
+        "steady_offered":  104027.2,
+        "steady_p95_ms":  39.42198900001585,
+        "steady_p99_ms":  77.72255334981537,
+        "backlog_start":  429,
+        "backlog_end":  153,
+        "reference_targets":  {
+                                  "throughput_over_100k":  true,
+                                  "p95_under_100ms":  true,
+                                  "backlog_not_growing":  true
+                              },
+        "run_exit":  0
+    }
+]

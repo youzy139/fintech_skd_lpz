@@ -1,0 +1,106 @@
+﻿[
+    {
+        "Service":  "alert-service",
+        "State":  "running",
+        "Health":  "healthy",
+        "ExitCode":  0,
+        "Image":  "sha256:89b5d8a4473b48d3d9546f74380b219ff937014d54044aecf3472f38db1485fe",
+        "Status":  "Up 4 minutes (healthy)"
+    },
+    {
+        "Service":  "backend",
+        "State":  "running",
+        "Health":  "healthy",
+        "ExitCode":  0,
+        "Image":  "marketlens-backend:1.0.0",
+        "Status":  "Up 30 seconds (healthy)"
+    },
+    {
+        "Service":  "bootstrap",
+        "State":  "exited",
+        "Health":  "",
+        "ExitCode":  0,
+        "Image":  "sha256:89b5d8a4473b48d3d9546f74380b219ff937014d54044aecf3472f38db1485fe",
+        "Status":  "Exited (0) 6 minutes ago"
+    },
+    {
+        "Service":  "clickhouse",
+        "State":  "running",
+        "Health":  "healthy",
+        "ExitCode":  0,
+        "Image":  "marketlens-clickhouse:25.8.4.13",
+        "Status":  "Up 24 minutes (healthy)"
+    },
+    {
+        "Service":  "data-service",
+        "State":  "running",
+        "Health":  "healthy",
+        "ExitCode":  0,
+        "Image":  "sha256:89b5d8a4473b48d3d9546f74380b219ff937014d54044aecf3472f38db1485fe",
+        "Status":  "Up 6 minutes (healthy)"
+    },
+    {
+        "Service":  "feature-service",
+        "State":  "running",
+        "Health":  "healthy",
+        "ExitCode":  0,
+        "Image":  "sha256:89b5d8a4473b48d3d9546f74380b219ff937014d54044aecf3472f38db1485fe",
+        "Status":  "Up 6 minutes (healthy)"
+    },
+    {
+        "Service":  "frontend",
+        "State":  "running",
+        "Health":  "healthy",
+        "ExitCode":  0,
+        "Image":  "marketlens-frontend:1.0.0",
+        "Status":  "Up 25 seconds (healthy)"
+    },
+    {
+        "Service":  "kafka",
+        "State":  "running",
+        "Health":  "healthy",
+        "ExitCode":  0,
+        "Image":  "apache/kafka:4.3.2",
+        "Status":  "Up 24 minutes (healthy)"
+    },
+    {
+        "Service":  "minio",
+        "State":  "running",
+        "Health":  "healthy",
+        "ExitCode":  0,
+        "Image":  "marketlens-minio:2025.09.07",
+        "Status":  "Up 24 minutes (healthy)"
+    },
+    {
+        "Service":  "mysql",
+        "State":  "running",
+        "Health":  "healthy",
+        "ExitCode":  0,
+        "Image":  "mysql:8.4.13",
+        "Status":  "Up 24 minutes (healthy)"
+    },
+    {
+        "Service":  "prepare-research",
+        "State":  "exited",
+        "Health":  "",
+        "ExitCode":  0,
+        "Image":  "sha256:89b5d8a4473b48d3d9546f74380b219ff937014d54044aecf3472f38db1485fe",
+        "Status":  "Exited (0) 24 minutes ago"
+    },
+    {
+        "Service":  "redis",
+        "State":  "running",
+        "Health":  "healthy",
+        "ExitCode":  0,
+        "Image":  "redis:8.0.5-alpine",
+        "Status":  "Up 24 minutes (healthy)"
+    },
+    {
+        "Service":  "replay-service",
+        "State":  "running",
+        "Health":  "healthy",
+        "ExitCode":  0,
+        "Image":  "sha256:89b5d8a4473b48d3d9546f74380b219ff937014d54044aecf3472f38db1485fe",
+        "Status":  "Up 6 minutes (healthy)"
+    }
+]
