@@ -11,6 +11,7 @@ from app.services.contracts import CatalogReader
 from app.services.remote_feature import RemoteFeatureClient
 from market_core.models.alerts import alert_evidence as build_alert_evidence
 from market_core.models.alerts import generate_alerts
+from market_core.models.alert_episodes import summarize_alert_episodes
 
 
 class AlertService:
@@ -43,6 +44,12 @@ class AlertService:
 
     def list_alerts(self, limit: int) -> list[dict[str, Any]]:
         return list(reversed(self.alerts[-limit:]))
+
+    def list_alert_episodes(self, limit: int) -> dict[str, Any]:
+        collection = summarize_alert_episodes([state["date"] for state in self.states], self.alerts)
+        collection["returned_episode_count"] = min(limit, len(collection["episodes"]))
+        collection["episodes"] = collection["episodes"][:limit]
+        return collection
 
     def alert_rules(self) -> dict[str, Any]:
         return self.rule_manager.describe()

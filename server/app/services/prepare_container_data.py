@@ -61,9 +61,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="为 Linux 容器生成短文件名研究摘要副本，不修改原始文件")
     parser.add_argument("--source", type=Path)
     parser.add_argument("--output", type=Path, default=SERVER_ROOT / "data" / "container-sources" / "research")
+    parser.add_argument("--optional", action="store_true", help="缺少研究摘要时记录后跳过，不阻止主数据导入")
     args = parser.parse_args()
     source_root = args.source or load_config().data_root / "全球资金信息摘要" / "上科大版本摘要"
-    result = prepare_research_sources(source_root, args.output)
+    try:
+        result = prepare_research_sources(source_root, args.output)
+    except ValueError as error:
+        if not args.optional:
+            raise
+        print(f"跳过研究摘要短文件名副本：{error}", flush=True)
+        return 0
     print(f"容器研究摘要副本完成：{result}；目录：{args.output.resolve()}", flush=True)
     return 0
 

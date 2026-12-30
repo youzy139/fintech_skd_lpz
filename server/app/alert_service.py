@@ -66,6 +66,10 @@ def create_alert_app(service: AlertService | None = None, initialize: bool = Tru
     async def alerts(request: Request, limit: int = Query(100, ge=1, le=1000)):
         return request.app.state.service.list_alerts(limit)
 
+    @app.get("/api/alerts/episodes", tags=["alerts"])
+    async def alert_episodes(request: Request, limit: int = Query(100, ge=1, le=1000)):
+        return request.app.state.service.list_alert_episodes(limit)
+
     @app.get("/api/alerts/{rule}/{event_date}", tags=["alerts"])
     def evidence(rule: str, event_date: str, request: Request):
         try:

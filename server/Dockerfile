@@ -17,7 +17,7 @@ COPY server/config.example.json ./server/config.example.json
 
 RUN groupadd --gid 10001 marketlens \
     && useradd --uid 10001 --gid marketlens --no-create-home marketlens \
-    && mkdir -p /app/server/data \
+    && mkdir -p /app/server/data/container-sources/research \
     && chown -R marketlens:marketlens /app/server/data
 
 USER marketlens

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from './api'
 import { useAuth } from './Auth'
 import { numeric, percent } from './format'
-import { featureNames, ruleNames } from './labels'
+import { alertLevelNames, featureNames, ruleNames } from './labels'
 import Icon from './Icon'
 import { alertReviewUrl, ErrorMessage, Loading } from './ui'
 import type { Alert, ResearchCase } from './types'
@@ -131,7 +131,7 @@ function ReviewEvent({ selection, canReplay }: { selection: string; canReplay: b
     <section className="review-overview">
       <div className="review-heading">
         <h2>{alert.title}</h2><span>{item.event_time}</span>
-        <small className={`alert-level ${alert.level}`}>{alert.level === 'high' ? '高级别' : '中级别'}</small>
+        <small className={`alert-level ${alert.level}`}>{alertLevelNames[alert.level] ?? alert.level}</small>
         {canReplay && replayValid && <a href={`#/replay?start=${replay.start_date}&end=${replay.end_date}&mode=local`}>前往历史回放 <Icon name="arrow" /></a>}
       </div>
       <p>{conclusion.observation}</p>

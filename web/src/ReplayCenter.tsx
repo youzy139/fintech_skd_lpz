@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from './api'
 import { useAuth } from './Auth'
 import { directionTone, percent } from './format'
-import { featureNames } from './labels'
+import { confidenceLabel, featureNames } from './labels'
 import Icon from './Icon'
 import './replay-center.css'
 import { AlertList, ErrorMessage, Metric, Panel } from './ui'
@@ -205,7 +205,7 @@ export default function ReplayCenter() {
 
     {result ? <>
       <div className="metrics">
-        <Metric label="当日市场状态" value={state?.label ?? '历史特征准备中'} detail={state ? `模型置信度 ${percent(state.confidence)}` : '有效历史不足时不强行识别'} featured />
+        <Metric label="当日市场状态" value={state?.label ?? '历史特征准备中'} detail={state ? `${confidenceLabel} ${percent(state.confidence)}` : '有效历史不足时不强行识别'} featured />
         <Metric label="年化波动率" value={result.features.volatility === undefined ? '—' : percent(result.features.volatility)} />
         <Metric label="中期动量" value={result.features.momentum === undefined ? '—' : percent(result.features.momentum)} tone={directionTone(result.features.momentum)} />
         <Metric label="当日新增预警" value={result.alerts.length} /></div>

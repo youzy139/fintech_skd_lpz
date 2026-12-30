@@ -18,7 +18,21 @@ export type FeatureMetadata = { feature_contract: FeatureContract; model_paramet
 export type LatestFeatures = Pick<Regime, 'date' | 'features' | 'contributions' | 'model_version'>
 export type CalculationContract = { schema_version: number; version: string; model: Record<string, string | number>; alerts: Record<string, number>; feature_contract: FeatureContract; input_version: string; input_through: string }
 export type Regime = { date: string; label: string; cluster?: number; regime_id?: number; regime_identity?: string; confidence: number | null; model_version: string; trained_through: string; features: Record<string, number | null>; contributions: Contribution[] }
-export type Alert = { date: string; rule: string; level: string; title: string; evidence: string; value?: number; threshold?: number; rule_version?: string }
+export type AlertLevel = 'high' | 'medium' | 'info'
+export type Alert = { date: string; rule: string; level: AlertLevel; title: string; evidence: string; value?: number; threshold?: number; rule_version?: string }
+export type AlertEpisode = {
+  episode_id: string; rule: string; start_date: string; end_date: string; start_index: number; end_index: number; alert_count: number
+  level: AlertLevel; title: string; first_alert: Alert; latest_alert: Alert; alerts: Alert[]
+}
+export type AlertEpisodeCollection = {
+  episode_version: string; state_days: number; raw_alert_count: number; episode_count: number
+  alerts_by_level: Record<AlertLevel, number>; episodes_by_level: Record<AlertLevel, number>
+  returned_episode_count?: number; episodes: AlertEpisode[]; limitations?: string[]
+}
+export const emptyAlertEpisodes: AlertEpisodeCollection = {
+  episode_version: 'alert-episode-v1', state_days: 0, raw_alert_count: 0, episode_count: 0,
+  alerts_by_level: { high: 0, medium: 0, info: 0 }, episodes_by_level: { high: 0, medium: 0, info: 0 }, episodes: [], limitations: [],
+}
 export type Quality = { catalog_records: number; available_assets: number; loaded_assets: number; duplicate_dates: number; invalid_rows: number; total_rows: number; missing_assets: string[] }
 export type HomeSummary = { latest: Regime; alert_count: number; loaded_assets: number; total_rows: number; state_count: number }
 export type ReplayCalendar = { min_date: string; max_date: string; suggested_start: string; suggested_end: string }

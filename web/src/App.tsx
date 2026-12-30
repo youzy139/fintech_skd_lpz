@@ -5,7 +5,7 @@ import { api } from './api'
 import { useAuth } from './Auth'
 import { allowedPages, pages, resolvePage, type Page } from './navigation'
 import { ErrorMessage, Loading } from './ui'
-import type { Alert, Asset, Regime } from './types'
+import { emptyAlertEpisodes, type AlertEpisodeCollection, type Asset, type Regime } from './types'
 
 const Landing = lazy(() => import('./Landing'))
 const MarketOverview = lazy(() => import('./MarketOverview'))
@@ -19,7 +19,7 @@ const AlertCenter = lazy(() => import('./AlertCenter'))
 const Accounts = lazy(() => import('./Accounts'))
 const Audit = lazy(() => import('./Audit').then(module => ({ default: module.Audit })))
 const SystemStatus = lazy(() => import('./SystemStatus').then(module => ({ default: module.SystemStatus })))
-type DashboardData = { assets: Asset[]; latest: Regime | null; states: Regime[]; alerts: Alert[] }
+type DashboardData = { assets: Asset[]; latest: Regime | null; states: Regime[]; episodes: AlertEpisodeCollection }
 const marketPages: Page[] = ['overview', 'regimes', 'features', 'alerts']
 
 export default function App() {
@@ -37,13 +37,13 @@ export default function App() {
       const assetRequest = api<Asset[]>('/api/assets')
       if (!fullMarketAccess) {
         const assets = await assetRequest
-        setData({ assets, latest: null, states: [], alerts: [] })
+        setData({ assets, latest: null, states: [], episodes: emptyAlertEpisodes })
         return
       }
-      const [assets, latest, states, alerts] = await Promise.all([
-        assetRequest, api<Regime>('/api/regimes/latest'), api<Regime[]>('/api/regimes?limit=2000'), api<Alert[]>('/api/alerts?limit=100'),
+      const [assets, latest, states, episodes] = await Promise.all([
+        assetRequest, api<Regime>('/api/regimes/latest'), api<Regime[]>('/api/regimes?limit=2000'), api<AlertEpisodeCollection>('/api/alerts/episodes?limit=1000'),
       ])
-      setData({ assets, latest, states, alerts })
+      setData({ assets, latest, states, episodes })
     } catch (reason) { setError(reason instanceof Error ? reason.message : '无法连接数据服务') }
     finally { loadingRef.current = false; setLoading(false) }
   }, [fullMarketAccess])
@@ -71,10 +71,10 @@ export default function App() {
     const refresh = () => { void loadMarket() }
     content = <>
       {error && <ErrorMessage message={error} onRetry={refresh} />}
-      {page === 'overview' && <MarketOverview assets={data.assets} latest={data.latest} alerts={data.alerts} loading={loading} onRefresh={refresh} onNavigate={navigate} />}
+      {page === 'overview' && <MarketOverview assets={data.assets} latest={data.latest} episodes={data.episodes} loading={loading} onRefresh={refresh} onNavigate={navigate} />}
       {page === 'regimes' && data.latest && <RegimeAnalysis states={data.states} latest={data.latest} />}
       {page === 'features' && data.latest && <FeatureAnalysis states={data.states} latest={data.latest} />}
-      {page === 'alerts' && <AlertCenter alerts={data.alerts} onChanged={refresh} />}
+      {page === 'alerts' && <AlertCenter episodes={data.episodes} onChanged={refresh} />}
     </>
   }
   return <Workspace page={page} onNavigate={navigate}><Suspense fallback={<Loading>正在加载分析模块…</Loading>}>{content}</Suspense></Workspace>

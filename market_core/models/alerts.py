@@ -55,7 +55,8 @@ def _generate_state_alerts(states: list[dict], index: int, frame: pd.DataFrame, 
         threshold = float(history["correlation"].quantile(settings["correlation_quantile"]))
         alerts.append(Alert(state["date"], "HIGH_CORRELATION", "medium", "资产相关性异常", f"平均相关性 {correlation:.3f}，超过历史 {settings['correlation_quantile']:.0%} 分位", correlation, threshold, version))
     if settings["regime_change_enabled"] and index and state["label"] != states[index - 1]["label"]:
-        alerts.append(Alert(state["date"], "REGIME_CHANGE", "high", "市场状态切换", f"{states[index - 1]['label']} → {state['label']}", rule_version=version))
+        # 状态切换是观察市场结构变化的上下文，不等同于高波动/高相关这类风险事件。
+        alerts.append(Alert(state["date"], "REGIME_CHANGE", "info", "市场状态切换", f"{states[index - 1]['label']} → {state['label']}", rule_version=version))
     return alerts
 
 

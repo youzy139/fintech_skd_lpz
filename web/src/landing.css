@@ -48,6 +48,7 @@
 .confidence-ring svg, .confidence-ring b { grid-area: 1/1; }
 .confidence-ring b { font-size: 16px; padding-bottom: 1px; }
 .confidence-ring small { margin-top: 3px; color: var(--muted); font-size: 11px; }
+.confidence-note { margin: 0; padding: 0 20px 15px; color: var(--muted); font-size: 11px; line-height: 1.65; }
 .signals dl { margin-inline: 12px; }
 .risk-stream ul { display: grid; padding: 0 18px; margin: 0; height: calc(100% - 52px); grid-template-rows: repeat(4,minmax(46px,1fr)); }
 .risk-stream li { display: flex; gap: 9px; align-items: center; min-width: 0; }
@@ -55,6 +56,7 @@
 .risk-stream li b { flex: 1; min-width: 0; font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .risk-stream li span { border-radius: 4px; background: #fff4df; color: #a95600; padding: 3px 5px; font-size: 12px; }
 .risk-stream li .severe { background: #ffeded; color: #c52735; }
+.risk-stream li .info { background: #e8f1fb; color: #2f5f8f; }
 .risk-stream time { font-size: 12px; }
 .market-comparison { overflow: hidden; }
 .market-comparison table { min-width: 750px; }

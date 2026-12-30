@@ -184,6 +184,8 @@ test('管理员可以复核市场证据并完成真实两日回放', async ({ pa
   await page.setViewportSize({ width: 1440, height: 1000 })
 
   await page.getByRole('button', { name: '预警中心', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '预警 episode' })).toBeVisible()
+  await expect(page.getByText(/由 \d+ 条逐日预警按同规则连续状态日合并/)).toBeVisible()
   const reviewLink = page.getByRole('link', { name: '复盘', exact: true }).first()
   const reviewParams = new URLSearchParams((await reviewLink.getAttribute('href'))!.split('?')[1])
   const eventKey = `${reviewParams.get('rule')}/${reviewParams.get('date')}`
@@ -223,6 +225,7 @@ test('管理员可以复核市场证据并完成真实两日回放', async ({ pa
   await page.screenshot({ path: test.info().outputPath('research-case-replay-desktop.png'), fullPage: true })
 
   await page.getByRole('button', { name: /预警中心/ }).click()
+  await expect(page.getByRole('heading', { name: '预警 episode' })).toBeVisible()
   await page.getByRole('button', { name: '查看证据' }).first().click()
   await expect(page.getByRole('dialog')).toBeVisible()
   await expect(page.getByRole('dialog').getByText('训练数据截至', { exact: true })).toBeVisible()

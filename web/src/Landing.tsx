@@ -4,26 +4,27 @@ import { api } from './api'
 import Chart from './Chart'
 import Icon from './Icon'
 import { numeric, percent } from './format'
+import { alertLevelRank, alertLevelShort, confidenceFormula, confidenceHint, confidenceLabel } from './labels'
 import { ErrorMessage, Loading } from './ui'
 import type { Page } from './navigation'
-import type { Alert, Asset, AssetSeries, HomeSummary } from './types'
+import type { AlertEpisodeCollection, Asset, AssetSeries, HomeSummary } from './types'
 import './landing.css'
 
 const benchmarks = ['000300.SH', '399006.SZ', '000905.SH', '000688.SH', 'HSI.HI', 'SPX.GI']
 const ranges = [20, 60, 120, 250, 500]
 type Quote = { asset: Asset; points: AssetSeries['points'] }
 type Navigate = (page: Page) => void
-type Snapshot = { summary?: HomeSummary; alerts?: Alert[]; quotes: Quote[]; failures: string[] }
+type Snapshot = { summary?: HomeSummary; episodes?: AlertEpisodeCollection; quotes: Quote[]; failures: string[] }
 
 async function loadSnapshot(signal: AbortSignal): Promise<Snapshot> {
-  const [summary, alerts, assets] = await Promise.allSettled([
+  const [summary, episodes, assets] = await Promise.allSettled([
     api<HomeSummary>('/api/home/summary', signal),
-    api<Alert[]>('/api/alerts?limit=4', signal),
+    api<AlertEpisodeCollection>('/api/alerts/episodes?limit=1000', signal),
     api<Asset[]>('/api/assets', signal),
   ])
   const failures: string[] = []
   if (summary.status === 'rejected') failures.push('市场状态')
-  if (alerts.status === 'rejected') failures.push('风险动态')
+  if (episodes.status === 'rejected') failures.push('风险动态')
   const choices = assets.status === 'fulfilled' ? assets.value.filter(a => a.field === 'close') : []
   const rank = (code: string) => benchmarks.includes(code) ? benchmarks.indexOf(code) : benchmarks.length
   const selected = choices.sort((a, b) => rank(a.code) - rank(b.code)).slice(0, 5)
@@ -39,7 +40,7 @@ async function loadSnapshot(signal: AbortSignal): Promise<Snapshot> {
     return []
   })
   return { summary: summary.status === 'fulfilled' ? summary.value : undefined,
-    alerts: alerts.status === 'fulfilled' ? alerts.value : undefined, quotes, failures }
+    episodes: episodes.status === 'fulfilled' ? episodes.value : undefined, quotes, failures }
 }
 
 function change(points: Quote['points'], days: number) {
@@ -116,29 +117,34 @@ function PriceHistory({ quote }: { quote: Quote }) {
 function Signals({ snapshot, onNavigate }: { snapshot: Snapshot; onNavigate: Navigate }) {
   const latest = snapshot.summary?.latest
   const weight = latest?.confidence
+  const riskEpisodes = [...(snapshot.episodes?.episodes ?? [])]
+    .sort((left, right) => alertLevelRank[left.level] - alertLevelRank[right.level] || right.end_date.localeCompare(left.end_date) || right.start_date.localeCompare(left.start_date))
+    .slice(0, 4)
   return <aside className="signals">
     <section className="desk-panel regime-snapshot">
       <div className="desk-head"><h2>市场状态</h2><button className="desk-link" onClick={() => onNavigate('regimes')}>状态分析<Icon name="right" /></button></div>
       {latest ? <>
         <div className="regime-today">
           <div><strong>{latest.label}</strong><time>观测日 {latest.date}</time></div>
-          <div className="confidence-ring" title="聚类距离权重，不代表预测正确率">
+          <div className="confidence-ring" title={confidenceFormula}>
             <svg width="94" height="52" viewBox="0 0 100 54" aria-hidden="true">
               <path d="M6 50a44 44 0 1 1 88 0" fill="none" stroke="#e8edf5" strokeWidth="8" />
               {weight != null && <path d="M6 50a44 44 0 1 1 88 0" fill="none" stroke="#3577de" strokeWidth="8" pathLength="100" strokeDasharray={`${weight * 100} 100`} />}
             </svg>
-            <b>{percent(weight, 1)}</b><small>模型置信度</small>
+            <b>{percent(weight, 1)}</b><small>{confidenceLabel}</small>
           </div>
         </div>
         <dl>{[['年化波动率', percent(latest.features.volatility)], ['60日动量', percent(latest.features.momentum)], ['平均相关性', numeric(latest.features.correlation, 3)]].map(([title, value]) =>
           <div key={title}><dt>{title}</dt><dd>{value}</dd></div>)}</dl>
+        <p className="confidence-note">{confidenceHint}</p>
       </> : <p className="empty">暂无市场状态</p>}
     </section>
     <section className="desk-panel risk-stream">
       <div className="desk-head"><h2>风险动态</h2><button className="desk-link" onClick={() => onNavigate('alerts')}>全部预警<Icon name="right" /></button></div>
-      {snapshot.alerts?.length ? <ul>{snapshot.alerts.map((alert, index) =>
-        <li key={index}><span className={alert.level === 'high' ? 'severe' : ''}>{alert.level === 'high' ? '高' : '中'}</span>
-          <b title={alert.title}>{alert.title}</b><time>{alert.date}</time></li>)}</ul> : <p className="empty">{snapshot.alerts ? '暂无历史预警' : '预警暂不可用'}</p>}
+      {riskEpisodes.length ? <ul>{riskEpisodes.map(episode =>
+        <li key={episode.episode_id}><span className={episode.level === 'high' ? 'severe' : episode.level === 'info' ? 'info' : ''}>{alertLevelShort[episode.level]}</span>
+          <b title={episode.title}>{episode.title}</b><time title={`${episode.start_date} 至 ${episode.end_date}`}>{episode.end_date}{episode.alert_count > 1 ? ` · ${episode.alert_count}日` : ''}</time></li>
+      )}</ul> : <p className="empty">{snapshot.episodes ? '暂无历史预警' : '预警暂不可用'}</p>}
     </section>
   </aside>
 }

@@ -59,6 +59,11 @@ def test_history_and_daily_alert_generation_have_identical_results():
 
     assert incremental == expected
     assert {item["rule"] for item in expected} == {"HIGH_VOLATILITY", "HIGH_CORRELATION", "REGIME_CHANGE"}
+    assert {item["rule"]: item["level"] for item in expected} == {
+        "HIGH_VOLATILITY": "high",
+        "HIGH_CORRELATION": "medium",
+        "REGIME_CHANGE": "info",
+    }
     assert {item["date"] for item in expected} == {"2024-03-01"}
     assert generate_alerts([], 0.9, 0.9) == []
     assert generate_latest_alerts([], 0.9, 0.9) == []
@@ -140,7 +145,19 @@ def test_alert_application_has_independent_contract_and_identity():
         schema = http.get("/openapi.json").json()
         assert schema["info"]["title"] == "MarketLens 预警服务"
         assert "/api/alerts" in schema["paths"]
+        assert "/api/alerts/episodes" in schema["paths"]
         assert "/api/regimes" not in schema["paths"]
+        episodes = http.get("/api/alerts/episodes?limit=2").json()
+        assert episodes["episode_version"] == "alert-episode-v1"
+        assert episodes["raw_alert_count"] == 3
+        assert episodes["episode_count"] == 3
+        assert episodes["returned_episode_count"] == 2
+        assert len(episodes["episodes"]) == 2
+        assert episodes["alerts_by_level"] == {"high": 1, "medium": 1, "info": 1}
+        assert episodes["episodes_by_level"] == {"high": 1, "medium": 1, "info": 1}
+        assert episodes["episodes"][0]["rule"] == "REGIME_CHANGE"
+        assert episodes["episodes"][0]["level"] == "info"
+        assert episodes["episodes"][0]["alerts"][0]["date"] == "2024-03-01"
 
 
 def test_alert_application_maps_feature_dependency_failure():
@@ -195,6 +212,8 @@ def test_main_proxies_only_alerts_to_alert_service(monkeypatch):
         response = http.get("/api/alerts?limit=1", headers={"X-Request-ID": "trace.alert-1"})
         assert response.status_code == 200
         assert response.json()[0]["rule"] == "HIGH_VOLATILITY"
+        episodes = http.get("/api/alerts/episodes?limit=2")
+        assert episodes.status_code == 200
         assert http.get("/api/regimes/latest").json()["label"] == "高波动"
         ready = http.get("/api/health/ready")
         assert ready.status_code == 200
@@ -204,6 +223,7 @@ def test_main_proxies_only_alerts_to_alert_service(monkeypatch):
     assert request.full_url == "http://alert-service:8000/api/alerts?limit=1"
     assert request.headers["X-request-id"] == "trace.alert-1"
     assert timeout == 5.0
+    assert calls[1][0].full_url == "http://alert-service:8000/api/alerts/episodes?limit=2"
 
 
 def test_main_routes_rule_management_and_evidence_to_alert_service(monkeypatch):

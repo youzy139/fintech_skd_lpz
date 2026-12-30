@@ -5,10 +5,10 @@ import { useAuth } from './Auth'
 import { api } from './api'
 import { chartAxis, chartColors } from './chartTheme'
 import { downloadCsv, numeric, percent } from './format'
-import { featureNames } from './labels'
+import { confidenceHint, confidenceLabel, featureNames } from './labels'
 import { buildMarketWorkspaceLink, emptyMarketWorkspace, parseMarketWorkspaceLink, restrictSharedWorkspace, type MarketWorkspaceDraft } from './researchLinks'
-import { AlertList, ErrorMessage, Loading } from './ui'
-import type { Alert, Asset, AssetSeries, Regime, ResearchWorkspace } from './types'
+import { EpisodeList, ErrorMessage, Loading } from './ui'
+import type { AlertEpisodeCollection, Asset, AssetSeries, Regime, ResearchWorkspace } from './types'
 import { allowedPages, type Page } from './navigation'
 import './market-overview.css'
 
@@ -53,7 +53,7 @@ function QuoteSummary({ points, field, unit }: Pick<AssetSeries, 'points' | 'fie
   </div>
 }
 
-export default function MarketOverview({ assets, latest, alerts, loading, onRefresh, onNavigate }: { assets: Asset[]; latest: Regime | null; alerts: Alert[]; loading: boolean; onRefresh: () => void; onNavigate: (page: Page) => void }) {
+export default function MarketOverview({ assets, latest, episodes, loading, onRefresh, onNavigate }: { assets: Asset[]; latest: Regime | null; episodes: AlertEpisodeCollection; loading: boolean; onRefresh: () => void; onNavigate: (page: Page) => void }) {
   const { user } = useAuth()
   const canReplay = allowedPages(user.domains, user.role, user.assets).includes('replay')
   const [workspace, setWorkspace] = useState<WorkspaceDraft>(emptyMarketWorkspace)
@@ -245,7 +245,9 @@ export default function MarketOverview({ assets, latest, alerts, loading, onRefr
               </button>
             </div>
           })}
-          {!filteredAssets.length && <div className="empty">{workspace.watchlist_only && !workspace.watchlist.length ? '观察列表为空，请先加入资产' : '无匹配资产'}</div>}
+          {!filteredAssets.length && <div className="empty">{workspace.watchlist_only && !workspace.watchlist.length
+            ? <><p>观察列表为空，请先加入资产</p><button className="quiet" onClick={() => updateWorkspace({ watchlist_only: false })}>显示全部资产</button></>
+            : '无匹配资产'}</div>}
         </div>
         <div className="quote-actions">
           <button disabled={initializing} onClick={() => void copyResearchLink()}><Icon name="share" />复制研究链接</button>
@@ -296,7 +298,7 @@ export default function MarketOverview({ assets, latest, alerts, loading, onRefr
         </div>
         <div className="market-readings">
           <div><span>当前市场状态</span><strong>{latest.label}</strong></div>
-          <div><span>模型置信度</span><strong>{percent(latest.confidence, 1)}</strong></div>
+          <div><span>{confidenceLabel}</span><strong>{percent(latest.confidence, 1)}</strong></div>
           <div><span>年化波动率 · 20 日</span><strong>{percent(latest.features.volatility)}</strong></div>
           <div><span>中期动量 · 60 日</span><strong className={tone(latest.features.momentum)}>{percent(latest.features.momentum)}</strong></div>
         </div>
@@ -304,7 +306,7 @@ export default function MarketOverview({ assets, latest, alerts, loading, onRefr
           <span>训练截止 {latest.trained_through}</span>
           <span>模型 <code>{latest.model_version}</code></span>
         </div>
-        <p>置信度反映模型对当前状态的判断，不代表预测正确率。</p>
+        <p>{confidenceHint}</p>
       </section>
       <section className="market-factors">
         <div className="quote-heading">
@@ -322,12 +324,12 @@ export default function MarketOverview({ assets, latest, alerts, loading, onRefr
       </section>
       <section className="market-signals">
         <div className="quote-heading">
-          <h2>近期风险信号 <small>已加载 {alerts.length} 条 · 最多 100 条</small></h2>
+          <h2>近期风险信号 <small>{episodes.episode_count} 个区间 · {episodes.raw_alert_count} 条逐日记录</small></h2>
           <button className="text-button" onClick={() => onNavigate('alerts')}>全部预警 <Icon name="arrow" /></button>
         </div>
-        <AlertList alerts={alerts.slice(0, 5)} compact />
+        <EpisodeList episodes={episodes.episodes} limit={5} priorityFirst />
         <div className="quote-foot">
-          <span>预警由确定性规则生成，最多展示最近 5 条。</span>
+          <span>同规则连续状态日已合并；最多展示最近 5 个区间，逐日记录在预警中心展开。</span>
           <div>
             <button className="text-button" onClick={() => onNavigate('alerts')}>查看证据 <Icon name="arrow" /></button>
             {canReplay && <button onClick={() => onNavigate('replay')}><Icon name="replay" />打开历史回放</button>}

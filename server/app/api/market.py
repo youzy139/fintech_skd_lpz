@@ -145,6 +145,11 @@ async def alerts(request: Request, limit: int = QueryParam(100, ge=1, le=1000)):
     return list(reversed(current_service(request).alerts[-limit:]))
 
 
+@router.get("/api/alerts/episodes")
+def alert_episodes(request: Request, limit: int = QueryParam(100, ge=1, le=1000)):
+    return current_service(request).list_alert_episodes(limit)
+
+
 @router.get("/api/alerts/{rule}/{event_date}")
 def alert_evidence(rule: str, event_date: str, request: Request):
     try:

@@ -2,7 +2,9 @@
 
 **新成员接手请先读 [2026-12-21 项目交接快照](docs/handoff-2026-12-21.md)**，其中列出当前 Git 基线、未提交实验、启动入口、性能缺口、证据包和任务顺序。本文其余较早段落中的“当前”按各自日期理解。
 
-**[v0.9.0 最终提交候选](docs/releases/v0.9.0.md)**（2026-12-30）：版本声明升为 `0.9.0`，纳入 API 响应时间优化。隔离容器化同拓扑下 101 个独立用户、长连接 5 轮 API p95 为 **33.9 / 34.8 / 27.8 / 26.2 / 30.2 ms**，每轮 505/505 HTTP 200；该测试栈目录层为本地 SQLite，未重跑新连接诊断、完整 ClickHouse/Kafka 全栈或赛方服务器。赛题性能参考项均已有分项通过记录，但本仓库 P4 正式版项、真实事件标注、外部合规、团队材料与实际竞赛提交仍阻塞 `v1.0.0`，详见[性能复查](docs/releases/v0.9.0.md)。
+**[v0.9.1 测试基线](docs/releases/v0.9.1.md)**（2026-12-30）：版本声明升为 `0.9.1`，纳入预警 episode 视图与状态切换提示、聚类接近度说明、空观察列表恢复、Compose 研究摘要预处理和一键启动脚本。真实全量数据本地多服务与 Kafka/Flink 两日回放已验证；Docker daemon 未运行，全新卷 `up --build` 未复验，仍不是 `v1.0.0` 或竞赛正式提交。
+
+此前 **[v0.9.0 最终提交候选](docs/releases/v0.9.0.md)**（2026-12-30）：版本声明升为 `0.9.0`，纳入 API 响应时间优化。隔离容器化同拓扑下 101 个独立用户、长连接 5 轮 API p95 为 **33.9 / 34.8 / 27.8 / 26.2 / 30.2 ms**，每轮 505/505 HTTP 200；该测试栈目录层为本地 SQLite，未重跑新连接诊断、完整 ClickHouse/Kafka 全栈或赛方服务器。赛题性能参考项均已有分项通过记录，但本仓库 P4 正式版项、真实事件标注、外部合规、团队材料与实际竞赛提交仍阻塞 `v1.0.0`，详见[性能复查](docs/releases/v0.9.0.md)。
 
 此前 [v0.8.2 API 验收测试基线](docs/releases/v0.8.2.md)采用正式 Nginx 多服务路径的长连接多轮验收，并记录逐请求时延和逐跳指标。API 长连接目标为 **101 个独立用户，每轮 p95 严格低于 50 ms**。
 
@@ -404,18 +406,30 @@ DATA_SERVICE_URL=http://127.0.0.1:8001 FEATURE_SERVICE_URL=http://127.0.0.1:8002
 
 ## 容器与分布式主读
 
+**先准备数据位置**：官方数据默认放在项目根目录的 `上科大数据合集/`，也可以用 `COMPETITION_DATA_ROOT` 指向其他位置。原始数据只读挂载，**不会复制进镜像**；没有官方数据时请先按下文交付数据包，不要只启动一个空系统。需要 Docker Desktop 或 Docker Engine + Compose v2。
+
+**Windows 一键启动：**
+
+```powershell
+.\scripts\start.cmd
+```
+
+**Git Bash / Linux / macOS 一键启动：**
+
 ```bash
-cp .env.example .env
-# 在 .env 设置本地强密码；不要提交该文件
+bash scripts/start.sh
+```
 
-# Windows 原始摘要含超长中文文件名，首次及摘要变化后先生成短文件名副本
-PYTHONPATH=".;server" PYTHONUTF8=1 python -m app.services.prepare_container_data
+`start.cmd` 通过 `powershell.exe -ExecutionPolicy Bypass` 调用同目录脚本，避免 Windows 默认执行策略阻止启动。脚本仅在缺少 `.env` 时从 `.env.example` 生成随机本地强密码，已有 `.env` 不会被覆盖；随后执行 `docker compose up -d --build`。默认页面为 `http://localhost:5173`，后端为 `http://localhost:8000`；首次全量导入和模型初始化约需十几分钟，可用 `docker compose logs -f bootstrap backend frontend` 查看进度。首次访问按页面创建首位管理员。
 
+如需手工控制，已有合规 `.env` 时可直接执行：
+
+```bash
 docker compose config
 docker compose up --build
 ```
 
-预处理只在 `server/data/container-sources/` 生成副本，不修改原始文件。主编排文件为赛题要求的 `docker-compose.yaml`，上述 `docker compose` 命令会直接发现它，不另维护一份重复的 `compose.yaml`。默认编排包含初始化、MySQL、ClickHouse、Redis、MinIO、Kafka、独立数据服务、特征状态服务、预警服务、兼容主后端和 Nginx 前端，共十一个服务；首次全量初始化约需十几分钟。内部服务只在 Compose 网络暴露，主后端统一代理数据、特征和预警接口。精简开发、可选 Flink、在线增量发布、故障验收和 SQLite 回退见 [阶段 E 部署与验收](docs/stage-e-deployment.md)。
+Compose 内的 `prepare-research` 一次性服务会把官方研究摘要转换为短文件名副本并写入独立命名卷，不再要求宿主机预先运行 Python 预处理；旧的手工命令 `PYTHONPATH=".;server" PYTHONUTF8=1 python -m app.services.prepare_container_data` 仅作为离线调试入口。主编排文件为赛题要求的 `docker-compose.yaml`，不另维护一份重复的 `compose.yaml`。默认编排共十三个服务（含 `prepare-research` 和 `bootstrap` 两个一次性任务）；内部服务只在 Compose 网络暴露，主后端统一代理数据、特征和预警接口。精简开发、可选 Flink、在线增量发布、故障验收和 SQLite 回退见 [阶段 E 部署与验收](docs/stage-e-deployment.md)。
 
 命名卷在普通 `down` 后保留，没有备份不要执行 `down -v`。关闭恢复使用普通 `down` 后 `up -d --wait`，不要对包含一次性初始化任务的整套编排直接 `restart`，因为它不会重新按 `depends_on` 排序，可能让主题初始化或 JAR 上传早于依赖就绪。
 

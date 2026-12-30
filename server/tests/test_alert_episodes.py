@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from market_core.models.alert_episodes import evaluate_alert_episodes, group_alert_episodes
+from market_core.models.alert_episodes import evaluate_alert_episodes, group_alert_episodes, summarize_alert_episodes
 
 
 def alert(day: str, rule: str = "HIGH_VOLATILITY") -> dict[str, str]:
@@ -32,6 +32,33 @@ def test_consecutive_state_days_merge_within_each_rule_only():
         ("HIGH_VOLATILITY", "2024-01-01", "2024-01-05", 3),
         ("HIGH_VOLATILITY", "2024-01-08", "2024-01-08", 1),
     ]
+
+
+def test_episode_summary_is_recent_first_and_keeps_every_daily_alert():
+    days = ["2024-01-01", "2024-01-02", "2024-01-05", "2024-01-08"]
+    alerts = [
+        {"date": "2024-01-01", "rule": "HIGH_VOLATILITY", "level": "high", "title": "波动", "evidence": "首日"},
+        {"date": "2024-01-02", "rule": "HIGH_VOLATILITY", "level": "high", "title": "波动", "evidence": "次日"},
+        {"date": "2024-01-01", "rule": "REGIME_CHANGE", "level": "info", "title": "切换", "evidence": "提示"},
+        {"date": "2024-01-08", "rule": "HIGH_CORRELATION", "level": "medium", "title": "相关", "evidence": "尾部"},
+    ]
+    summary = summarize_alert_episodes(days, alerts)
+
+    assert summary["raw_alert_count"] == 4
+    assert summary["episode_count"] == 3
+    assert summary["alerts_by_level"] == {"high": 2, "medium": 1, "info": 1}
+    assert summary["episodes_by_level"] == {"high": 1, "medium": 1, "info": 1}
+    assert [(item["rule"], item["start_date"], item["end_date"], item["alert_count"]) for item in summary["episodes"]] == [
+        ("HIGH_CORRELATION", "2024-01-08", "2024-01-08", 1),
+        ("HIGH_VOLATILITY", "2024-01-01", "2024-01-02", 2),
+        ("REGIME_CHANGE", "2024-01-01", "2024-01-01", 1),
+    ]
+    volatility = summary["episodes"][1]
+    assert [item["evidence"] for item in volatility["alerts"]] == ["首日", "次日"]
+    assert volatility["first_alert"]["evidence"] == "首日"
+    assert volatility["latest_alert"]["evidence"] == "次日"
+    assert "不代表误报减少" in summary["limitations"][1]
+    json.dumps(summary, allow_nan=False)
 
 
 def test_one_to_one_conflicts_use_distance_then_earlier_episode_and_event_id():

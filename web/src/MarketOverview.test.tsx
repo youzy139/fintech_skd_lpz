@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MarketOverview from './MarketOverview'
-import type { ResearchWorkspace } from './types'
+import { emptyAlertEpisodes, type AlertEpisodeCollection, type ResearchWorkspace } from './types'
 
 vi.mock('./Chart', () => ({ default: ({ option }: { option: { series: { data: number[] }[] } }) => <div data-testid="chart" data-count={option.series[0].data.length} /> }))
 const latest = { date: '2026-04-30', label: '震荡平衡 · C1', confidence: 0.82, model_version: 'test', trained_through: '2026-04-29', features: { volatility: 0.2, momentum: 0.05, correlation: 0.3, sample_count: 30 }, contributions: [] }
@@ -15,7 +15,7 @@ const defaultWorkspace: ResearchWorkspace = { workspace_version: 'market-workspa
 let storedWorkspace: ResearchWorkspace
 let failSave: boolean
 
-const props = { assets, latest, alerts: [], loading: false, onRefresh: vi.fn(), onNavigate: vi.fn() }
+const props = { assets, latest, episodes: emptyAlertEpisodes, loading: false, onRefresh: vi.fn(), onNavigate: vi.fn() }
 
 describe('MarketOverview asset browser', () => {
   beforeEach(() => {
@@ -42,6 +42,8 @@ describe('MarketOverview asset browser', () => {
   it('computes changes from the visible observations and keeps observation dates separate from the model date', async () => {
     render(<MarketOverview {...props} />)
     await screen.findByTestId('chart')
+    expect(screen.getByText('聚类接近度')).toBeInTheDocument()
+    expect(screen.getByText(/三簇等距时为 33.3%，不是预测正确率/)).toBeInTheDocument()
     expect(screen.getByText('2026-04-10')).toBeInTheDocument()
     expect(screen.getByText('+1.01%')).toHaveClass('positive')
     expect(screen.getByText('+9900.00%')).toBeInTheDocument()
@@ -159,5 +161,33 @@ describe('MarketOverview asset browser', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存工作区' }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('已保存'))
     expect(storedWorkspace.watchlist).toEqual(['BOND.YIELD'])
+  })
+
+  it('shows aggregated alert episodes without hiding the raw record count', async () => {
+    const alert = { date: '2026-04-30', rule: 'HIGH_VOLATILITY', level: 'high' as const, title: '市场波动率异常', evidence: '波动率超过阈值' }
+    const episodes: AlertEpisodeCollection = {
+      ...emptyAlertEpisodes, raw_alert_count: 3, episode_count: 1,
+      episodes_by_level: { high: 1, medium: 0, info: 0 },
+      episodes: [{
+        episode_id: 'HIGH_VOLATILITY:2026-04-28', rule: 'HIGH_VOLATILITY', start_date: '2026-04-28', end_date: '2026-04-30',
+        start_index: 0, end_index: 2, alert_count: 3, level: 'high', title: alert.title, first_alert: alert, latest_alert: alert, alerts: [alert],
+      }],
+    }
+    render(<MarketOverview {...props} episodes={episodes} />)
+    await screen.findByTestId('chart')
+    expect(screen.getByText('1 个区间 · 3 条逐日记录')).toBeInTheDocument()
+    expect(screen.getByText('2026-04-28 ～ 2026-04-30')).toBeInTheDocument()
+    expect(screen.getByText('3 个状态日')).toBeInTheDocument()
+    expect(screen.getByText(/同规则连续状态日已合并/)).toBeInTheDocument()
+  })
+
+  it('offers a direct recovery when the saved watchlist-only view is empty', async () => {
+    storedWorkspace = { ...defaultWorkspace, watchlist_only: true, watchlist: [], selected_asset: '' }
+    render(<MarketOverview {...props} />)
+    expect(await screen.findByText('观察列表为空，请先加入资产')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /标普500 SPX.GI/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '显示全部资产' }))
+    expect(await screen.findByRole('button', { name: /标普500 SPX.GI/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByTestId('chart')).toBeInTheDocument()
   })
 })

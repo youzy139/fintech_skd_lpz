@@ -21,3 +21,12 @@ def test_image_dockerfiles_do_not_copy_dataset_directories():
 def test_compose_mounts_competition_data_read_only():
     compose = (ROOT / "docker-compose.yaml").read_text(encoding="utf-8")
     assert ":/data/competition:ro" in compose
+
+
+def test_compose_prepares_research_copy_inside_a_separate_volume():
+    compose = (ROOT / "docker-compose.yaml").read_text(encoding="utf-8")
+    assert "prepare-research:" in compose
+    assert "research-sources:/app/server/data/container-sources/research" in compose
+    assert "research-sources:/data/competition/全球资金信息摘要/上科大版本摘要:ro" in compose
+    assert "prepare-research: {condition: service_completed_successfully}" in compose
+    assert "CONTAINER_RESEARCH_ROOT" not in compose

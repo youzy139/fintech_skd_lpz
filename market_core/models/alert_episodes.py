@@ -10,6 +10,7 @@ from typing import Any, Mapping, Sequence
 
 ALERT_EPISODE_VERSION = "alert-episode-v1"
 DEFAULT_RULES = ("HIGH_VOLATILITY", "HIGH_CORRELATION", "REGIME_CHANGE")
+ALERT_LEVELS = ("high", "medium", "info")
 
 
 def _iso_date(value: Any, field: str) -> str:
@@ -96,6 +97,80 @@ def group_alert_episodes(
         if active is not None:
             episodes.append(active)
     return sorted(episodes, key=lambda item: (item["rule"], item["start_date"]))
+
+
+def summarize_alert_episodes(
+    state_days: Sequence[str],
+    alerts: Sequence[Mapping[str, Any]],
+    rules: Sequence[str] = DEFAULT_RULES,
+) -> dict[str, Any]:
+    """Build a recent-first episode view while keeping every daily alert.
+
+    Episodes merge adjacent state-day alerts only within the same rule. The
+    newest end date is presented first for operational review, but no alert is
+    removed, split across rules, or promoted to a different severity.
+    """
+    days = _state_days(state_days)
+    selected_rules = _rules(rules)
+    grouped = group_alert_episodes(days, alerts, selected_rules)
+    alerts_by_rule_day: dict[tuple[str, str], dict[str, Any]] = {}
+    for alert in alerts:
+        rule = str(alert.get("rule", ""))
+        if rule not in selected_rules:
+            continue
+        day = _iso_date(alert.get("date"), "预警日期")
+        if day not in days:
+            raise ValueError(f"预警日期不在状态日序列中: {rule}:{day}")
+        alerts_by_rule_day[(rule, day)] = dict(alert)
+
+    level_rank = {level: position for position, level in enumerate(ALERT_LEVELS)}
+    raw_by_level = {level: 0 for level in ALERT_LEVELS}
+    for alert in alerts_by_rule_day.values():
+        level = str(alert.get("level", "info"))
+        raw_by_level[level] = raw_by_level.get(level, 0) + 1
+
+    episode_by_level = {level: 0 for level in ALERT_LEVELS}
+    enriched: list[dict[str, Any]] = []
+    for episode in grouped:
+        rule = episode["rule"]
+        members = [
+            alerts_by_rule_day[(rule, day)]
+            for day in days[episode["start_index"]:episode["end_index"] + 1]
+            if (rule, day) in alerts_by_rule_day
+        ]
+        if len(members) != episode["alert_count"]:
+            raise ValueError(f"episode 记录不完整: {episode['episode_id']}")
+        levels = {str(alert.get("level", "info")) for alert in members}
+        level = max(levels, key=lambda value: level_rank.get(value, -1))
+        episode_by_level[level] = episode_by_level.get(level, 0) + 1
+        latest = members[-1]
+        enriched.append({
+            **episode,
+            "level": level,
+            "title": str(latest.get("title", "")),
+            "first_alert": members[0],
+            "latest_alert": latest,
+            "alerts": members,
+        })
+
+    enriched.sort(
+        key=lambda item: (item["end_date"], item["start_date"], item["rule"], item["episode_id"]),
+        reverse=True,
+    )
+    return {
+        "episode_version": ALERT_EPISODE_VERSION,
+        "state_days": len(days),
+        "raw_alert_count": len(alerts_by_rule_day),
+        "episode_count": len(enriched),
+        "alerts_by_level": raw_by_level,
+        "episodes_by_level": episode_by_level,
+        "episodes": enriched,
+        "limitations": [
+            "episode 仅合并同一规则在相邻状态日产生的预警，不跨规则合并，也不改变原始预警。",
+            "聚合后数量减少不代表误报减少；当前没有完成真实金融事件标注与独立复核。",
+            "不同级别按原始规则保留：高波动为高级别，相关性异常为中级别，状态切换仅为状态提示。",
+        ],
+    }
 
 
 def _event_anchor(day: str, days: Sequence[str]) -> int:

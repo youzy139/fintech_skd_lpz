@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import csv
+import sys
 from pathlib import Path
 
 from openpyxl import Workbook
 
-from app.services.prepare_container_data import prepare_research_sources
+from app.services.prepare_container_data import main as prepare_container_data, prepare_research_sources
 from market_core.domain.sources import SourceFile
 from market_core.ingestion.sources import discover_sources, iter_records, source_sheets
 
@@ -90,3 +91,12 @@ def test_container_research_preparation_preserves_content_and_metadata(tmp_path:
     assert record.payload["institution"] == "机构A"
     assert record.payload["source_original_name"] == original_name
     assert prepare_research_sources(source_root, output_root)["unchanged"] == 1
+
+
+def test_optional_container_research_preparation_skips_missing_source(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", [
+        "prepare_container_data", "--source", str(tmp_path / "missing"),
+        "--output", str(tmp_path / "output"), "--optional",
+    ])
+    assert prepare_container_data() == 0
+    assert "跳过研究摘要短文件名副本" in capsys.readouterr().out

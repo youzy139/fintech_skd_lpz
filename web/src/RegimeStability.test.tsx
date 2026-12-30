@@ -78,6 +78,7 @@ describe('RegimeStability', () => {
     expect(screen.getAllByRole('row', { name: /w756-r63-s42/ }).length).toBeGreaterThan(0)
     expect(screen.getByText('0.8123')).toBeInTheDocument()
     expect(screen.getAllByText('91.25%')).toHaveLength(2)
+    expect(screen.getByText(/PCA 和三维截断会产生随训练窗口变化的隐式权重/)).toBeInTheDocument()
     expect(screen.getByText('稳定性不是预测准确率。')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: '模型卡与输入覆盖' })).toBeInTheDocument()
     expect(screen.getByText('75.00%')).toBeInTheDocument()

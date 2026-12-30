@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概览
 
-MarketLens 是 2026 年上海科技大学金融科技竞赛项目：多资产行情 → 特征 → walk-forward 市场状态 → 确定性规则预警 → Web 展示/历史回放的监控与研究平台。当前源码与工件声明为 **v0.7.4 测试版**，不是 v1.0.0，也不是实时行情、高可用或可暴露公网的生产系统。项目约束、数据口径和验收规则的完整版本见 `AGENTS.md`，本文件是面向编码的补充摘要；两者冲突时以 `AGENTS.md` 为准。
+MarketLens 是 2026 年上海科技大学金融科技竞赛项目：多资产行情 → 特征 → walk-forward 市场状态 → 确定性规则预警 → Web 展示/历史回放的监控与研究平台。当前源码与版本声明为 **v0.9.1 测试基线**，不是 v1.0.0，也不是实时行情、高可用或可暴露公网的生产系统。项目约束、数据口径和验收规则的完整版本见 `AGENTS.md`，本文件是面向编码的补充摘要；两者冲突时以 `AGENTS.md` 为准。
 
 核心红线：
 
@@ -75,8 +75,8 @@ python scripts/check_versions.py
 
 # Flink JAR 与容器
 mvn -B -ntp -f flink/pom.xml package
-cp .env.example .env    # 填入本地强密码，不提交、不打印
-PYTHONPATH=".;server" PYTHONUTF8=1 python -m app.services.prepare_container_data
+.\scripts\start.cmd     # Windows；Git Bash/Linux/macOS 用 bash scripts/start.sh
+# 脚本仅在无 .env 时以随机本地强密码生成；已有 .env 保留
 docker compose config
 docker compose up --build
 ```

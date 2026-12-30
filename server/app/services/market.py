@@ -100,6 +100,14 @@ class MarketService:
         evidence = alert_evidence(self.states, self.alerts, rule, event_date, self.rule_manager.current()["settings"])
         return attach_context(evidence, getattr(self, "catalog", None), allowed_sources=allowed_sources)
 
+    def list_alert_episodes(self, limit: int) -> dict[str, Any]:
+        if getattr(self, "alert_rule_version", None) != self.rule_manager.current()["version"]:
+            self.rebuild_alerts()
+        collection = alert_episodes.summarize_alert_episodes([state["date"] for state in self.states], self.alerts)
+        collection["returned_episode_count"] = min(limit, len(collection["episodes"]))
+        collection["episodes"] = collection["episodes"][:limit]
+        return collection
+
     def research_case(self, allowed_sources: Collection[str] | None = None) -> dict[str, Any]:
         selected = select_research_alert(self.alerts)
         if selected is None:

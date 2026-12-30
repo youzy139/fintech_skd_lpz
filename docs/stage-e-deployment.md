@@ -29,15 +29,15 @@ docker compose up --build
 
 ## 2. 启动与数据预处理
 
-先安装 Docker Desktop，复制 `.env.example` 为 `.env` 并设置强随机密码。赛题研究摘要中有超过 Linux 单文件名 255 字节限制的中文名称，Windows 可读取，但 Docker Desktop/WSL 枚举会中断。首次部署及原始摘要变化后，需要先在宿主机执行：
+先安装 Docker Desktop 或 Docker Engine + Compose v2，并将官方数据放在 `./上科大数据合集`（或用 `COMPETITION_DATA_ROOT` 指定）。仓库提供一键启动脚本；脚本仅在缺少 `.env` 时用随机本地密钥生成，已有 `.env` 不覆盖：
 
-```bash
-PYTHONPATH=".;server" PYTHONUTF8=1 python -m app.services.prepare_container_data
+```powershell
+.\scripts\start.cmd
 ```
 
-该命令只在被忽略的 `server/data/container-sources/research/` 生成副本，不移动或改写原始文件。短文件名保持日期并附原名摘要哈希；`.source-name.json` 保留原始文件名，解析时恢复日期、机构、标题和正文。Compose 默认把该目录以只读方式嵌套挂载到研究摘要位置，可用 `CONTAINER_RESEARCH_ROOT` 覆盖。
+Git Bash / Linux / macOS 使用 `bash scripts/start.sh`。赛题研究摘要中有超过 Linux 单文件名 255 字节限制的中文名称，Windows 可读取，但 Docker Desktop/WSL 枚举可能中断。Compose 的 `prepare-research` 一次性服务现在在独立命名卷中自动生成短文件名副本和 `.source-name.json` 名称元数据，不移动或改写原始文件，不再要求宿主机预先运行 Python 预处理。`bootstrap` 等待该步骤成功后才导入和发布数据。
 
-随后执行一键启动：
+脚本随后执行 `docker compose up -d --build`。也可在已有 `.env` 时手工执行：
 
 ```bash
 docker compose config
@@ -134,6 +134,6 @@ python -m app.services.online_publish --verify-only
 后续事项：
 
 1. 性能仍不能按正式版目标宣称达标：既有 ClickHouse 冷查询和 Redis 热查询测量偏慢，共享客户端串行化后需要重新测量 p50/p95/p99、并发和资源占用。
-2. 长文件名预处理是 Windows 原始数据的必要步骤；正式交付必须保留清晰说明并验证用户从准备数据到启动的完整流程。
+2. 研究摘要短文件名预处理已改为 Compose 内的 `prepare-research` 一次性服务，并写入独立命名卷；正式交付仍需在全新空卷上复验该步骤、初始化和启动的完整流程。
 3. 完整 API Gateway、认证授权、分布式限流、LLM 助手、宏观/文本进入分析或证据链仍未实现，属于后续版本，不影响本次部署事实，但意味着 `v1.0.0` 尚不能发布。
 4. 用户已确认体验并同意发布 `v0.3.3`；后续 `v0.3.4` 首批契约、观测和性能基线另见 `docs/v0.3.4-observability.md`。

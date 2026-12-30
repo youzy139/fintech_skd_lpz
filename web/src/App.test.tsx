@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import * as Auth from './Auth'
+import { emptyAlertEpisodes } from './types'
 
 vi.mock('./Chart', () => ({ default: ({ option }: { option: unknown }) => <div data-testid="chart" data-option={JSON.stringify(option)} /> }))
 vi.mock('./RegimeChart', () => ({ default: ({ option }: { option: unknown }) => <div data-testid="chart" data-option={JSON.stringify(option)} /> }))
@@ -15,8 +16,7 @@ const responses: Record<string, unknown> = {
   '/api/regimes/latest': latest,
   '/api/features/latest': latest,
   '/api/regimes?limit=2000': [latest],
-  '/api/alerts?limit=100': [],
-  '/api/alerts?limit=4': [],
+  '/api/alerts/episodes?limit=1000': emptyAlertEpisodes,
   '/api/features/metadata': { feature_contract: { features: [], algorithm: 'test', feature_version: 'test' }, model_parameters: {}, data_version: 'test', input_version: 'test', state_model_version: 'test' },
   '/api/assets/SPX.GI/series?limit=500': { points: [{ date: '2026-04-29', value: 100 }, { date: '2026-04-30', value: 101 }] },
   '/api/data/summary': { total_files: 1046, imported_files: 1046, total_records: 1556492, errors: 0, groups: [{ kind: 'social', files: 1, records: 42 }] },
@@ -90,12 +90,14 @@ describe('App', () => {
     await screen.findByRole('heading', { name: '市场行情' })
     await screen.findAllByText('震荡平衡 · C1')
     expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual([
-      '/api/home/summary', '/api/alerts?limit=4', '/api/assets', '/api/assets/SPX.GI/series?limit=500',
+      '/api/home/summary', '/api/alerts/episodes?limit=1000', '/api/assets', '/api/assets/SPX.GI/series?limit=500',
     ])
     expect(screen.getByRole('button', { name: /标普500/ })).toHaveTextContent('+1.00%')
     expect(screen.queryByRole('navigation', { name: '系统管理' })).toBeNull()
     expect(screen.queryByRole('navigation', { name: '研究工作区' })).toBeNull()
     expect(screen.getByRole('button', { name: '状态分析' })).toBeEnabled()
+    expect(screen.getByText('聚类接近度')).toBeInTheDocument()
+    expect(screen.getByText(/三簇等距时为 33.3%，不是预测正确率/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '60日' }))
     expect(screen.getByRole('button', { name: '60日' })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(screen.getByRole('button', { name: /进入研究工作区/ }))
@@ -291,7 +293,7 @@ describe('App', () => {
     expect(paths).not.toContain('/api/home/summary')
     expect(paths).not.toContain('/api/regimes/latest')
     expect(paths).not.toContain('/api/regimes?limit=2000')
-    expect(paths).not.toContain('/api/alerts?limit=100')
+    expect(paths).not.toContain('/api/alerts/episodes?limit=1000')
     expect(screen.queryByRole('button', { name: '状态分析' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /数据中心/ })).toBeInTheDocument()
   })
