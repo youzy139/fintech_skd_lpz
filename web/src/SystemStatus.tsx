@@ -3,6 +3,7 @@ import { api } from './api'
 import { ApiPerformancePanel, type ApiPerformanceReport } from './ApiPerformancePanel'
 import { ComputationPerformancePanel, type ComputationPerformanceReport } from './ComputationPerformancePanel'
 import { FeatureCachePerformancePanel, type FeatureCachePerformanceReport } from './FeatureCachePerformancePanel'
+import { FeatureVisibleProfilesPanel, type FeatureVisibleProfilesReport } from './FeatureVisibleProfilesPanel'
 import { PagePerformancePanel, type PagePerformanceReport } from './PagePerformancePanel'
 import { ErrorMessage, Metric, Panel } from './ui'
 
@@ -26,6 +27,8 @@ export function SystemStatus() {
   const [performanceError, setPerformanceError] = useState('')
   const [featurePerformance, setFeaturePerformance] = useState<FeatureCachePerformanceReport | null>(null)
   const [featurePerformanceError, setFeaturePerformanceError] = useState('')
+  const [featureProfiles, setFeatureProfiles] = useState<FeatureVisibleProfilesReport | null>(null)
+  const [featureProfilesError, setFeatureProfilesError] = useState('')
   const [pagePerformance, setPagePerformance] = useState<PagePerformanceReport | null>(null)
   const [pagePerformanceError, setPagePerformanceError] = useState('')
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -46,6 +49,10 @@ export function SystemStatus() {
       setFeaturePerformanceError('')
       try { setFeaturePerformance(await api<FeatureCachePerformanceReport>('/api/system/feature-cache-performance', signal)) }
       catch (reason) { if (!signal?.aborted) setFeaturePerformanceError(reason instanceof Error ? reason.message : 'Redis 热特征性能报告不可用') }
+      setFeatureProfiles(null)
+      setFeatureProfilesError('')
+      try { setFeatureProfiles(await api<FeatureVisibleProfilesReport>('/api/system/feature-visible-profiles', signal)) }
+      catch (reason) { if (!signal?.aborted) setFeatureProfilesError(reason instanceof Error ? reason.message : '热特征性能档位报告不可用') }
       setPagePerformance(null)
       setPagePerformanceError('')
       try { setPagePerformance(await api<PagePerformanceReport>('/api/system/page-performance', signal)) }
@@ -64,6 +71,7 @@ export function SystemStatus() {
         {featureCache.status === 'unavailable' ? <p role="alert">特征缓存监控暂不可用</p> : featureCache.status === 'uninitialized' ? <p>特征尚未初始化</p> : !featureCache.enabled ? <p>Redis 热特征缓存未启用，读取已计算的特征快照。</p> : <><div className="metrics three"><Metric label="有效命中" value={featureCache.validated_hits ?? 0} detail={`特征日期 ${featureCache.date ?? '—'}`} /><Metric label="快照回源" value={featureCache.fallbacks ?? 0} detail={`无效缓存 ${featureCache.rejected ?? 0} 次`} /><Metric label="Redis 异常" value={featureCache.shared?.errors ?? 0} detail={`TTL ${featureCache.shared?.ttl_seconds ?? 0}s`} /></div>{featureCache.shared && <CircuitStatus title="特征缓存熔断" circuit={featureCache.shared.circuit} />}<p className="method-note">键包含特征、行情输入、模型参数/身份、日期和功能域范围；Redis 故障时返回同一已计算快照。当前所有 market 用户共享完整资产范围，尚未实现行级权限。此统计不是延迟达标报告。</p></>}
       </Panel>}
       <FeatureCachePerformancePanel report={featurePerformance} error={featurePerformanceError} />
+      <FeatureVisibleProfilesPanel report={featureProfiles} error={featureProfilesError} />
       <ApiPerformancePanel report={apiPerformance} error={apiPerformanceError} />
       <ComputationPerformancePanel report={performance} error={performanceError} />
       <PagePerformancePanel report={pagePerformance} error={pagePerformanceError} />

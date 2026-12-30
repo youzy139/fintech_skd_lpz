@@ -17,6 +17,7 @@ from server.benchmarks.feature_visible import (
     encode_quote,
     finish_feature_job,
     produce_lane,
+    parse_workload,
     quote,
     readback,
     redis_channel,
@@ -25,6 +26,7 @@ from server.benchmarks.feature_visible import (
     seed,
     summarize,
     validate_payload,
+    resolve_workload,
 )
 
 
@@ -118,6 +120,22 @@ def test_summary_separates_steady_rate_latency_and_backlog():
     assert result["reference_targets"] == {
         "throughput_over_100k": False, "p95_under_100ms": True, "backlog_not_growing": True,
     }
+
+
+def test_workload_profiles_select_separate_throughput_and_latency_targets():
+    throughput = parse_workload(["--profile", "throughput"])
+    assert (throughput.lanes, throughput.seconds, throughput.rate_per_lane, throughput.redis_batch) == (8, 20, 13000, 256)
+    assert throughput.lanes * throughput.rate_per_lane == 104_000
+    latency = parse_workload(["--profile", "latency"])
+    assert (latency.lanes, latency.seconds, latency.rate_per_lane, latency.redis_batch) == (8, 20, 5000, 256)
+    assert latency.lanes * latency.rate_per_lane == 40_000
+    default = parse_workload([])
+    assert (default.profile, default.lanes, default.rate_per_lane, default.redis_batch) == ("custom", 8, 12500, 256)
+    assert resolve_workload("latency", rate_per_lane=6000)["rate_per_lane"] == 6000
+    assert resolve_workload("throughput", assets=3)["assets"] == 3
+    with pytest.raises(SystemExit) as error:
+        parse_workload(["--profile", "unknown"])
+    assert error.value.code == 2
 
 
 def test_microburst_does_not_publish_before_its_shared_deadline():

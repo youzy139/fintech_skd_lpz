@@ -29,6 +29,7 @@ from aiokafka.errors import GroupCoordinatorNotAvailableError
 import redis.asyncio as redis_async
 
 from app.services.flink import FlinkJobManager
+from app.services.feature_visible_profiles import PROFILES, resolve_workload
 from .realtime_features import BROKER, distribution
 from .preview_stream import _encode
 
@@ -419,19 +420,35 @@ async def measure(args, report: dict) -> None:
             report["finalization"].append(stage)
 
 
-def main() -> None:
+def parse_workload(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lanes", type=int, default=8)
-    parser.add_argument("--seconds", type=int, default=20)
-    parser.add_argument("--rate-per-lane", type=int, default=12500)
-    parser.add_argument("--assets", type=int, default=39)
-    parser.add_argument("--redis-batch", type=int, default=256)
-    args = parser.parse_args()
+    parser.add_argument(
+        "--profile", choices=("custom", *PROFILES), default="custom",
+        help="latency=8x5000 with Redis batch 256; throughput=8x13000 with Redis batch 256; "
+             "custom uses the default 8x12500 batch 256 or explicit options. "
+             "Explicit workload options override profile values.",
+    )
+    parser.add_argument("--lanes", type=int)
+    parser.add_argument("--seconds", type=int)
+    parser.add_argument("--rate-per-lane", type=int)
+    parser.add_argument("--assets", type=int)
+    parser.add_argument("--redis-batch", type=int)
+    args = parser.parse_args(argv)
+    workload = resolve_workload(args.profile, lanes=args.lanes, seconds=args.seconds,
+                                rate_per_lane=args.rate_per_lane, assets=args.assets,
+                                redis_batch=args.redis_batch)
+    for name, value in workload.items():
+        setattr(args, name, value)
     if (not 1 <= args.lanes <= 16 or not 1 <= args.seconds <= 120
             or not 1 <= args.rate_per_lane <= 100_000 or not 1 <= args.assets <= 39
             or not 1 <= args.redis_batch <= 1024
             or not 2 <= args.seconds * args.rate_per_lane <= 1_000_000):
         parser.error("require <=16 lanes, <=1M quotes/lane, 1..39 assets and Redis batch 1..1024")
+    return args
+
+
+def main() -> None:
+    args = parse_workload()
     identifier = uuid4().hex
     cpu_started = process_time()
     root = Path(os.getenv("RESULTS_ROOT", "/results")) / identifier

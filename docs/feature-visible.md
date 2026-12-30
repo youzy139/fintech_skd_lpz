@@ -17,6 +17,31 @@
 - 100,000 条/s 计划轮稳态 p95 为 97.26 ms（整轮 p95 116.34 ms），但稳态严格完成吞吐 99,998.4 条/s，略低于 100,000，不记为 >100,000。
 - 104,000 条/s 吞吐轮的稳态 p95 为 590.90 ms，**没有证明在同一稳态负载下同时满足 >100,000 条/s 与 <100 ms**。这与赛方“允许分别测试”的答复一致，不能合并表述为单一同时达标结论。
 - 四轮均逐路核对最终输入位点等于目标、失败 Checkpoint 为 0、Savepoint 成功、全部输出逐键 `MGET` 内容摘要一致。三份批次/延迟报告的 `reference_targets` 分别为：单条 `false/false/false`；100k 计划 `false/true/true`；104k `true/false/true`；40k `false/true/true`（顺序为吞吐、稳态 p95、积压不增长）。
+- 压测驱动新增 `--profile throughput|latency`：前者选择 8 路 × 13,000、批次 256，后者选择 8 路 × 5,000、批次 256；`custom` 保持原默认参数。它只改变隔离压测的输入负载和批次，不改变默认业务回放、模型或持久化路径。
+
+## 性能档位选择
+
+驱动提供显式 `--profile`，把“用更高时延换取持续吞吐”和“低负载延迟”分开验证。两档都使用 Redis 批次 256，区别是计划输入速率；不能把档位理解成同一负载下同时满足两个参考值。
+
+| `--profile` | lanes × rate/lane | 计划输入 | Redis 批次 | 既有结果（20 秒，稳态第 10～30 秒） |
+|---|---:|---:|---:|---|
+| `throughput` | 8 × 13,000 条/s | 104,000 条/s | 256 | 吞吐 **104,003.8 条/s**，稳态 p95 590.90 ms |
+| `latency` | 8 × 5,000 条/s | 40,000 条/s | 256 | 吞吐 40,003.0 条/s，稳态 p95 **6.92 ms** |
+| `custom`（默认） | 未指定时 8 × 12,500 条/s | 100,000 条/s | 256 | 默认保持原参数；单条对照可显式指定 `--redis-batch 1`，不替代以上两档 |
+
+例如在已经启动的隔离栈中分别运行（不与其他测试共用项目、主题或卷）：
+
+```bash
+docker compose -p "$project" -f compose.feature-visible.yaml run --rm --no-deps \
+  driver --profile throughput
+
+docker compose -p "$project" -f compose.feature-visible.yaml run --rm --no-deps \
+  driver --profile latency
+```
+
+`--lanes`、`--seconds`、`--rate-per-lane`、`--assets`、`--redis-batch` 仍可用于自定义场景，显式参数会覆盖档位值；要复现上表，保持上述档位并不要追加覆盖参数。档位只存在于隔离的 `FEATURE_VISIBLE` 压测驱动，不进入默认业务回放、模型/预警持久化路径，也不是主站 API。赛方允许分别测试，因此吞吐档可以使用其对应的稳态 p95，而不把它声称为低时延档。
+
+管理员在系统管理的“系统运行监控”页可以看到只读的“热特征性能档位”面板。它通过 `GET /api/system/feature-visible-profiles` 读取本机 `server/data/feature-visible/*/report.json`，为每个档位取最近一份完整报告，默认展示高吞吐档，并可切换查看低时延档；面板同时显示吞吐、p95、回读数量、积压变化和各参考项目标是否达到。档位按钮只切换已保存报告的查看内容，**不会启动压测**，也没有修改默认业务模式。本机没有完整报告时，回退到随代码交付的[脱敏最终验收归档](../server/app/resources/feature_visible_profiles.json)并标明“仓库归档”；两者都没有时明确显示缺失，不填充旧数字。该接口在启用认证时仍受管理员权限限制，并且只返回白名单内的报告摘要，不返回完整时间线或任意文件内容。
 
 ## 赛题口径与边界
 

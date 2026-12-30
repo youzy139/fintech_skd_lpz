@@ -12,6 +12,7 @@ from app.core.config import load_config
 from app.services.api_performance import load_api_performance_report
 from app.services.dependencies import DependencyMonitor
 from app.services.feature_proxy import forward_feature_request
+from app.services.feature_visible_profiles import load_feature_visible_profiles
 from app.services.page_performance import load_page_performance_report
 
 router = APIRouter(tags=["system"])
@@ -95,6 +96,11 @@ def api_performance():
         raise HTTPException(404, str(error)) from None
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
+
+
+@router.get("/api/system/feature-visible-profiles")
+def feature_visible_profiles():
+    return load_feature_visible_profiles(load_config().database_path)
 
 
 @router.get("/api/system/page-performance")

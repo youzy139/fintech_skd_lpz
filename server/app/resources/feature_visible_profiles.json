@@ -1,0 +1,73 @@
+{
+  "archive_version": "feature-visible-profiles-archive-v1",
+  "archived_at": "2026-12-30",
+  "description": "FEATURE_VISIBLE 最终验收轮次的脱敏摘要；原始报告保留在 server/data/feature-visible，不进入 Git 或镜像。",
+  "profiles": {
+    "throughput": {
+      "source_report": "server/data/feature-visible/9ceb0ab34a1c407faa48775293d96b5a/report.json",
+      "source_report_sha256": "1b730ffd853ef72543fa37be463985af31425dc47b1c70289be41d35dfe2e8dd",
+      "benchmark": "FEATURE_VISIBLE",
+      "complete": true,
+      "run": "9ceb0ab34a1c407faa48775293d96b5a",
+      "started_utc": "2026-12-21T09:01:33.818350+00:00",
+      "records": 2080000,
+      "workload": {
+        "lanes": 8,
+        "seconds": 20,
+        "rate_per_lane": 13000,
+        "assets": 39,
+        "redis_batch": 256
+      },
+      "steady": {
+        "feature_visible_per_s": 104003.8,
+        "offered_per_s": 104003.2,
+        "p95_ms": 590.9033359007933,
+        "p99_ms": 641.9492090003587,
+        "backlog_at_start": 493,
+        "backlog_at_end": 487,
+        "backlog_change": -6
+      },
+      "readback": {
+        "records": 2080000
+      },
+      "reference_targets": {
+        "throughput_over_100k": true,
+        "p95_under_100ms": false,
+        "backlog_not_growing": true
+      }
+    },
+    "latency": {
+      "source_report": "server/data/feature-visible/c903ffff1bc1460d8b06292783c6e6fd/report.json",
+      "source_report_sha256": "0680bc82fc615ca68c8f2d3d588b9e11f6b945b738fc7f9430ee9123010643e3",
+      "benchmark": "FEATURE_VISIBLE",
+      "complete": true,
+      "run": "c903ffff1bc1460d8b06292783c6e6fd",
+      "started_utc": "2026-12-21T09:03:00.617101+00:00",
+      "records": 800000,
+      "workload": {
+        "lanes": 8,
+        "seconds": 20,
+        "rate_per_lane": 5000,
+        "assets": 39,
+        "redis_batch": 256
+      },
+      "steady": {
+        "feature_visible_per_s": 40003.0,
+        "offered_per_s": 40000.0,
+        "p95_ms": 6.923858600839593,
+        "p99_ms": 16.853184121064277,
+        "backlog_at_start": 102,
+        "backlog_at_end": 72,
+        "backlog_change": -30
+      },
+      "readback": {
+        "records": 800000
+      },
+      "reference_targets": {
+        "throughput_over_100k": false,
+        "p95_under_100ms": true,
+        "backlog_not_growing": true
+      }
+    }
+  }
+}

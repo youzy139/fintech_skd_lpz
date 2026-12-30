@@ -562,6 +562,14 @@ summary { color: #596571; cursor: pointer; font-size: 13px; line-height: 1.7; }
 .performance-baseline p { margin: 6px 0 12px; }
 .performance-baseline-table { min-width: 720px; }
 .computation-performance-table td.numeric { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.profile-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.profile-switch button { display: grid; gap: 3px; min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: inherit; text-align: left; }
+.profile-switch button[aria-pressed=true] { border-color: var(--accent); background: #fff8f8; box-shadow: inset 0 0 0 1px var(--accent); }
+.profile-switch span { font-size: 13px; font-weight: 600; }
+.profile-switch small { color: var(--muted); font-size: 11px; }
+.profile-switch strong { color: var(--accent); font-size: 12px; font-weight: 500; }
+.profile-targets { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0; padding: 0; color: var(--muted); font-size: 12px; list-style: none; }
+.profile-targets strong { color: var(--text); }
 .coverage-sensitivity-table th small { display: block; margin-top: 3px; font-weight: 400; }
 .asset-coverage > summary { cursor: pointer; font-weight: 600; }
 .asset-coverage .table-wrap { margin-top: 14px; max-height: 480px; overflow: auto; }
@@ -582,6 +590,7 @@ summary { color: #596571; cursor: pointer; font-size: 13px; line-height: 1.7; }
   .evaluation-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
+  .profile-switch { grid-template-columns: minmax(0, 1fr); }
   .report-actions { align-items: stretch; width: 100%; }
   .report-actions label, .report-actions select { width: 100%; }
   .evaluation-facts { grid-template-columns: 1fr; gap: 10px; }

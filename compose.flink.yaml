@@ -2,7 +2,7 @@ x-flink-image: &flink-image
   build:
     context: .
     dockerfile: flink/Dockerfile
-  image: marketlens-flink:0.9.2
+  image: marketlens-flink:0.9.3
   networks: [marketlens]
 
 services:
