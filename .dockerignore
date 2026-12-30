@@ -13,6 +13,8 @@
 .video-build
 deliverables
 issue
+*.zip
+marketlens-e2e-*
 比赛要求
 效能平台绑定教程
 **/__pycache__
@@ -27,6 +29,7 @@ web/playwright-report
 web/test-results
 flink/target
 flink/.m2
+# 数据只通过 Compose 卷挂载；镜像与构建上下文不携带数据集或赛题原件。
 flink/dependency-reduced-pom.xml
 server/data
 server/config.json

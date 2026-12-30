@@ -29,6 +29,12 @@ def create_data_app(service: DataCatalogService | None = None) -> FastAPI:
         finally:
             if service is None:
                 app.state.service.close()
+            governance = getattr(app.state, "governance", None)
+            if governance is not None:
+                try:
+                    await governance.aclose()
+                except Exception:
+                    pass
 
     app = FastAPI(title="MarketLens 数据服务", version=__version__, lifespan=lifespan)
     install_governance(app, config, "marketlens-data")

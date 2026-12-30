@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from threading import Lock
 
 import redis
+import redis.asyncio
 from anyio import CancelScope
 from redis.exceptions import ConnectionError, RedisError
 from redis.backoff import NoBackoff
@@ -46,8 +47,10 @@ class Decision:
 
 
 class SharedLimiter:
-    def __init__(self, client=None, namespace="marketlens:limits:v1", limits=None, breaker: CircuitBreaker | None = None):
+    def __init__(self, client=None, namespace="marketlens:limits:v1", limits=None, breaker: CircuitBreaker | None = None,
+                 async_client=None):
         self.client = client
+        self.async_client = async_client
         self.namespace = namespace
         self.limits = {**QUOTAS, **(limits or {})}
         self.breaker = breaker or CircuitBreaker()
@@ -78,6 +81,9 @@ class SharedLimiter:
                         raise
                     limit = min(limit, 30)
                     mode = "local-degraded"
+        return self._local_check(key, limit, mode)
+
+    def _local_check(self, key: str, limit: int, mode: str) -> Decision:
         now = time.monotonic()
         with self.lock:
             count, until = self.local.pop(key, (0, now + 60))
@@ -88,6 +94,36 @@ class SharedLimiter:
             while len(self.local) > 10000:
                 self.local.popitem(last=False)
         return Decision(count <= limit, limit, max(0, limit - count), max(1, math.ceil(until - now)), mode)
+
+    async def acheck(self, identity: str, category: str) -> Decision:
+        """Async HTTP limiter path: keep Redis I/O off the event-loop thread without a worker hop."""
+        if self.async_client is None:
+            if self.client is None:
+                return self.check(identity, category)
+            from app.core.executors import bounded_executor
+
+            return await asyncio.get_running_loop().run_in_executor(
+                bounded_executor("governance"), self.check, identity, category)
+        key = self.namespace + ":" + hashlib.sha256((identity + ":" + category).encode()).hexdigest()
+        limit = self.limits[category]
+        if not self.breaker.before_call():
+            if category not in {"read", "query"}:
+                raise ConnectionError("Redis circuit breaker is open")
+            return self._local_check(key, min(limit, 30), "local-degraded")
+        try:
+            count, ttl = await self.async_client.eval(COUNT_SCRIPT, 1, key)
+            self.breaker.after_call(True)
+            return Decision(count <= limit, limit, max(0, limit - count), max(1, math.ceil(ttl / 1000)), "redis")
+        except RedisError:
+            self.breaker.after_call(False)
+            if category not in {"read", "query"}:
+                raise
+            return self._local_check(key, min(limit, 30), "local-degraded")
+
+    async def aclose(self) -> None:
+        client = self.async_client
+        if client is not None:
+            await client.aclose()
 
 
 def category_for(path, method):
@@ -165,13 +201,7 @@ class GovernanceMiddleware:
             event = await receive()
             if event["type"] == "websocket.receive":
                 try:
-                    if self.limiter.client is None:
-                        incoming_allowed = self.limiter.check(identity, "message").allowed
-                    else:
-                        from app.core.executors import bounded_executor
-
-                        incoming_allowed = (await asyncio.get_running_loop().run_in_executor(
-                            bounded_executor("governance"), self.limiter.check, identity, "message")).allowed
+                    incoming_allowed = (await self.limiter.acheck(identity, "message")).allowed
                     if incoming_allowed:
                         return event
                     await reject(429, "订阅消息过于频繁")
@@ -184,13 +214,7 @@ class GovernanceMiddleware:
             try:
                 governance_started = time.perf_counter()
                 try:
-                    if self.limiter.client is None:
-                        decision = self.limiter.check(identity, category)
-                    else:
-                        from app.core.executors import bounded_executor
-
-                        decision = await asyncio.get_running_loop().run_in_executor(
-                            bounded_executor("governance"), self.limiter.check, identity, category)
+                    decision = await self.limiter.acheck(identity, category)
                 finally:
                     scope.setdefault("state", {})["governance_ms"] = (time.perf_counter() - governance_started) * 1000
             except RedisError:
@@ -266,11 +290,13 @@ def install_governance(app, config, service_name):
     if mode not in {"local", "redis"}:
         raise ValueError("RATE_LIMIT_MODE 必须为 local 或 redis")
     client = None
+    async_client = None
     if mode == "redis":
         settings = config.redis
         client = redis.Redis(host=settings["host"], port=int(settings["port"]), db=int(settings["db"]), password=settings["password"] or None, socket_connect_timeout=0.3, socket_timeout=0.3, retry=Retry(NoBackoff(), 0))
+        async_client = redis.asyncio.Redis(host=settings["host"], port=int(settings["port"]), db=int(settings["db"]), password=settings["password"] or None, socket_connect_timeout=0.3, socket_timeout=0.3, retry=Retry(NoBackoff(), 0))
     breaker = CircuitBreaker(int(os.getenv("REDIS_CIRCUIT_FAILURES", "3")), float(os.getenv("REDIS_CIRCUIT_RECOVERY_SECONDS", "30")))
-    limiter = SharedLimiter(client, breaker=breaker)
+    limiter = SharedLimiter(client, breaker=breaker, async_client=async_client)
     app.state.governance = limiter
     app.state.governance_service_name = service_name
     leases = ConnectionLeases(client, namespace="marketlens:connections:v1:{" + service_name + "}", per_user=int(os.getenv("WS_MAX_CONNECTIONS_PER_USER", "3")), total=int(os.getenv("WS_MAX_CONNECTIONS_TOTAL", "128")), breaker=breaker)

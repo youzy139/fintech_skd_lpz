@@ -10,6 +10,7 @@ x-app-environment: &app-environment
   CATALOG_LOCAL_CACHE_ENABLED: ${CATALOG_LOCAL_CACHE_ENABLED:-true}
   CATALOG_LOCAL_CACHE_ENTRIES: ${CATALOG_LOCAL_CACHE_ENTRIES:-128}
   CATALOG_LOCAL_CACHE_TTL_SECONDS: ${CATALOG_LOCAL_CACHE_TTL_SECONDS:-15}
+  CATALOG_READ_CACHE_TTL_SECONDS: ${CATALOG_READ_CACHE_TTL_SECONDS:-5}
   AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
   AUDIT_ONLINE_MIN_RECORDS: ${AUDIT_ONLINE_MIN_RECORDS:-10000}
   AUDIT_ARCHIVE_INTERVAL_SECONDS: ${AUDIT_ARCHIVE_INTERVAL_SECONDS:-3600}
@@ -18,6 +19,9 @@ x-app-environment: &app-environment
   AUTH_INITIAL_ADMIN_PASSWORD: ${AUTH_INITIAL_ADMIN_PASSWORD:-}
   AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
   AUTH_SESSION_SECONDS: ${AUTH_SESSION_SECONDS:-3600}
+  AUTH_VERIFY_CACHE_TTL_SECONDS: ${AUTH_VERIFY_CACHE_TTL_SECONDS:-30}
+  AUTH_SHARED_CACHE_ENABLED: ${AUTH_SHARED_CACHE_ENABLED:-true}
+  AUTH_SHARED_CACHE_TTL_SECONDS: ${AUTH_SHARED_CACHE_TTL_SECONDS:-30}
   MARKETLENS_CONFIG: /run/marketlens/config.json
   STORAGE_MODE: distributed
   MYSQL_ENABLED: "true"
@@ -50,7 +54,7 @@ x-application: &application
     dockerfile: server/Dockerfile
     args:
       PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
-  image: marketlens-backend:0.8.2
+  image: marketlens-backend:0.9.0
   environment: *app-environment
   volumes:
     - ./deploy/config/container.json:/run/marketlens/config.json:ro
@@ -167,7 +171,7 @@ services:
 
   data-service:
     <<: *application
-    command: ["python", "-m", "uvicorn", "app.data_service:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${DATA_WORKERS:-1}"]
+    command: ["python", "-m", "uvicorn", "app.data_service:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${DATA_WORKERS:-1}", "--no-access-log"]
     depends_on:
       bootstrap: {condition: service_completed_successfully}
       clickhouse: {condition: service_healthy}
@@ -182,7 +186,7 @@ services:
 
   feature-service:
     <<: *application
-    command: ["python", "-m", "uvicorn", "app.feature_service:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${FEATURE_WORKERS:-4}"]
+    command: ["python", "-m", "uvicorn", "app.feature_service:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${FEATURE_WORKERS:-4}", "--no-access-log"]
     environment:
       <<: *app-environment
       AUTH_SERVICE_NAME: feature
@@ -206,7 +210,7 @@ services:
 
   replay-service:
     <<: *application
-    command: ["python", "-m", "uvicorn", "app.replay_service:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    command: ["python", "-m", "uvicorn", "app.replay_service:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-access-log"]
     environment:
       <<: *app-environment
       AUTH_SERVICE_NAME: feature
@@ -225,7 +229,7 @@ services:
 
   alert-service:
     <<: *application
-    command: ["python", "-m", "uvicorn", "app.alert_service:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${ALERT_WORKERS:-4}"]
+    command: ["python", "-m", "uvicorn", "app.alert_service:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${ALERT_WORKERS:-4}", "--no-access-log"]
     environment:
       <<: *app-environment
       AUTH_SERVICE_NAME: alert
@@ -245,7 +249,7 @@ services:
 
   backend:
     <<: *application
-    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${BACKEND_WORKERS:-8}"]
+    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${BACKEND_WORKERS:-12}", "--no-access-log"]
     environment:
       <<: *app-environment
       AUTH_SERVICE_NAME: backend
@@ -281,7 +285,7 @@ services:
     build:
       context: .
       dockerfile: web/Dockerfile
-    image: marketlens-frontend:0.8.2
+    image: marketlens-frontend:0.9.0
     ports:
       - "5173:8080"
     depends_on:

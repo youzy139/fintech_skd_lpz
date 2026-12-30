@@ -10,11 +10,11 @@ from functools import lru_cache
 
 import jwt
 import pytest
-from fastapi import HTTPException, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app.core.auth import AuthStore, COOKIE, auth_store, outgoing_auth_headers, store_for
+from app.core.auth import AuthMiddleware, AuthStore, COOKIE, Principal, SharedAuthCache, auth_store, outgoing_auth_headers, store_for
 from app.data_service import create_data_app
 from app.main import create_app
 from test_api import fake_service
@@ -430,3 +430,184 @@ def test_revocation_close_code_precedes_proxy_cleanup(secured):
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
         assert closed.value.code == 4401
+
+def test_verify_cache_hits_without_session_select_and_detects_other_worker_changes(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUTH_VERIFY_CACHE_TTL_SECONDS", "5")
+    store = AuthStore(tmp_path / "auth.sqlite3")
+    store.save_user("admin", "admin", PASSWORD, "admin", ["market", "catalog"], True, create=True)
+    store.save_user("admin", "viewer-a", PASSWORD, "observer", ["market", "catalog"], True, create=True)
+    store.save_user("admin", "viewer-b", PASSWORD, "observer", ["market", "catalog"], True, create=True)
+    token_a = store.login("viewer-a", PASSWORD)
+    token_b = store.login("viewer-b", PASSWORD)
+    first = store.verify(token_a)
+    selects = []
+    original_connect = store.connect
+
+    class CountingConnection:
+        def __init__(self, delegate):
+            self.delegate = delegate
+
+        def execute(self, statement, parameters=()):
+            if statement.lstrip().upper().startswith("SELECT"):
+                selects.append(statement)
+            return self.delegate.execute(statement, parameters)
+
+    @contextmanager
+    def counted_connection():
+        with original_connect() as database:
+            yield CountingConnection(database)
+
+    monkeypatch.setattr(store, "connect", counted_connection)
+    cached = store.verify(token_a)
+    assert cached is first
+    assert selects == []
+
+    other = AuthStore(tmp_path / "auth.sqlite3")
+    other.save_user("admin", "viewer-a", None, "observer", ["market", "catalog"], False)
+    assert store.cached_principal(token_a) is None
+    with pytest.raises(HTTPException) as revoked:
+        store.verify(token_a)
+    assert revoked.value.status_code == 401
+
+    assert store.verify(token_b).username == "viewer-b"
+    with store.connect() as database:
+        database.execute("DELETE FROM auth_sessions WHERE username='viewer-b'")
+    with pytest.raises(HTTPException) as revoked:
+        store.verify(token_b)
+    assert revoked.value.status_code == 401
+    store.close()
+    other.close()
+
+
+def test_verify_cache_expires_and_rejects_invalid_ttl(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUTH_VERIFY_CACHE_TTL_SECONDS", "0.1")
+    store = AuthStore(tmp_path / "auth.sqlite3")
+    store.save_user("admin", "admin", PASSWORD, "admin", ["market", "catalog"], True, create=True)
+    token = store.login("admin", PASSWORD)
+    store.verify(token)
+    assert store.cached_principal(token) is not None
+    time.sleep(0.15)
+    assert store.cached_principal(token) is None
+    store.close()
+
+    monkeypatch.setenv("AUTH_VERIFY_CACHE_TTL_SECONDS", "301")
+    with pytest.raises(ValueError):
+        AuthStore(tmp_path / "other-auth.sqlite3")
+
+
+def test_http_auth_cache_is_invalidated_by_another_store(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setenv("AUTH_DATABASE_PATH", str(tmp_path / "auth.sqlite3"))
+    monkeypatch.setenv("AUTH_VERIFY_CACHE_TTL_SECONDS", "5")
+    monkeypatch.delenv("AUTH_INITIAL_ADMIN_USERNAME", raising=False)
+    monkeypatch.delenv("AUTH_INITIAL_ADMIN_PASSWORD", raising=False)
+    store_for.cache_clear()
+    try:
+        with TestClient(create_app(fake_service(), initialize=False)) as client:
+            store = auth_store()
+            code = (tmp_path / "auth-bootstrap.txt").read_text()
+            bootstrap(client, code)
+            token = create_user(store)
+            assert client.get("/api/assets", headers=bearer(token)).status_code == 200
+            other = AuthStore(tmp_path / "auth.sqlite3")
+            other.save_user("admin", "observer", None, "observer", ["market", "catalog"], False)
+            assert client.get("/api/assets", headers=bearer(token)).status_code == 401
+            other.close()
+    finally:
+        store_for.cache_clear()
+
+class FakeAsyncRedis:
+    def __init__(self):
+        self.data = {}
+
+    async def mget(self, *keys):
+        return [self.data.get(key) for key in keys]
+
+    async def set(self, key, value, ex=None):
+        self.data[key] = value.encode("utf-8") if isinstance(value, str) else value
+
+    def bump(self):
+        current = int(self.data.get(SharedAuthCache.EPOCH_KEY, b"0"))
+        self.data[SharedAuthCache.EPOCH_KEY] = str(current + 1).encode("ascii")
+
+
+def test_shared_auth_cache_validates_epoch_and_expiry(monkeypatch, tmp_path):
+    store = AuthStore(tmp_path / "auth.sqlite3")
+    store.save_user("admin", "admin", PASSWORD, "admin", ["market", "catalog"], True, create=True)
+    token = store.login("admin", PASSWORD)
+    principal = store.verify(token)
+    client = FakeAsyncRedis()
+    cache = SharedAuthCache(client, ttl_seconds=5)
+    asyncio.run(cache.store(token, principal, "0"))
+    assert asyncio.run(cache.lookup(token))[0] == principal
+    client.bump()
+    assert asyncio.run(cache.lookup(token)) == (None, "1")
+    asyncio.run(cache.store(token, principal, "1"))
+    assert asyncio.run(cache.lookup(token))[0] == principal
+
+    expired = Principal("admin", "admin", frozenset({"market"}), int(time.time()) - 1)
+    other_token = token + "-expired"
+    asyncio.run(cache.store(other_token, expired, "1"))
+    assert asyncio.run(cache.lookup(other_token))[0] is None
+
+    service = Principal("backend", "service", frozenset({"market"}), int(time.time()) + 60, True)
+    service_token = token + "-service"
+    asyncio.run(cache.store(service_token, service, "1"))
+    assert SharedAuthCache.key(service_token) not in client.data
+    with pytest.raises(ValueError):
+        SharedAuthCache(client, 0.5)
+    with pytest.raises(ValueError):
+        SharedAuthCache(client, 301)
+    store.close()
+
+
+def test_http_auth_shared_cache_skips_database_across_workers(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setenv("AUTH_DATABASE_PATH", str(tmp_path / "auth.sqlite3"))
+    monkeypatch.setenv("AUTH_VERIFY_CACHE_TTL_SECONDS", "5")
+    monkeypatch.delenv("AUTH_INITIAL_ADMIN_USERNAME", raising=False)
+    monkeypatch.delenv("AUTH_INITIAL_ADMIN_PASSWORD", raising=False)
+    store_for.cache_clear()
+    store = auth_store()
+    store.save_user("admin", "admin", PASSWORD, "admin", ["market", "catalog"], True, create=True)
+    token = create_user(store)
+    client = FakeAsyncRedis()
+    shared = SharedAuthCache(client, ttl_seconds=5)
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware, origins=["http://localhost:5173"], shared_cache=shared)
+
+    @app.get("/api/assets")
+    def assets(request: Request):
+        return {"user": request.state.principal.username}
+
+    with TestClient(app) as http:
+        assert http.get("/api/assets", headers=bearer(token)).json() == {"user": "observer"}
+        store._clear_verify_cache()
+        selects = []
+        original_connect = store.connect
+
+        class CountingConnection:
+            def __init__(self, delegate):
+                self.delegate = delegate
+
+            def execute(self, statement, parameters=()):
+                if statement.lstrip().upper().startswith("SELECT"):
+                    selects.append(statement)
+                return self.delegate.execute(statement, parameters)
+
+        @contextmanager
+        def counted_connection():
+            with original_connect() as database:
+                yield CountingConnection(database)
+
+        monkeypatch.setattr(store, "connect", counted_connection)
+        assert http.get("/api/assets", headers=bearer(token)).status_code == 200
+        assert selects == []
+        assert store.cached_principal(token) is not None
+        client.bump()
+        store._clear_verify_cache()
+        assert http.get("/api/assets", headers=bearer(token)).status_code == 200
+        assert len(selects) == 1
+        assert http.get("/api/assets", headers=bearer(token)).status_code == 200
+        assert len(selects) == 1
+    store_for.cache_clear()

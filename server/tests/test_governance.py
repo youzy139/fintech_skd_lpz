@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
@@ -38,6 +39,34 @@ class BrokenRedis:
         raise ConnectionError('offline')
 
 
+class AsyncCounter:
+    def __init__(self):
+        from threading import Lock
+        self.lock = Lock()
+        self.values = {}
+        self.closed = False
+
+    async def eval(self, script, number, key):
+        with self.lock:
+            self.values[key] = self.values.get(key, 0) + 1
+            return self.values[key], 60000
+
+    async def aclose(self):
+        self.closed = True
+
+
+class BrokenAsyncRedis:
+    def __init__(self):
+        self.calls = 0
+
+    async def eval(self, *args):
+        self.calls += 1
+        raise ConnectionError('offline')
+
+    async def aclose(self):
+        pass
+
+
 def test_shared_atomic_budget_and_separate_users_categories():
     assert category_for('/api/data/files/source-id/records', 'GET') == 'query'
     assert category_for('/api/regimes/evaluation/alerts', 'POST') == 'query'
@@ -60,6 +89,36 @@ def test_redis_outage_read_budget_and_write_closed():
     for category in ('control', 'admin', 'login', 'ws', 'message'):
         with pytest.raises(ConnectionError):
             limiter.check('user', category)
+
+
+def test_async_redis_limiter_metrics_and_degraded_reads():
+    counter = AsyncCounter()
+    limiter = SharedLimiter(async_client=counter, limits={'read': 2})
+    decisions = [asyncio.run(limiter.acheck('user', 'read')) for _ in range(3)]
+    assert [item.allowed for item in decisions] == [True, True, False]
+    assert decisions[-1].mode == 'redis'
+    asyncio.run(limiter.aclose())
+    assert counter.closed
+
+    broken = SharedLimiter(async_client=BrokenAsyncRedis())
+    results = [asyncio.run(broken.acheck('reader', 'read')) for _ in range(31)]
+    assert sum(item.allowed for item in results) == 30
+    assert results[-1].mode == 'local-degraded'
+    with pytest.raises(ConnectionError):
+        asyncio.run(broken.acheck('writer', 'control'))
+
+
+def test_http_async_limiter_path_returns_quota_headers():
+    app = FastAPI()
+    limiter = SharedLimiter(limits={'read': 1}, async_client=AsyncCounter())
+    app.add_middleware(GovernanceMiddleware, limiter=limiter, service_name='test')
+    app.get('/api/assets')(lambda: {'ok': True})
+    with TestClient(app) as client:
+        first = client.get('/api/assets')
+        assert first.status_code == 200 and first.headers['x-ratelimit-mode'] == 'redis'
+        assert first.headers['x-ratelimit-remaining'] == '0'
+        limited = client.get('/api/assets')
+        assert limited.status_code == 429 and limited.headers['retry-after'] == '60'
 
 
 def test_open_circuit_short_circuits_limiter_and_leases_then_recovers():

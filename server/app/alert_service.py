@@ -42,6 +42,12 @@ def create_alert_app(service: AlertService | None = None, initialize: bool = Tru
         finally:
             if service is None:
                 app.state.service.close()
+            governance = getattr(app.state, "governance", None)
+            if governance is not None:
+                try:
+                    await governance.aclose()
+                except Exception:
+                    pass
 
     app = FastAPI(title="MarketLens 预警服务", version=__version__, lifespan=lifespan)
     install_governance(app, config, "marketlens-alert")

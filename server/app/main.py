@@ -160,6 +160,12 @@ def create_app(service: Any | None = None, initialize: bool = True, replay_store
                 app.state.service.close()
                 if app.state.alert_service is not None:
                     app.state.alert_service.close()
+            governance = getattr(app.state, "governance", None)
+            if governance is not None:
+                try:
+                    await governance.aclose()
+                except Exception:
+                    pass
 
     app = FastAPI(title=title, version=__version__, lifespan=lifespan)
     app.state.remote_replay = remote_mode and bool(config.replay_service["url"])

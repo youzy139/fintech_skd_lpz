@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import jwt
+import redis
 from fastapi import HTTPException
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
@@ -60,6 +61,64 @@ class Principal:
 
     def public(self) -> dict[str, Any]:
         return {"username": self.username, "role": self.role, "domains": sorted(self.domains), "assets": sorted(self.assets), "sources": sorted(self.sources), "expires_at": self.expires, "can_control_replay": self.role in {"analyst", "admin"} and DOMAINS <= self.domains and "*" in self.assets}
+
+
+class SharedAuthCache:
+    """Short-lived cross-worker principal cache keyed by a global auth-database epoch."""
+
+    EPOCH_KEY = "marketlens:auth:v1:epoch"
+    PREFIX = "marketlens:auth:v1:principal:"
+
+    def __init__(self, client, ttl_seconds: float = 5.0):
+        if not 1 <= ttl_seconds <= 300 or int(ttl_seconds) != ttl_seconds:
+            raise ValueError("AUTH_SHARED_CACHE_TTL_SECONDS 必须是 1～300 的整数秒")
+        self.client = client
+        self.ttl_seconds = int(ttl_seconds)
+
+    @staticmethod
+    def key(token: str) -> str:
+        return SharedAuthCache.PREFIX + hashlib.sha256(token.encode()).hexdigest()
+
+    @staticmethod
+    def _text(value) -> str:
+        if isinstance(value, (bytes, bytearray)):
+            return value.decode("utf-8", "replace")
+        return str(value)
+
+    async def lookup(self, token: str) -> tuple[Principal | None, str | None]:
+        try:
+            epoch, raw = await self.client.mget(self.EPOCH_KEY, self.key(token))
+        except Exception:
+            return None, None
+        current = self._text(epoch) if epoch is not None else "0"
+        if not raw:
+            return None, current
+        try:
+            data = json.loads(self._text(raw))
+            if data.get("v") != current or data.get("s"):
+                return None, current
+            principal = Principal(
+                str(data["u"]), str(data["r"]), frozenset(data["d"]), int(data["e"]), False,
+                frozenset(data["a"]), frozenset(data["o"]),
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            return None, current
+        if principal.expires <= int(time.time()):
+            return None, current
+        return principal, current
+
+    async def store(self, token: str, principal: Principal, epoch: str) -> None:
+        if principal.service:
+            return
+        payload = json.dumps({
+            "u": principal.username, "r": principal.role, "d": sorted(principal.domains),
+            "e": principal.expires, "s": False, "a": sorted(principal.assets),
+            "o": sorted(principal.sources), "v": epoch,
+        }, separators=(",", ":"), ensure_ascii=False)
+        try:
+            await self.client.set(self.key(token), payload, ex=self.ttl_seconds)
+        except Exception:
+            pass
 
 
 class _WorkspaceWriter:
@@ -140,6 +199,13 @@ class AuthStore:
         self._local = threading.local()
         self._connections: list[sqlite3.Connection] = []
         self._connection_lock = threading.Lock()
+        self._verify_cache_lock = threading.Lock()
+        self._verify_cache: dict[str, tuple[Principal, float, int]] = {}
+        self._verify_cache_ttl = self._verify_cache_ttl_from_env()
+        self._verify_cache_connection: sqlite3.Connection | None = None
+        self._shared_cache_enabled = os.getenv("AUTH_SHARED_CACHE_ENABLED", "false").lower() in {"1", "true", "yes"}
+        self._shared_bump_lock = threading.Lock()
+        self._shared_bump_client: redis.Redis | None = None
         self._workspace_writer: _WorkspaceWriter | None = None
         self._workspace_lock = threading.Lock()
         with self.connect() as db:
@@ -205,6 +271,17 @@ class AuthStore:
             if error.status_code != 403 or self.status()["setup_required"]:
                 raise
 
+    @staticmethod
+    def _verify_cache_ttl_from_env() -> float:
+        raw = os.getenv("AUTH_VERIFY_CACHE_TTL_SECONDS", "0")
+        try:
+            value = float(raw)
+        except ValueError as error:
+            raise ValueError("AUTH_VERIFY_CACHE_TTL_SECONDS 必须是 0～300 的秒数") from error
+        if not 0 <= value <= 300:
+            raise ValueError("AUTH_VERIFY_CACHE_TTL_SECONDS 必须是 0～300 的秒数")
+        return value
+
     @contextmanager
     def connect(self):
         db = getattr(self._local, "connection", None)
@@ -217,11 +294,98 @@ class AuthStore:
         with db:
             yield db
 
+    def _cache_version_locked(self) -> int:
+        """Read SQLite's per-connection commit counter on one read-only connection.
+
+        The connection never writes, so its counter increases whenever any worker
+        commits a session or user change. Cache entries are only reused while that
+        counter is unchanged, which makes logout/role changes visible without a
+        session-table lookup on every request.
+        """
+        if self._verify_cache_connection is None:
+            self._verify_cache_connection = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
+            self._verify_cache_connection.execute("PRAGMA busy_timeout=10000")
+        return int(self._verify_cache_connection.execute("PRAGMA data_version").fetchone()[0])
+
+    def _cache_version(self) -> int | None:
+        if self._verify_cache_ttl <= 0:
+            return None
+        try:
+            with self._verify_cache_lock:
+                return self._cache_version_locked()
+        except sqlite3.Error:
+            self._clear_verify_cache()
+            return None
+
+    def _clear_verify_cache(self) -> None:
+        with self._verify_cache_lock:
+            self._verify_cache.clear()
+
+    def cached_principal(self, token: str) -> Principal | None:
+        """Return a recently verified principal only while the auth database is unchanged."""
+        if self._verify_cache_ttl <= 0:
+            return None
+        with self._verify_cache_lock:
+            cached = self._verify_cache.get(token)
+            if cached is None:
+                return None
+            principal, cached_at, version = cached
+            if time.monotonic() - cached_at >= self._verify_cache_ttl or principal.expires <= int(time.time()):
+                self._verify_cache.pop(token, None)
+                return None
+            try:
+                current = self._cache_version_locked()
+            except sqlite3.Error:
+                self._verify_cache.clear()
+                return None
+            if current != version:
+                self._verify_cache.clear()
+                return None
+            return principal
+
+    def _remember_principal(self, token: str, principal: Principal, version: int) -> None:
+        with self._verify_cache_lock:
+            self._verify_cache[token] = (principal, time.monotonic(), version)
+            while len(self._verify_cache) > 4096:
+                self._verify_cache.pop(next(iter(self._verify_cache)))
+
+    def _bump_shared_epoch(self) -> None:
+        if not self._shared_cache_enabled:
+            return
+        try:
+            from redis.backoff import NoBackoff
+            from redis.retry import Retry
+
+            with self._shared_bump_lock:
+                if self._shared_bump_client is None:
+                    self._shared_bump_client = redis.Redis(
+                        host=os.getenv("REDIS_HOST", "127.0.0.1"), port=int(os.getenv("REDIS_PORT", "6379")),
+                        db=int(os.getenv("REDIS_DB", "0")), password=os.getenv("REDIS_PASSWORD") or None,
+                        socket_connect_timeout=0.3, socket_timeout=0.3, retry=Retry(NoBackoff(), 0),
+                    )
+                self._shared_bump_client.incr(SharedAuthCache.EPOCH_KEY)
+        except Exception:
+            pass
+
     def close(self) -> None:
         writer = getattr(self, "_workspace_writer", None)
         if writer is not None:
             writer.close()
             self._workspace_writer = None
+        with self._verify_cache_lock:
+            self._verify_cache.clear()
+            if self._verify_cache_connection is not None:
+                try:
+                    self._verify_cache_connection.close()
+                except sqlite3.Error:
+                    pass
+                self._verify_cache_connection = None
+            if self._shared_bump_client is not None:
+                try:
+                    self._shared_bump_client.close()
+                except Exception:
+                    pass
+                self._shared_bump_client = None
         with self._connection_lock:
             connections, self._connections = list(self._connections), []
             self._local = threading.local()
@@ -325,6 +489,7 @@ class AuthStore:
             db.execute("UPDATE auth_meta SET value='' WHERE name='bootstrap'")
             self.audit(db, username, "bootstrap", username)
         self.path.with_name("auth-bootstrap.txt").unlink(missing_ok=True)
+        self._bump_shared_epoch()
 
     def throttle(self, identity: str):
         identity = hashlib.sha256(identity.encode()).hexdigest()
@@ -362,9 +527,15 @@ class AuthStore:
             raise HTTPException(401, "登录已失效，请重新登录", headers={"WWW-Authenticate": "Bearer"}) from error
 
     def verify(self, token):
+        cached = self.cached_principal(token)
+        if cached is not None:
+            return cached
         claims = self.claims(token)
         if claims["kind"] == "service" and claims["sub"] in {"backend", "feature", "alert"}:
             return Principal(claims["sub"], "service", frozenset(DOMAINS), claims["exp"], True)
+        # Capture the commit counter before the session read. Any concurrent
+        # revocation then leaves the stored counter behind and invalidates the entry.
+        version = self._cache_version()
         with self.connect() as db:
             user = db.execute(
                 "SELECT u.username,u.role,u.domains,u.enabled,u.version,u.scopes "
@@ -375,7 +546,10 @@ class AuthStore:
             if claims["kind"] != "user" or not user or not user["enabled"] or user["version"] != claims.get("ver"):
                 raise HTTPException(401, "登录已失效，请重新登录", headers={"WWW-Authenticate": "Bearer"})
             scopes = json.loads(user["scopes"]) if "scopes" in user.keys() else {"assets": ["*"], "sources": ["*"]}
-            return Principal(user["username"], user["role"], frozenset(json.loads(user["domains"])), claims["exp"], False, frozenset(scopes["assets"]), frozenset(scopes["sources"]))
+            principal = Principal(user["username"], user["role"], frozenset(json.loads(user["domains"])), claims["exp"], False, frozenset(scopes["assets"]), frozenset(scopes["sources"]))
+        if version is not None:
+            self._remember_principal(token, principal, version)
+        return principal
 
     def service_token(self, name):
         now = int(time.time())
@@ -386,6 +560,8 @@ class AuthStore:
         with self.connect() as db:
             db.execute("DELETE FROM auth_sessions WHERE id=?", (claims["jti"],))
             self.audit(db, claims["sub"], "logout", claims["sub"])
+        self._clear_verify_cache()
+        self._bump_shared_epoch()
 
     def users(self):
         with self.connect() as db:
@@ -431,6 +607,8 @@ class AuthStore:
                 db.execute("UPDATE auth_users SET password=?,role=?,domains=?,enabled=?,scopes=?,version=version+1 WHERE username=?", (hashed or old["password"], role, json.dumps(sorted(set(domains))), int(enabled), json.dumps({"assets": assets, "sources": sources}, separators=(",", ":")), username))
                 db.execute("DELETE FROM auth_sessions WHERE username=?", (username,))
             self.audit(db, actor, "user_create" if create else "user_update", username)
+        self._clear_verify_cache()
+        self._bump_shared_epoch()
 
     @staticmethod
     def validate_scopes(assets, sources, role):
@@ -538,9 +716,10 @@ def authorize(principal: Principal, path: str, method: str):
 
 
 class AuthMiddleware:
-    def __init__(self, app, origins: list[str]):
+    def __init__(self, app, origins: list[str], shared_cache: SharedAuthCache | None = None):
         self.app = app
         self.origins = set(origins)
+        self.shared_cache = shared_cache
 
     async def __call__(self, scope, receive, send):
         if not auth_enabled() or scope["type"] not in {"http", "websocket"}:
@@ -581,10 +760,24 @@ class AuthMiddleware:
                     raise HTTPException(401, "请先登录", headers={"WWW-Authenticate": "Bearer"})
                 verification_started = time.perf_counter()
                 state = scope.setdefault("state", {})
-                from app.core.executors import bounded_executor
+                store = auth_store()
+                principal = store.cached_principal(token)
+                shared_epoch = None
+                local_version = None
+                if principal is None and self.shared_cache is not None:
+                    # Capture the local commit counter before the shared lookup so a
+                    # concurrent revocation cannot be hidden by a later local insert.
+                    local_version = store._cache_version()
+                    principal, shared_epoch = await self.shared_cache.lookup(token)
+                    if principal is not None and local_version is not None:
+                        store._remember_principal(token, principal, local_version)
+                if principal is None:
+                    from app.core.executors import bounded_executor
 
-                principal = await asyncio.get_running_loop().run_in_executor(
-                    bounded_executor("auth"), auth_store().verify, token)
+                    principal = await asyncio.get_running_loop().run_in_executor(
+                        bounded_executor("auth"), store.verify, token)
+                    if shared_epoch is not None and self.shared_cache is not None:
+                        await self.shared_cache.store(token, principal, shared_epoch)
                 state["auth_verification_ms"] = (time.perf_counter() - verification_started) * 1000
                 state["principal"] = principal
                 authorize(principal, path, method)
@@ -647,4 +840,14 @@ class AuthMiddleware:
 def install_auth(app, origins):
     if auth_enabled() and not 60 <= int(os.getenv("AUTH_SESSION_SECONDS", "3600")) <= 86400:
         raise ValueError("AUTH_SESSION_SECONDS 必须在 60～86400 之间")
-    app.add_middleware(AuthMiddleware, origins=origins)
+    shared_cache = None
+    if os.getenv("AUTH_SHARED_CACHE_ENABLED", "false").lower() in {"1", "true", "yes"}:
+        governance = getattr(app.state, "governance", None)
+        client = getattr(governance, "async_client", None)
+        if client is not None:
+            try:
+                ttl = float(os.getenv("AUTH_SHARED_CACHE_TTL_SECONDS", "5"))
+            except ValueError as error:
+                raise ValueError("AUTH_SHARED_CACHE_TTL_SECONDS 必须是 1～300 的整数秒") from error
+            shared_cache = SharedAuthCache(client, ttl)
+    app.add_middleware(AuthMiddleware, origins=origins, shared_cache=shared_cache)
