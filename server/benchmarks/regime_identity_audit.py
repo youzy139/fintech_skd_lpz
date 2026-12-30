@@ -74,7 +74,7 @@ def audit(data_root: Path) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="只读核查真实行情重训簇身份与预警差异，不加载身份库或运行存储")
-    parser.add_argument("--data-root", type=Path, default=ROOT / "上科大数据合集")
+    parser.add_argument("--data-root", type=Path, default=ROOT / "competition-data")
     parser.add_argument("--output", type=Path, default=ROOT / "server/data/benchmarks/regime-identity.json")
     args = parser.parse_args()
     report = audit(args.data_root)

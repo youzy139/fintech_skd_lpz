@@ -58,7 +58,7 @@ x-application: &application
   environment: *app-environment
   volumes:
     - ./deploy/config/container.json:/run/marketlens/config.json:ro
-    - ${COMPETITION_DATA_ROOT:-./上科大数据合集}:/data/competition:ro
+    - ${COMPETITION_DATA_ROOT:-./competition-data}:/data/competition:ro
     - research-sources:/data/competition/全球资金信息摘要/上科大版本摘要:ro
     - sqlite-data:/app/server/data
   networks: [marketlens]
@@ -70,7 +70,7 @@ services:
     environment:
       PYTHONUTF8: "1"
     volumes:
-      - ${COMPETITION_DATA_ROOT:-./上科大数据合集}:/data/competition:ro
+      - ${COMPETITION_DATA_ROOT:-./competition-data}:/data/competition:ro
       - ${RESEARCH_PREPARED_ROOT:-./server/data/container-sources/research}:/data/research-prepared:ro
       - research-sources:/app/server/data/container-sources/research
     networks: [marketlens]

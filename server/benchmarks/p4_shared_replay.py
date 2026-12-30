@@ -157,7 +157,7 @@ def replay(path, lanes, timeline, cross):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--data", type=Path, default=Path("上科大数据合集"))
+    parser.add_argument("--data", type=Path, default=Path("competition-data"))
     parser.add_argument("--rows", type=int, default=2048, choices=range(32, 4097), metavar="32..4096")
     args = parser.parse_args()
     server = Path(__file__).resolve().parents[1]

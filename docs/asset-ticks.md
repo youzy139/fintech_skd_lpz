@@ -35,7 +35,7 @@ Flink 计算与写出链累计背压时间四次均为 0，源链分别为 131�
 按[独立项目启动步骤](realtime-features.md#复现)新建项目和卷，用当前源码构建独立镜像并等待 JAR 上传。运行以下 PowerShell 命令，可将最后三项参数换成表中对应设置。默认单分区单进程。并行度不超过分区数，分区数至多 8 且每分区需有资产，进程数可取 1、2 且不超过分区数。时长 0 只跑一轮。
 
 ```powershell
-docker compose -p $project -f compose.realtime.yaml run --rm --no-deps -v "./上科大数据合集/目标资产价格变量:/data/competition/目标资产价格变量:ro" --entrypoint python driver -m benchmarks.asset_ticks --real-start 2020-01-01 --days 180 --partitions 4 --parallelism 4 --workers 2 --seconds 65
+docker compose -p $project -f compose.realtime.yaml run --rm --no-deps -v "./competition-data/目标资产价格变量:/data/competition/目标资产价格变量:ro" --entrypoint python driver -m benchmarks.asset_ticks --real-start 2020-01-01 --days 180 --partitions 4 --parallelism 4 --workers 2 --seconds 65
 docker compose -p $project -f compose.realtime.yaml stop
 ```
 

@@ -13,7 +13,8 @@ __pycache__/
 .venv/
 
 # Competition source data and local runtime configuration
-上科大数据合集/
+competition-data/
+docker-images/
 server/config.json
 server/data/
 

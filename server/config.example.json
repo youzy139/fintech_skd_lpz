@@ -1,5 +1,5 @@
 {
-  "data_root": "../上科大数据合集",
+  "data_root": "../competition-data",
   "database_path": "data/market.db",
   "storage_mode": "local",
   "model": {

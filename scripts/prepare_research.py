@@ -16,7 +16,7 @@ from app.services.research_sources import prepare_research_sources  # noqa: E402
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="在宿主机准备短文件名研究摘要副本；原始文件只读")
-    parser.add_argument("--source", type=Path, default=ROOT / "上科大数据合集" / "全球资金信息摘要" / "上科大版本摘要")
+    parser.add_argument("--source", type=Path, default=ROOT / "competition-data" / "全球资金信息摘要" / "上科大版本摘要")
     parser.add_argument("--output", type=Path, default=ROOT / "server" / "data" / "container-sources" / "research")
     args = parser.parse_args()
     try:

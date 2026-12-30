@@ -55,7 +55,7 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-$dataRoot = if ($env:COMPETITION_DATA_ROOT) { $env:COMPETITION_DATA_ROOT } else { Join-Path $root '上科大数据合集' }
+$dataRoot = if ($env:COMPETITION_DATA_ROOT) { $env:COMPETITION_DATA_ROOT } else { Join-Path $root 'competition-data' }
 if (-not (Test-Path -LiteralPath $dataRoot -PathType Container)) {
     Write-Error "未找到官方数据目录：$dataRoot。请将赛事数据放在项目根目录，或设置 COMPETITION_DATA_ROOT 指向数据目录。"
     exit 1

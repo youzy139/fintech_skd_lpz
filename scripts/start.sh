@@ -43,7 +43,7 @@ done
 command -v docker >/dev/null 2>&1 || { echo "未找到 docker 命令，请先安装并启动 Docker Desktop。" >&2; exit 1; }
 docker compose version >/dev/null 2>&1 || { echo "当前 Docker 不支持 docker compose，请升级到 Docker Compose v2。" >&2; exit 1; }
 
-data_root="${COMPETITION_DATA_ROOT:-$ROOT/上科大数据合集}"
+data_root="${COMPETITION_DATA_ROOT:-$ROOT/competition-data}"
 if [[ ! -d "$data_root" ]]; then
     echo "未找到官方数据目录：$data_root。请将赛事数据放在项目根目录，或设置 COMPETITION_DATA_ROOT 指向数据目录。" >&2
     exit 1

@@ -196,7 +196,7 @@ def _panel():
 
     server = Path(__file__).resolve().parents[1]
     config = json.loads((server / "config.example.json").read_text(encoding="utf-8"))
-    repo = AssetRepository(server.parent / "上科大数据合集")
+    repo = AssetRepository(server.parent / "competition-data")
     catalog = ReplayDataCatalog([repo.load(meta) for meta in repo.catalog()])
     _, base, _ = prepare(catalog, config, date(2020, 4, 16), "0" * 32)
     return base

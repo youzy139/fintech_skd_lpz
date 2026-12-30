@@ -5,8 +5,8 @@
 在下文独立项目完成 JAR 上传后，使用 v0.7.3 的 Java 镜像和当前工作区驱动。以下命令各运行两次，顺序为默认、追加、追加、默认。每次运行新建项目内的三个主题和一个作业，同一作业持续处理六批连续日期。没有跨运行共享水位线，未实现生产常驻服务。
 
 ```powershell
-docker compose -p $project -f compose.realtime.yaml run --rm --no-deps -v "./上科大数据合集/目标资产价格变量:/data/competition/目标资产价格变量:ro" driver --real-start 2020-01-01 --days 180 --full-features --bursts 6
-docker compose -p $project -f compose.realtime.yaml run --rm --no-deps -v "./上科大数据合集/目标资产价格变量:/data/competition/目标资产价格变量:ro" driver --real-start 2020-01-01 --days 180 --full-features --bursts 6 --output-hint
+docker compose -p $project -f compose.realtime.yaml run --rm --no-deps -v "./competition-data/目标资产价格变量:/data/competition/目标资产价格变量:ro" driver --real-start 2020-01-01 --days 180 --full-features --bursts 6
+docker compose -p $project -f compose.realtime.yaml run --rm --no-deps -v "./competition-data/目标资产价格变量:/data/competition/目标资产价格变量:ro" driver --real-start 2020-01-01 --days 180 --full-features --bursts 6 --output-hint
 ```
 
 默认相隔 6.5 秒发一批，每批 30 个日期。仅最后一批发送结束事件。可选模式在批次确认后等待 500ms，若按日期可闭合的窗口尚未全部读到，最多发一次额外检查点请求。请求本身不代表成功，始终以 read_committed 实际收到并核对的结果计数。保留 5000ms 周期、正常最终检查点、输入位点屏障与 Savepoint。此选项仅供独立基准使用。
@@ -69,8 +69,8 @@ docker build -f flink/Dockerfile -t $env:RT_FLINK_IMAGE .
 docker compose -p $project -f compose.realtime.yaml up -d upload
 docker compose -p $project -f compose.realtime.yaml wait upload
 docker compose -p $project -f compose.realtime.yaml run --rm --no-deps driver --features --days 100
-docker compose -p $project -f compose.realtime.yaml run --rm --no-deps -v "./上科大数据合集/目标资产价格变量:/data/competition/目标资产价格变量:ro" driver --features --real-start 2020-01-01 --days 180 --restore
-docker compose -p $project -f compose.realtime.yaml run --rm --no-deps -v "./上科大数据合集/目标资产价格变量:/data/competition/目标资产价格变量:ro" driver --features --real-start 2020-01-01 --days 1300 --days-per-second 20
+docker compose -p $project -f compose.realtime.yaml run --rm --no-deps -v "./competition-data/目标资产价格变量:/data/competition/目标资产价格变量:ro" driver --features --real-start 2020-01-01 --days 180 --restore
+docker compose -p $project -f compose.realtime.yaml run --rm --no-deps -v "./competition-data/目标资产价格变量:/data/competition/目标资产价格变量:ro" driver --features --real-start 2020-01-01 --days 1300 --days-per-second 20
 docker compose -p $project -f compose.realtime.yaml stop
 ```
 

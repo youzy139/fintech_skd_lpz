@@ -23,6 +23,6 @@ services:
       - ./market_core:/app/market_core:ro
       - ./server/benchmarks:/app/server/benchmarks:ro
       - ./server/config.example.json:/app/server/config.example.json:ro
-      - ./上科大数据合集/目标资产价格变量:/data/competition/目标资产价格变量:ro
+      - ./competition-data/目标资产价格变量:/data/competition/目标资产价格变量:ro
       - ${PREVIEW_RESULTS:?Use a new ignored directory}:/results
     entrypoint: ["python","-m","benchmarks.preview_stream"]

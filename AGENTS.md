@@ -284,7 +284,7 @@ clickhouse/、minio/        # 固定版本镜像构建
 deploy/config/             # 容器配置
 docs/                      # 架构、质量、部署、专项验收、发布和交付材料
 .github/workflows/         # 持续集成
-上科大数据合集/             # 原始竞赛输入，Git 忽略
+competition-data/             # 原始竞赛输入，Git 忽略
 ```
 
 职责约束：
@@ -464,7 +464,7 @@ Git Bash / Linux / macOS：
 bash scripts/start.sh
 ```
 
-脚本只在缺少 `.env` 时用随机本地密钥生成；已有 `.env` 不覆盖、不打印。官方原始数据默认位于 `上科大数据合集/`，可用 `COMPETITION_DATA_ROOT` 覆盖，**不进入镜像**；启动脚本先用宿主机 Python 生成研究摘要短文件名副本，Compose 内 `prepare-research` 再校验并同步到命名卷。手工启动可用：
+脚本只在缺少 `.env` 时用随机本地密钥生成；已有 `.env` 不覆盖、不打印。官方原始数据默认位于 `competition-data/`，可用 `COMPETITION_DATA_ROOT` 覆盖，**不进入镜像**；启动脚本先用宿主机 Python 生成研究摘要短文件名副本，Compose 内 `prepare-research` 再校验并同步到命名卷。手工启动可用：
 
 ```bash
 python scripts/prepare_research.py

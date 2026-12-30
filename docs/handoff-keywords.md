@@ -117,7 +117,7 @@ P6-06 纯文档职责审查已提交：冻结 `flink-python-responsibility-v1`�
 
 ### 数据与安全
 
-- **原始赛题文件只读 / 上科大数据合集、server/config.json、server/data、.env、运行数据库和测试产物不进 Git**
+- **原始赛题文件只读 / competition-data、server/config.json、server/data、.env、运行数据库和测试产物不进 Git**
 - **密码和密钥只从环境变量或忽略的私有配置注入 / 不进源码、文档、命令、日志、夹具或历史**
 - **真实 auth-bootstrap.txt 不提交、不截图、不记录、不复述**
 - **close 才进入收益和相关性 / yield 是百分数不是价格 / 不为缺失资产伪造行情**

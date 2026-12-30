@@ -33,7 +33,8 @@ flink/.m2
 flink/dependency-reduced-pom.xml
 server/data
 server/config.json
-上科大数据合集
+competition-data
+docker-images
 docs
 *.pdf
 *.pptx

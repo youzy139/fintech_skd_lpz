@@ -13,6 +13,6 @@ services:
       - ./server/app:/app/server/app:ro
       - ./market_core:/app/market_core:ro
       - ./server/config.example.json:/app/server/config.example.json:ro
-      - ./上科大数据合集/目标资产价格变量:/data/competition/目标资产价格变量:ro
+      - ./competition-data/目标资产价格变量:/data/competition/目标资产价格变量:ro
       - ./server/data/rolling:/results
     entrypoint: ["python","-m","benchmarks.replay_rolling"]

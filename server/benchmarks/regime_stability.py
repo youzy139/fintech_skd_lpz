@@ -15,7 +15,7 @@ from market_core.ingestion.assets import AssetRepository
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="只读评估训练窗口、重训间隔和随机种子的状态稳定性，不加载运行数据库")
-    parser.add_argument("--data-root", type=Path, default=ROOT / "上科大数据合集")
+    parser.add_argument("--data-root", type=Path, default=ROOT / "competition-data")
     parser.add_argument("--output", type=Path, default=ROOT / "server/data/benchmarks/regime-stability.json")
     args = parser.parse_args()
     config = json.loads((ROOT / "server/config.example.json").read_text(encoding="utf-8"))

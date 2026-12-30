@@ -250,7 +250,7 @@ def compare_performance_baseline(current: Mapping[str, Any], baseline: Mapping[s
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="只读真实行情的单日特征与状态识别性能基准，不加载运行数据库")
-    parser.add_argument("--data-root", type=Path, default=ROOT / "上科大数据合集")
+    parser.add_argument("--data-root", type=Path, default=ROOT / "competition-data")
     parser.add_argument("--output", type=Path, default=ROOT / "server/data/benchmarks/model-computation-performance.json")
     parser.add_argument("--days", type=int, default=63)
     parser.add_argument("--runs", type=int, default=3)

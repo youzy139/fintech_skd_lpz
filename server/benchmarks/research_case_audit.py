@@ -34,7 +34,7 @@ SOURCE_FILES = (
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="只读生成最近一次状态切换研究案例，不加载运行数据库或目录背景")
-    parser.add_argument("--data-root", type=Path, default=ROOT / "上科大数据合集")
+    parser.add_argument("--data-root", type=Path, default=ROOT / "competition-data")
     parser.add_argument("--output", type=Path, default=ROOT / "server/data/benchmarks/research-case.json")
     args = parser.parse_args()
     config = json.loads((ROOT / "server/config.example.json").read_text(encoding="utf-8"))

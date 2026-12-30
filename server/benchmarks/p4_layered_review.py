@@ -174,7 +174,7 @@ def main():
                         help="Also run the risk-triggered policy against the same single-day source")
     parser.add_argument("--event-ledger", action="store_true",
                         help="Compare both prior policies and a per-revision risk ledger with scalar fallback")
-    parser.add_argument("--data", type=Path, default=Path("上科大数据合集"))
+    parser.add_argument("--data", type=Path, default=Path("competition-data"))
     args = parser.parse_args()
     server = Path(__file__).resolve().parents[1]
     root = server / "data" / ("layered-" + uuid4().hex)

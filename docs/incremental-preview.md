@@ -84,7 +84,7 @@
 
 所有以下路径相对于新建的 `server/data/rt-cache-1218-3001284/`。复跑应改用新的忽略目录、唯一项目名和新卷。
 
-- `cache-{a,b,c,d}.log` 和同名 jsonl 记录探索、失败和单线程对照。设置 `PYTHONPATH=.;server`，并将 `OMP_NUM_THREADS`、`OPENBLAS_NUM_THREADS` 和 `MKL_NUM_THREADS` 设为 1。在根目录执行 `python -m benchmarks.preview_cache_smoke --root 上科大数据合集 --output <新文件.jsonl>`。
+- `cache-{a,b,c,d}.log` 和同名 jsonl 记录探索、失败和单线程对照。设置 `PYTHONPATH=.;server`，并将 `OMP_NUM_THREADS`、`OPENBLAS_NUM_THREADS` 和 `MKL_NUM_THREADS` 设为 1。在根目录执行 `python -m benchmarks.preview_cache_smoke --root competition-data --output <新文件.jsonl>`。
 - 用本机 Java 21 和 Maven 3.9.16 按 Java 17 目标，在新目录复制 flink 的 pom.xml 及 src 后打包。初次离线依赖路径与权限失败记录在 preview-compile 系列，准确打包日志 `preview-package.log`，31 项 Java 测试通过。原验收包未替换。
 - 使用 [基础编排](../compose.realtime.yaml) 和 [独立覆盖](../compose.preview.yaml)，指定新的 `PREVIEW_RESULTS`、`PREVIEW_JAR` 以及上述 `RT_FLINK_IMAGE` 和 `PREVIEW_DRIVER_IMAGE`。启动 kafka、jobmanager、taskmanager 并等待健康，运行 upload，随后通过 benchmark profile 运行 driver，分别传 `--day 2020-04-15`、`--day 2020-04-16`，恢复组另加 `--restore`。测试结束仅停止本项目。日志为 ordinary-a、refit-a、refit-b、ordinary-b、refit-restore-a。逐条报告在 `runs/preview-*/report.json`。
 - `python -m benchmarks.outbox_cache_smoke <新实验目录> --count 64`。本次 `outbox/attempt-8097d80b3d0f4919bf42b04c3e6177a0/` 下有 summary.json 和 samples.jsonl。

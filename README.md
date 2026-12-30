@@ -414,7 +414,7 @@ DATA_SERVICE_URL=http://127.0.0.1:8001 FEATURE_SERVICE_URL=http://127.0.0.1:8002
 
 ## 容器与分布式主读
 
-**先准备数据位置**：官方数据默认放在项目根目录的 `上科大数据合集/`，也可以用 `COMPETITION_DATA_ROOT` 指向其他位置。原始数据只读挂载，**不会复制进镜像**；没有官方数据时请先按下文交付数据包，不要只启动一个空系统。需要 Docker Desktop 或 Docker Engine + Compose v2。
+**先准备数据位置**：官方数据默认放在项目根目录的 `competition-data/`，也可以用 `COMPETITION_DATA_ROOT` 指向其他位置。原始数据只读挂载，**不会复制进镜像**；没有官方数据时请先按下文交付数据包，不要只启动一个空系统。需要 Docker Desktop 或 Docker Engine + Compose v2。
 
 **Windows 一键启动：**
 
@@ -586,7 +586,7 @@ cd web && npm run test:e2e:install && npm run test:e2e
 - LLM 暂定使用 `deepseek-v4.1flash`，仅用于文本理解、证据整合、解释与问答，本轮尚未接入。
 - API 基础地址和模型可用性尚未验证，首次实现调用时需确认。
 - 本地敏感配置可放入 `.env` 或被忽略的 `server/config.json`，不得提交真实 API Key；`.env.example` 只提供无密钥模板。
-- `server/data/` 保存 SQLite 快照等运行时产物，原始赛题数据仍保留在 `上科大数据合集/`。
+- `server/data/` 保存 SQLite 快照等运行时产物，原始赛题数据仍保留在 `competition-data/`。
 
 ## 版本约定
 

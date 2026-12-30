@@ -29,7 +29,7 @@ docker compose up --build
 
 ## 2. 启动与数据预处理
 
-先安装 Docker Desktop 或 Docker Engine + Compose v2，并将官方数据放在 `./上科大数据合集`（或用 `COMPETITION_DATA_ROOT` 指定）。仓库提供一键启动脚本；脚本仅在缺少 `.env` 时用随机本地密钥生成，已有 `.env` 不覆盖：
+先安装 Docker Desktop 或 Docker Engine + Compose v2，并将官方数据放在 `./competition-data`（或用 `COMPETITION_DATA_ROOT` 指定）。仓库提供一键启动脚本；脚本仅在缺少 `.env` 时用随机本地密钥生成，已有 `.env` 不覆盖：
 
 ```powershell
 .\scripts\start.cmd
@@ -44,7 +44,7 @@ docker compose config
 docker compose up --build
 ```
 
-原始赛题目录默认只读挂载 `./上科大数据合集`，可用 `COMPETITION_DATA_ROOT` 覆盖。`bootstrap` 完成全量/增量导入、模型快照、MySQL 元数据、MinIO 对象和 ClickHouse 发布后才允许后端启动；失败不会带半份当前发布数据启动 Web。
+原始赛题目录默认只读挂载 `./competition-data`，可用 `COMPETITION_DATA_ROOT` 覆盖。`bootstrap` 完成全量/增量导入、模型快照、MySQL 元数据、MinIO 对象和 ClickHouse 发布后才允许后端启动；失败不会带半份当前发布数据启动 Web。
 
 ```bash
 docker compose logs -f bootstrap
