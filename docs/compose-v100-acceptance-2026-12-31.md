@@ -6,18 +6,18 @@
 
 - 源码提交：`7352885a1721305fe8b1aafa11c5871f535277d3`（`v0.9.3`）。
 - 从该提交构建 `marketlens-backend:feature-visible`、`marketlens-flink:feature-visible`，项目 `mlfv-v093-latency-20261231` 与 `mlfv-v093-throughput-20261231` 各使用全新卷；运行结束均执行只针对该项目的 `down -v`。
-- 环境：Windows 11、Docker Desktop 4.97.0、Docker Engine 29.9.2、可见 24 逻辑核、主机 31.4 GiB 内存、Docker 16 GiB 内存；“高吞吐档”与“低负载对照”均不开放宿主端口，顺序运行，不并行。
+- 环境：Windows 11、Docker Desktop 4.97.0、Docker Engine 29.9.2、可见 24 逻辑核、主机 31.4 GiB 内存、Docker 16 GiB 内存；“高吞吐档”与“低时延档”均不开放宿主端口，顺序运行，不并行。
 - 共同负载：8 路 × 39 个合成资产、60 个历史价格面板、20 秒、稳态第 10～30 秒、Redis 批次 256、Checkpoint 周期 5000 ms。
 
 | 档位 | 计划输入 | 运行 ID | 记录 / 回读 | 全程完成 | 稳态完成 | 稳态 p95 / p99 | 稳态积压 | 参考目标（吞吐 / p95 / 积压） |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | 吞吐档 | 8×13,000 = 104,000 条/s | `714316f2fa894e3299028b2e8f1e1c81` | 2,080,000 / 2,080,000 | 103,992.1 条/s | **104,054.8 条/s** | **39.42 / 77.72 ms** | 429→153 | true / true / true |
-| 低负载对照 | 8×5,000 = 40,000 条/s | `c91bdd58824343388c8bed17f2dc3f5e` | 800,000 / 800,000 | 40,002.9 条/s | **40,000.0 条/s** | **2.29 / 3.14 ms** | 0→0 | false / true / true |
+| 低时延档 | 8×5,000 = 40,000 条/s | `c91bdd58824343388c8bed17f2dc3f5e` | 800,000 / 800,000 | 40,002.9 条/s | **40,000.0 条/s** | **2.29 / 3.14 ms** | 0→0 | false / true / true |
 
 - 吞吐档稳态窗口最大 121.70 ms；整轮 p95 95.34 ms、p99 283.28 ms、最大 446.81 ms；稳态窗口结束时仍有 169 条尚未发送的尾部，已计入报告但不混同为“已发送未可见”的积压。
 - 两档各 8 个并行作业最终输入位点等于目标、全部输出逐键 `MGET` 回读一致、失败 Checkpoint 为 0、Savepoint 成功。
-- 归档：`server/app/resources/feature_visible_profiles.json`；原始报告 SHA-256 吞吐档 `6a4bcd675e6fa0137ede55abe5468b982fbd03b46859a4233e4e31a80e90363a`，低负载对照 `a3a3692fd2ebe289c791d3ba4948f3a2c5ae22592291afddcedc46dd5e644933`；驱动 SHA-256 `15f297e79f2b009f3bb1d3098aeb9fcb66799469e64084605988ab4c5c572674`。
-- 证据：[基准汇总](evidence/v1.0.0/benchmark-summary.json)、[吞吐档原始报告](evidence/v1.0.0/benchmarks/714316f2fa894e3299028b2e8f1e1c81.report.json)、[低负载对照原始报告](evidence/v1.0.0/benchmarks/c91bdd58824343388c8bed17f2dc3f5e.report.json)。
+- 归档：`server/app/resources/feature_visible_profiles.json`；原始报告 SHA-256 吞吐档 `6a4bcd675e6fa0137ede55abe5468b982fbd03b46859a4233e4e31a80e90363a`，低时延档 `a3a3692fd2ebe289c791d3ba4948f3a2c5ae22592291afddcedc46dd5e644933`；驱动 SHA-256 `15f297e79f2b009f3bb1d3098aeb9fcb66799469e64084605988ab4c5c572674`。
+- 证据：[基准汇总](evidence/v1.0.0/benchmark-summary.json)、[吞吐档原始报告](evidence/v1.0.0/benchmarks/714316f2fa894e3299028b2e8f1e1c81.report.json)、[低时延档原始报告](evidence/v1.0.0/benchmarks/c91bdd58824343388c8bed17f2dc3f5e.report.json)。
 
 该口径只包含 Kafka → Flink 增量特征 → Redis 可读，不含模型、预警、持久化、审计或正式回放。单轮 20 秒隔离观测不等于长期或完整业务 SLA。
 
@@ -48,9 +48,9 @@
 - Nginx：根路径 200，`Server: nginx/1.27.4`；`/api/health` 版本 `1.0.0`，`/api/health/ready` 为 `ok`。
 - 管理员与权限：Compose 固定开启认证，初始 `setup_required=true`；用一次性初始化凭据创建 admin 成功，`/api/auth/me` 校验为 admin，`setup_required=false`；匿名访问性能接口 401。一次性凭据与管理员密码只在被 Git 忽略的私有目录短暂保存，不进入文档、仓库或证据 JSON。
 - 真实数据检查（认证管理员）：`/api/home/summary` 返回 39 个有效资产、3,340 个状态日、1,102 条预警；`/api/data/summary` 与分页接口返回 1,046 个文件、1,556,492 条记录、0 个导入错误，research 分组 1,000 个文件、1,000 条记录。证据：[API 验收](evidence/v1.0.0/api-acceptance.json)。
-- 干净环境归档回退：容器内没有本机压测报告目录；性能接口两档均 `source=archive`，吞吐档 `714316f2fa894e3299028b2e8f1e1c81` / 104,054.8 条/s / p95 39.421989 ms / `git_revision=7352885a1721...`，低负载对照 `c91bdd58824343388c8bed17f2dc3f5e` / 40,000.0 条/s / p95 2.292940 ms，没有填充本机结果。
-- 真实 Chrome：管理员登录、系统页、页脚 `v1.0.0`、默认高吞吐主结论、辅助低负载对照、两档切换、仓库归档标签、源码与驱动摘要、移动端无横向溢出共 17 项断言通过、无 pageerror；证据：[浏览器验收](evidence/v1.0.0/browser-acceptance.json) 与[归档回退面板截图](evidence/v1.0.0/system-profiles-archive.png)。
-- 主叙事调整为“高吞吐档主结论、低负载辅助对照”后，仅重建 `marketlens-backend:1.0.0` 与 `marketlens-frontend:1.0.0`，在同一全新卷上强制重建这两个服务并重新通过上述浏览器验证；数据导入、研究摘要同步、认证身份库和 13 个服务拓扑未重做或清除。完整空卷启动结论仍来自此前同一工作树的构建（除上述前端/说明文案外无导入与计算改动）。
+- 干净环境归档回退：容器内没有本机压测报告目录；性能接口两档均 `source=archive`，吞吐档 `714316f2fa894e3299028b2e8f1e1c81` / 104,054.8 条/s / p95 39.421989 ms / `git_revision=7352885a1721...`，低时延档 `c91bdd58824343388c8bed17f2dc3f5e` / 40,000.0 条/s / p95 2.292940 ms，没有填充本机结果。
+- 真实 Chrome：管理员登录、系统页、页脚 `v1.0.0`、高吞吐档与低时延档两组并列、两档切换、仓库归档标签、源码与驱动摘要、移动端无横向溢出共 18 项断言通过、无 pageerror；证据：[浏览器验收](evidence/v1.0.0/browser-acceptance.json) 与[归档回退面板截图](evidence/v1.0.0/system-profiles-archive.png)。
+- 按赛事方答复与用户最终要求恢复“高吞吐档 / 低时延档两组并列”后，仅重建 `marketlens-backend:1.0.0` 与 `marketlens-frontend:1.0.0`，在同一全新卷上强制重建这两个服务并重新通过上述浏览器验证；数据导入、研究摘要同步、认证身份库和 13 个服务拓扑未重做或清除。完整空卷启动结论仍来自此前同一工作树的构建（除上述前端/说明文案外无导入与计算改动）。
 
 ## 4. 本轮未覆盖的边界
 

@@ -71,7 +71,7 @@ def test_loader_selects_latest_complete_throughput_and_latency_reports(tmp_path)
     assert latency["workload"]["offered_per_s"] == 40_000
     assert latency["steady"]["feature_visible_per_s"] == 40_003.0
     assert latency["steady"]["p95_ms"] == 6.92
-    assert "面板默认以高吞吐档为主结论、低负载档为辅助对照" in result["note"]
+    assert "赛方允许吞吐与延迟分别测试，不要求同一负载同时达标" in result["note"]
 
 
 def test_loader_keeps_missing_profiles_explicit_and_ignores_bad_reports(tmp_path):

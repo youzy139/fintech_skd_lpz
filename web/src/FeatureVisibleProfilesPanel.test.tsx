@@ -7,7 +7,7 @@ const report: FeatureVisibleProfilesReport = {
   report_type: 'feature_visible_profiles',
   report_version: 'feature-visible-profiles-v1',
   scope: 'Kafka → Flink 增量特征 → Redis 可读；不含模型推理、预警、持久化、审计或正式回放。',
-  note: '赛方允许吞吐与延迟分别测试。面板默认以高吞吐档为主结论、低负载档为辅助对照；目标是否达到按已保存报告逐项显示。本面板只读取本机保存的隔离压测报告，不启动压测，也不改变默认业务运行模式。',
+  note: '赛方允许吞吐与延迟分别测试，不要求同一负载同时达标。面板并列展示高吞吐档与低时延档；吞吐档用于验证吞吐参考项，低时延档用于验证时延参考项，各项目标与原始 p95/p99 按已保存报告如实显示。本面板只读取本机保存的隔离压测报告，不启动压测，也不改变默认业务运行模式。',
   limitations: ['仅反映热特征子链路'],
   profiles: [
     {
@@ -18,7 +18,7 @@ const report: FeatureVisibleProfilesReport = {
       reference_targets: { throughput_over_100k: true, p95_under_100ms: true, backlog_not_growing: true },
     },
     {
-      profile: 'latency', label: '低负载对照', available: true, source: 'local', run_id: 'c91bdd58824343388c8bed17f2dc3f5e',
+      profile: 'latency', label: '低时延档', available: true, source: 'local', run_id: 'c91bdd58824343388c8bed17f2dc3f5e',
       started_at: '2026-12-30T17:25:49.951301+00:00', workload: { ...workload, rate_per_lane: 5000, offered_per_s: 40000 },
       steady: { feature_visible_per_s: 40000.0, offered_per_s: 40000, p95_ms: 2.293, p99_ms: 3.143, backlog_at_start: 0, backlog_at_end: 0, backlog_change: 0 },
       records: 800000, readback_records: 800000,
@@ -38,14 +38,16 @@ it('switches between saved throughput and latency reports without claiming to la
   expect(screen.getByText('104,054.8 条/s')).toBeInTheDocument()
   expect(screen.getByText('39.42 ms')).toBeInTheDocument()
   expect(screen.getByText(/吞吐 >10万条\/s：/)).toBeInTheDocument()
-  expect(screen.getByText('主结论：10 万吞吐与 p95 同窗核对')).toBeInTheDocument()
-  expect(screen.getByText(/主结论取本档：本轮稳态完成 104,054\.8 条\/s、p95 39\.42 ms，三项目标均达到/)).toBeInTheDocument()
+  expect(screen.getByText('吞吐参考项：>10 万条/s')).toBeInTheDocument()
+  expect(screen.getByText(/吞吐档用于验证吞吐参考项，本轮稳态完成 104,054\.8 条\/s、原始稳态 p95 39\.42 ms/)).toBeInTheDocument()
+  expect(screen.getByText(/两档分别测试，不要求同一负载同时达标/)).toBeInTheDocument()
   expect(screen.getAllByText('达到')).toHaveLength(3)
-  fireEvent.click(screen.getByRole('button', { name: /低负载对照/ }))
-  expect(screen.getByRole('button', { name: /低负载对照/ })).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.click(screen.getByRole('button', { name: /低时延档/ }))
+  expect(screen.getByRole('button', { name: /低时延档/ })).toHaveAttribute('aria-pressed', 'true')
   expect(screen.getByText('40,000.0 条/s')).toBeInTheDocument()
   expect(screen.getByText('2.29 ms')).toBeInTheDocument()
-  expect(screen.getByText(/只作为时延对照，不替代高吞吐档的主结论/)).toBeInTheDocument()
+  expect(screen.getByText('时延参考项：<100 ms')).toBeInTheDocument()
+  expect(screen.getByText(/低时延档用于验证时延参考项，本轮稳态 p95 2\.29 ms、完成吞吐 40,000\.0 条\/s/)).toBeInTheDocument()
   expect(screen.getAllByText('未达到')).toHaveLength(1)
   expect(screen.getAllByText('达到')).toHaveLength(2)
 })
