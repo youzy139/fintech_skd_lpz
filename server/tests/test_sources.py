@@ -111,8 +111,10 @@ def test_container_syncs_host_prepared_research_without_losing_original_names(tm
     host_prepared = tmp_path / "host-prepared"
     volume = tmp_path / "volume"
     raw.mkdir()
-    original_name = "2025-10-05-机构C-" + "很长的每周资金流向标题" * 9 + ".md"
-    assert len(original_name.encode("utf-8")) > 255
+    # Keep the fixture portable: Linux filesystems reject component names over 255 bytes,
+    # while the host helper is separately exercised on Windows with the original names.
+    original_name = "2025-10-05-机构C-" + "很长的每周资金流向标题" * 5 + ".md"
+    assert 150 < len(original_name.encode("utf-8")) < 255
     (raw / original_name).write_text("### 主要观点\n宿主机预处理正文", encoding="utf-8")
     prepare_research_sources(raw, host_prepared)
 
