@@ -223,7 +223,6 @@ tbody tr:hover { background: #fbf7f7; }
 .episode-disclosure:hover { border-color: #9bb4d1; background: #eef5fc; color: #234b78; }
 .episode-disclosure .icon { width: 12px; height: 12px; }
 .episode-single { color: var(--muted); font-size: 12px; }
-.episode-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 2px 2px; color: var(--muted); font-size: 12px; }
 .episode-details-row > td { padding: 0 10px 12px; background: #fff; white-space: normal; }
 .episode-details-row:hover { background: transparent; }
 .episode-details { padding-top: 8px; border-top: 1px dashed var(--line); }
@@ -378,6 +377,14 @@ summary { color: #596571; cursor: pointer; font-size: 13px; line-height: 1.7; }
 .record-fields dd { margin: 0; color: #53606b; font-size: 11px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; color: var(--muted); font-size: 12px; }
 .pagination > div { display: flex; gap: 6px; }
+.paged-pagination { flex-wrap: wrap; gap: 8px 16px; }
+.paged-pagination .pagination-controls { align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.paged-pagination nav { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.paged-pagination nav button { min-width: 30px; height: 30px; padding-inline: 8px; font-size: 12px; }
+.paged-pagination nav button[aria-current=page] { border-color: var(--accent); background: var(--accent); color: #fff; }
+.paged-pagination .page-size { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.paged-pagination .page-size select { height: 30px; min-width: 66px; padding-block: 2px; font-size: 12px; }
+.pagination-ellipsis { min-width: 18px; color: var(--muted); text-align: center; }
 .raw-files > summary { padding: 12px 14px; font-size: 12px; }
 .raw-files[open] > summary { border-bottom: 1px solid var(--line); }
 .raw-files-body { padding: 0 13px 13px; }

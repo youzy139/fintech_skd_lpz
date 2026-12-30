@@ -98,7 +98,7 @@ it('filters and expands alert episodes without removing daily evidence', async (
   expect(screen.getByRole('button', { name: '收起记录' })).toBeInTheDocument()
 })
 
-it('paginates a long episode list without dropping older episodes', async () => {
+it('paginates a long episode list with page numbers and selectable page sizes', async () => {
   vi.stubGlobal('fetch', vi.fn((path: string) => Promise.resolve(path === '/api/alert-rules'
     ? { ok: true, json: async () => ({ active: version, versions: [version] }) }
     : { ok: false, status: 404, json: async () => ({ error: { message: 'not found' } }) })))
@@ -110,9 +110,22 @@ it('paginates a long episode list without dropping older episodes', async () => 
   render(<AlertCenter episodes={collection(episodes)} onChanged={vi.fn()} />)
   await screen.findByDisplayValue('rules-old · admin · 当前')
   expect(screen.getByText(/已载入 101 \/ 101 个/)).toBeInTheDocument()
-  expect(document.querySelectorAll('.episode-table > tbody > tr')).toHaveLength(100)
-  fireEvent.click(screen.getByRole('button', { name: '再显示 1 个' }))
-  expect(document.querySelectorAll('.episode-table > tbody > tr')).toHaveLength(101)
-  expect(screen.queryByRole('button', { name: '再显示 1 个' })).not.toBeInTheDocument()
+  const size = screen.getByLabelText('预警每页条数') as HTMLSelectElement
+  expect(Array.from(size.options).map(option => option.value)).toEqual(['10', '20', '50', '100'])
+  expect(size).toHaveValue('20')
+  expect(screen.getByText(/共 101 条 · 第 1 \/ 6 页/)).toBeInTheDocument()
+  expect(document.querySelectorAll('.episode-table > tbody > tr')).toHaveLength(20)
+  expect(screen.queryByText('信号 21')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '第 2 页预警' }))
+  expect(screen.getByText(/第 2 \/ 6 页/)).toBeInTheDocument()
+  expect(screen.getByText('信号 21')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '第 6 页预警' }))
+  expect(document.querySelectorAll('.episode-table > tbody > tr')).toHaveLength(1)
   expect(screen.getByText('信号 101')).toBeInTheDocument()
+  fireEvent.change(size, { target: { value: '10' } })
+  await waitFor(() => expect(size).toHaveValue('10'))
+  expect(screen.getByText(/第 1 \/ 11 页/)).toBeInTheDocument()
+  expect(document.querySelectorAll('.episode-table > tbody > tr')).toHaveLength(10)
+  fireEvent.click(screen.getByRole('button', { name: '下一页预警' }))
+  expect(screen.getByText('信号 11')).toBeInTheDocument()
 })

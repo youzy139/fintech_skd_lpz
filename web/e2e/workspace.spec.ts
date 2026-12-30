@@ -186,6 +186,8 @@ test('管理员可以复核市场证据并完成真实两日回放', async ({ pa
   await page.getByRole('button', { name: '预警中心', exact: true }).click()
   await expect(page.getByRole('heading', { name: '预警 episode' })).toBeVisible()
   await expect(page.getByText(/由 \d+ 条逐日预警按同规则连续状态日合并/)).toBeVisible()
+  await expect(page.getByLabel('预警每页条数').locator('option')).toHaveText(['10 条', '20 条', '50 条', '100 条'])
+  await expect(page.getByRole('navigation', { name: '预警分页' })).toBeVisible()
   const reviewLink = page.getByRole('link', { name: '复盘', exact: true }).first()
   const reviewParams = new URLSearchParams((await reviewLink.getAttribute('href'))!.split('?')[1])
   const eventKey = `${reviewParams.get('rule')}/${reviewParams.get('date')}`
@@ -314,6 +316,8 @@ test('管理员可以复核市场证据并完成真实两日回放', async ({ pa
   await page.screenshot({ path: test.info().outputPath('replay-desktop.png'), fullPage: true })
   await page.getByRole('button', { name: '数据中心', exact: true }).click()
   await expect(page.getByRole('heading', { name: '全部数据', exact: true })).toBeVisible()
+  await expect(page.getByLabel('记录每页条数').locator('option')).toHaveText(['10 条', '20 条', '50 条', '100 条'])
+  await expect(page.getByRole('navigation', { name: '记录分页' })).toBeVisible()
   await page.getByText('来源质量与保留策略', { exact: true }).click()
   await expect(page.getByRole('heading', { name: '资产行情', exact: true })).toBeVisible()
   const governance = await (await page.request.get('/api/data/governance')).json()

@@ -4,6 +4,7 @@ import { useAuth } from './Auth'
 import { percent } from './format'
 import Icon from './Icon'
 import { alertLevelNames, alertLevelShort, ruleNames } from './labels'
+import Pagination, { type PageSize } from './Pagination'
 import { AlertList, ErrorMessage, Metric, Panel, alertReviewUrl } from './ui'
 import type { Alert, AlertEpisodeCollection, AlertLevel, ReplayRegime } from './types'
 import './alert-review.css'
@@ -23,7 +24,8 @@ export default function AlertCenter({ episodes, onChanged }: { episodes: AlertEp
   const [form, setForm] = useState<RuleSettings | null>(null)
   const [filter, setFilter] = useState<'all' | AlertLevel>('all')
   const [expanded, setExpanded] = useState<string | null>(null)
-  const [visibleCount, setVisibleCount] = useState(100)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState<PageSize>(20)
   const [selectedVersion, setSelectedVersion] = useState('')
   const [evidence, setEvidence] = useState<Evidence | null>(null)
   const [evidenceFor, setEvidenceFor] = useState<Alert | null>(null)
@@ -83,7 +85,9 @@ export default function AlertCenter({ episodes, onChanged }: { episodes: AlertEp
     evidenceTrigger.current?.focus()
   }
   const filtered = filter === 'all' ? episodes.episodes : episodes.episodes.filter(item => item.level === filter)
-  const visible = filtered.slice(0, visibleCount)
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const currentPage = Math.min(page, pageCount)
+  const visible = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize)
   return <>
     <div className="metrics three">
       <Metric label="预警 episode" value={<>{episodes.episode_count}<em>个</em></>} detail={`由 ${episodes.raw_alert_count} 条逐日预警按同规则连续状态日合并`} />
@@ -92,7 +96,7 @@ export default function AlertCenter({ episodes, onChanged }: { episodes: AlertEp
     </div>
     {error && <ErrorMessage message={error} />}{notice && <p className="notice" role="status">{notice}</p>}
     <div className="alert-workspace">
-      <Panel title="预警 episode" subtitle={`同规则相邻状态日合并；已载入 ${episodes.episodes.length} / ${episodes.episode_count} 个，在“逐日记录”列展开原始预警`} className="table-panel" action={<select aria-label="预警级别" value={filter} onChange={event => { setFilter(event.target.value as 'all' | AlertLevel); setExpanded(null); setVisibleCount(100) }}><option value="all">全部级别</option><option value="high">高级别</option><option value="medium">中级别</option><option value="info">状态提示</option></select>}>
+      <Panel title="预警 episode" subtitle={`同规则相邻状态日合并；已载入 ${episodes.episodes.length} / ${episodes.episode_count} 个，支持按页浏览并在“逐日记录”列展开原始预警`} className="table-panel" action={<select aria-label="预警级别" value={filter} onChange={event => { setFilter(event.target.value as 'all' | AlertLevel); setExpanded(null); setPage(1) }}><option value="all">全部级别</option><option value="high">高级别</option><option value="medium">中级别</option><option value="info">状态提示</option></select>}>
         {filtered.length ? <div className="table-wrap"><table className="alert-table episode-table">
           <thead><tr><th>级别</th><th>预警信号</th><th>连续区间</th><th>逐日记录</th><th>最新依据</th><th>操作</th></tr></thead>
           <tbody>{visible.flatMap((item, index) => {
@@ -119,7 +123,10 @@ export default function AlertCenter({ episodes, onChanged }: { episodes: AlertEp
               </div>
             </td></tr>]
           })}</tbody>
-        </table>{filtered.length > visible.length && <div className="episode-pagination"><span>当前显示 {visible.length} / {filtered.length} 个 episode</span><button className="text-button" onClick={() => setVisibleCount(count => count + 100)}>再显示 {Math.min(100, filtered.length - visible.length)} 个</button></div>}
+        </table>
+        <Pagination name="预警" page={currentPage} pageSize={pageSize} total={filtered.length}
+          onPageChange={next => { setPage(next); setExpanded(null) }}
+          onPageSizeChange={size => { setPageSize(size); setPage(1); setExpanded(null) }} />
         </div> : <div className="empty">当前级别下暂无预警 episode</div>}
         {episodes.limitations?.length ? <p className="method-note">{episodes.limitations.join(' ')}</p> : null}
       </Panel>

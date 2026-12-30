@@ -7,6 +7,7 @@ import { chartColors } from './chartTheme'
 import { ErrorMessage } from './ui'
 import { useAuth } from './Auth'
 import CatalogFilters, { emptyFilters, type Facets, type RecordFilters } from './CatalogFilters'
+import Pagination, { type PageSize } from './Pagination'
 import './source-catalog.css'
 
 type Summary = { total_files: number; imported_files: number; total_records: number; errors: number; groups: { kind: string; files: number; records: number }[] }
@@ -35,7 +36,6 @@ function fieldValue(value: unknown) { if (value === null || value === undefined 
 function plainText(value: unknown) { const raw = fieldValue(value); if (raw === '—') return ''; const document = new DOMParser().parseFromString(raw, 'text/html'); return (document.body.textContent ?? '').replace(/\s+/g, ' ').trim() }
 function safeUrl(value: unknown) { if (typeof value !== 'string') return null; try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) ? url.toString() : null } catch { return null } }
 
-const pageSize = 20
 const primaryFields = new Set(['HomeCountry', 'IndicatorName', 'institution', '相关方', '_sheet', 'close', 'yield'])
 type CatalogResult<T> = { url: string; value?: T; error?: string }
 
@@ -53,8 +53,8 @@ function useCatalogQuery<T>(url: string | null, attempt: number) {
   return result?.url === url ? result : null
 }
 
-function recordsUrl(fileId: string | undefined, kind: string, offset: number, filters: RecordFilters) {
-  const params = new URLSearchParams({ offset: String(offset), limit: String(pageSize) })
+function recordsUrl(fileId: string | undefined, kind: string, offset: number, limit: number, filters: RecordFilters) {
+  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) })
   if (filters.query) params.set('query', filters.query)
   if (filters.date) params.set('date', filters.date)
   filters.tags.forEach(tag => params.append('tags', tag))
@@ -63,16 +63,6 @@ function recordsUrl(fileId: string | undefined, kind: string, offset: number, fi
   if (!fileId && kind) params.set('kind', kind)
   const path = fileId ? `/api/data/files/${encodeURIComponent(fileId)}/records` : '/api/data/records'
   return `${path}?${params}`
-}
-
-function Pagination({ offset, total, onPage, name }: { offset: number; total: number; onPage: (offset: number) => void; name: string }) {
-  return <div className="pagination">
-    <span>第 {Math.floor(offset / pageSize) + 1} / {Math.max(1, Math.ceil(total / pageSize))} 页</span>
-    <div>
-      <button aria-label={`上一页${name}`} disabled={offset === 0} onClick={() => onPage(Math.max(0, offset - pageSize))}>上一页</button>
-      <button aria-label={`下一页${name}`} disabled={offset + pageSize >= total} onClick={() => onPage(offset + pageSize)}>下一页</button>
-    </div>
-  </div>
 }
 
 function RecordCard({ record }: { record: SourceRecord }) {
@@ -145,39 +135,47 @@ export default function SourceCatalog() {
   const [qualityFile, setQualityFile] = useState<SourceFile | null>(null)
   const [fileInput, setFileInput] = useState('')
   const [fileQuery, setFileQuery] = useState('')
-  const [fileOffset, setFileOffset] = useState(0)
+  const [filePage, setFilePage] = useState(1)
+  const [filePageSize, setFilePageSize] = useState<PageSize>(20)
   const [filters, setFilters] = useState(emptyFilters)
-  const [recordOffset, setRecordOffset] = useState(0)
+  const [recordPage, setRecordPage] = useState(1)
+  const [recordPageSize, setRecordPageSize] = useState<PageSize>(20)
   const [rawOpen, setRawOpen] = useState(!fullScope)
   const [attempt, setAttempt] = useState(0)
   const [facetAttempt, setFacetAttempt] = useState(0)
-  useEffect(() => { setQualityFile(null) }, [kind, fileQuery, fileOffset, rawOpen])
+  useEffect(() => { setQualityFile(null) }, [kind, fileQuery, filePage, filePageSize, rawOpen])
 
   const scope = kind ? `?kind=${encodeURIComponent(kind)}` : ''
-  const fileParams = new URLSearchParams({ offset: String(fileOffset), limit: String(pageSize) })
+  const fileOffset = (filePage - 1) * filePageSize
+  const recordOffset = (recordPage - 1) * recordPageSize
+  const fileParams = new URLSearchParams({ offset: String(fileOffset), limit: String(filePageSize) })
   if (kind) fileParams.set('kind', kind)
   if (fileQuery) fileParams.set('query', fileQuery)
   const summaryQuery = useCatalogQuery<Summary>(fullScope ? '/api/data/summary' : null, attempt)
   const overviewQuery = useCatalogQuery<Overview>(fullScope ? `/api/data/overview${scope}` : null, attempt)
   const facetQuery = useCatalogQuery<Facets>(fullScope ? `/api/data/facets${scope}` : null, facetAttempt)
   const filesQuery = useCatalogQuery<Page<SourceFile>>(rawOpen ? `/api/data/files?${fileParams}` : null, attempt)
-  const recordsQuery = useCatalogQuery<Page<SourceRecord>>(fullScope || selectedFile ? recordsUrl(selectedFile?.id, kind, recordOffset, filters) : null, attempt)
+  const recordsQuery = useCatalogQuery<Page<SourceRecord>>(fullScope || selectedFile ? recordsUrl(selectedFile?.id, kind, recordOffset, recordPageSize, filters) : null, attempt)
   const files = filesQuery?.value
   const records = recordsQuery?.value
   const overview = overviewQuery?.value
   const summary = summaryQuery?.value
   const error = summaryQuery?.error || overviewQuery?.error || filesQuery?.error || recordsQuery?.error
+  const filePageCount = files ? Math.max(1, Math.ceil(files.total / filePageSize)) : 1
+  const recordPageCount = records ? Math.max(1, Math.ceil(records.total / recordPageSize)) : 1
+  useEffect(() => { if (files && filePage > filePageCount) setFilePage(filePageCount) }, [files, filePage, filePageCount])
+  useEffect(() => { if (records && recordPage > recordPageCount) setRecordPage(recordPageCount) }, [records, recordPage, recordPageCount])
 
   function applyFilters(next: RecordFilters) {
     setFilters(next)
-    setRecordOffset(0)
+    setRecordPage(1)
   }
   function selectKind(next: string) {
     if (next === kind && !selectedFile) return
     setKind(next)
     setSelectedFile(null)
     applyFilters(emptyFilters)
-    setFileOffset(0)
+    setFilePage(1)
     setFileInput('')
     setFileQuery('')
   }
@@ -222,8 +220,8 @@ export default function SourceCatalog() {
       <summary>来源文件与入库核对</summary>
       <div className="raw-files-body">
         <div className="panel-head">
-          <div><h2>原始文件目录</h2><p>每页 20 个文件</p></div>
-          <form className="catalog-search" onSubmit={event => { event.preventDefault(); setFileOffset(0); setFileQuery(fileInput.trim()) }}>
+          <div><h2>原始文件目录</h2><p>每页 {filePageSize} 个文件</p></div>
+          <form className="catalog-search" onSubmit={event => { event.preventDefault(); setFilePage(1); setFileQuery(fileInput.trim()) }}>
             <input type="search" value={fileInput} onChange={event => setFileInput(event.target.value)} placeholder="搜索文件名或路径" aria-label="搜索文件名或路径" />
             <button type="submit">搜索</button>
           </form>
@@ -247,14 +245,16 @@ export default function SourceCatalog() {
         </div>
         {rawOpen && !filesQuery && <div className="empty">正在读取文件目录…</div>}
         {files && !files.items.length && <div className="empty">当前范围没有匹配文件</div>}
-        {files && <Pagination name="文件" offset={fileOffset} total={files.total} onPage={setFileOffset} />}
+        {files && <Pagination name="文件" page={filePage} pageSize={filePageSize} total={files.total}
+          onPageChange={setFilePage} onPageSizeChange={size => { setFilePageSize(size); setFilePage(1) }} />}
       </div>
     </details>
 
     {(fullScope || selectedFile) && <section className="panel catalog-records-panel">
       <div className="panel-head">
-        <div><h2>检索结果</h2><p aria-live="polite">共 {records?.total.toLocaleString() ?? '—'} 条匹配记录，每页 20 条</p></div>
-        {records && <Pagination name="记录" offset={recordOffset} total={records.total} onPage={setRecordOffset} />}
+        <div><h2>检索结果</h2><p aria-live="polite">共 {records?.total.toLocaleString() ?? '—'} 条匹配记录</p></div>
+        {records && <Pagination name="记录" page={recordPage} pageSize={recordPageSize} total={records.total}
+          onPageChange={setRecordPage} onPageSizeChange={size => { setRecordPageSize(size); setRecordPage(1) }} />}
       </div>
       {!recordsQuery ? <div className="empty">正在读取当前页…</div>
         : !records ? <div className="empty">检索失败</div>
